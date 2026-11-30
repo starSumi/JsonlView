@@ -1,0 +1,6 @@
+[
+  {"repo":"gorilla-llm/Berkeley-Function-Calling-Leaderboard","revision":"61fc0608cfd831fcfbbaa676ebdfef0ed963eeda","path":"BFCL_v3_exec_multiple.json","name":"bfcl_v3_tool_use_demo.jsonl","format":"jsonl","limit":50},
+  {"repo":"Intel/orca_dpo_pairs","revision":"624952e3f420ae18d88b31977ee2ea436c833abb","path":"orca_rlhf.jsonl","name":"dpo_preference_demo.jsonl","format":"jsonl","limit":50},
+  {"repo":"tatsu-lab/alpaca","revision":"dce01c9b08f87459cf36a430d809084718273017","path":"data/train-00000-of-00001-a09b74b3ef9c3b56.parquet","name":"sft_alpaca_demo.jsonl","format":"parquet","limit":50},
+  {"repo":"HuggingFaceH4/ultrachat_200k","revision":"8049631c405ae6576f93f445c6b8166f76f5505a","path":"data/test_sft-00000-of-00001-f7dfac4afe5b93f4.parquet","name":"sft_messages_demo.jsonl","format":"parquet","limit":50}
+]

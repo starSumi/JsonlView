@@ -13,10 +13,14 @@ rollback: "restore the previous header composition and retain physical sources"
 # Query Studio and Navigator interaction contract
 
 The selected Compact rail direction keeps all five view names reachable and
-anchors one Query Studio to the common second toolbar row. The selected
-interaction includes Pin, resizing, maximize/restore, defaults and explicit
-close. Selecting this direction does not establish that every interaction is
-implemented or that the newer Navigator composition has passed visual review.
+exposes Query Studio from the left command rail. The V3 presentation opens the
+existing Query workspace, with an optional floating presentation clamped to
+that workspace's visible canvas. Both presentations render one
+shared draft/controller and pending request. Placement never submits or
+cancels a query, and the accepted interaction keeps the panel visible after
+Run and Cancel. The selected interaction includes resizing, maximize/restore,
+explicit close and bounded narrow-pane suspension; it does not establish that
+the newer Navigator composition has passed native-host visual review.
 The [theme baseline](theme-adaptation.md), [ADR-019](../decisions/019-webview-query-and-keyboard-ownership.md),
 [ADR-045](../decisions/045-table-query-and-column-ownership.md) and
 [ADR-060](../decisions/060-shared-query-anchor-and-treemap-metadata.md) retain
@@ -30,8 +34,8 @@ does not close the remaining requirements.
 
 | ID | Requirement | Current state |
 | --- | --- | --- |
-| Q1 | One Studio trigger in the common second row for Table, Timeline, Schema, Problems and Insights; Table quick controls retain Table scope | Implemented candidate; integrated product and real-host acceptance pending |
-| Q2 | Existing query controller, explicit Run/Cancel, fill-only presets and valid focus return | Implemented candidate; cross-view Close/Escape regression requires correction before acceptance |
+| Q1 | One Studio trigger in the left command rail; Query defaults to the docked Navigator column while Table quick controls retain Table scope | Implemented candidate; integrated product and real-host acceptance pending |
+| Q2 | Existing query controller, explicit Run/Cancel, four fixed DSL templates, literal search and owner-bound history | Integrated candidate; focused qualification and native-host acceptance pending |
 | Q3 | Pin lifecycle, outside dismissal, resize, maximize/restore and viewport constraints | Queued for the selected interaction contract below |
 | Q4 | Host-owned default dimensions and default Pin setting | Queued; defaults below are the implementation contract, not existing settings |
 | T1 | Bounded metadata-only Treemap DTO, runtime guard and pure layout | Implemented candidate; reviewed corrections and integrated checks pending |
@@ -43,20 +47,35 @@ does not close the remaining requirements.
 
 ## Shared anchor and query ownership
 
-`src/webview/App.tsx` composes the existing `TopQueryStudio` once in
-`WorkspaceHeader.secondary`. Opening Studio leaves header height and active
-view placement unchanged. Table search, row types, field filters and Columns
-remain scoped as described by ADR-045. Tabs remain visible or reachable by
-horizontal scrolling on narrow panes, with selected and focused states that
-do not depend on color alone.
+`src/webview/App.tsx` composes the existing `TopQueryStudio` once in the
+`AppShell` query slot. The left rail owns the Query trigger and the header
+Navigator button toggles the embedded Sessions drawer. Query defaults to
+the Query workspace; the optional floating presentation is
+clamped to its visible canvas and can be moved with pointer drag or
+arrow keys. A narrow detail/source overlay temporarily suspends only the
+floating presentation and reveals it without stealing focus. Opening, closing,
+moving, docking, floating and resizing leave the shared draft and pending
+request untouched. Table search, row types, field filters and Columns remain
+scoped as described by ADR-045. Tabs remain visible or reachable by horizontal
+scrolling on narrow panes, with selected and focused states that do not depend
+on color alone.
 
 The record-query controller remains the only row-query intent owner. Studio
-edits the existing condition draft and Run uses its existing bounded predicate
-route. Merely opening Studio or choosing a preset performs no query. Cancel
-retains current request correlation and generation barriers. Current presets
-are text-search starters; SQL-shaped examples and named parameter examples
-are design material, not an executable SQL or bind-parameter capability.
-Any later language selection needs its own contract, tests and decision.
+stages a local condition draft and Run uses its existing bounded predicate
+route. Four fixed DSL templates expose JSON-escaped literal slots, a read-only
+query and Predicate preview, and real validation errors. Ordinary text search
+remains literal. Choosing a template, history entry or editing filters sends
+no request; only explicit Run applies the draft and its filters. History is
+bounded and session-local. SQL is disabled. Cancel retains existing request
+correlation and generation barriers. [ADR-094](../decisions/094-bounded-query-and-operations-workbenches.md)
+defines owner admission, mode persistence and recovery boundaries.
+
+The draft owner includes startup or attachment ID, document, generation and
+epoch. Same-owner hiding, docking, floating and reopening retain the draft
+without requests; inactive Run is disabled. Source retirement or replacement
+clears the displayed local draft and synchronously rejects old callbacks.
+Run validates before paging, history or request mutation. Invalid input retains
+the last accepted view; retry and rebuild preserve the issued query mode.
 
 Capture a valid Table cell and its source generation when Studio opens from
 Table. Explicit Close or a scoped, non-composing Escape restores that cell
@@ -71,26 +90,29 @@ focus target rather than stealing focus back.
 
 ## Selected Studio session behavior
 
-The panel is a non-modal overlay. App owns the open session and coordinates a
-focused presentation hook/component; that component owns pointer, keyboard,
-focus and resize cleanup. One session contains `open`, `pinned`, desired normal
-dimensions, maximized state and the pre-maximize dimensions. It does not add a
-second query controller, a durable layout store or a new source owner.
+The V3 docked presentation is part of the shell; the floating presentation is
+a non-modal overlay. App owns one open session and the existing query draft,
+controller and pending request. The focused placement hook/component owns
+pointer, keyboard, focus and resize cleanup. One session contains `open`,
+placement, desired normal dimensions, maximized state and the pre-maximize
+dimensions. It adds no second query controller, durable layout store or source
+owner. Legacy isolated `TopQueryStudio` callers may omit the optional placement
+props and retain their anchored trigger and pin affordance.
 
-| Event | Unpinned | Pinned |
-| --- | --- | --- |
-| Outside pointer activation or focus moving outside | Close; preserve the destination action/focus | Remain open |
-| Successful dispatch of Run | Close after dispatch; preserve the existing query lifecycle | Remain open |
-| Active view changes | Close; retain selected view and its focus | Remain open at the shared anchor |
-| Explicit Close or scoped Escape | Close and end this panel session | Close and end this panel session |
-| Pin toggle | Change only the current session | Change only the current session |
+| Event | V3 dock/floating presentation |
+| --- | --- |
+| Run or Cancel | Keep the visible presentation and shared draft; use the existing request lifecycle |
+| Active view changes | Retain the draft and pending request; do not steal the selected view's focus |
+| Explicit Close or idle scoped Escape | Close the presentation; retain draft and pending request |
+| Escape while pending | Cancel exactly once; keep the presentation visible |
+| Placement toggle | Dock or float without Run/Cancel, focus theft or state reset |
+| Floating panel under a narrow source/detail overlay | Hide temporarily; retain draft and pending request, then reveal without focus theft |
+| Floating panel under a wide source/detail pane | Keep visible and clamp to the remaining reader canvas |
 
-Pin means keep open. It does not lock position, prevent resizing or survive
-explicit closure. Its accessible name, pressed state and tooltip explain that
-meaning. Escape during IME composition is ignored. Run and Cancel shortcuts
-remain scoped to the Studio; unrelated views do not acquire global listeners.
-Unmount, source retirement and explicit closure clean up active pointer/resize
-listeners. Reopening creates a fresh session using the latest Host defaults.
+Escape during IME composition is ignored. Run and Cancel shortcuts remain
+scoped to the Studio; unrelated views do not acquire global listeners. Unmount,
+source retirement and explicit closure clean up active pointer/resize listeners.
+Reopening retains the same query draft/controller/pending ownership.
 
 The selected starting size is 640 by 430 CSS pixels. Normal placement follows
 the common trigger below row two and uses the available editor viewport,

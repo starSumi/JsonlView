@@ -1,8 +1,7 @@
-import { lstat, mkdtemp, readFile, readdir, rename, rm, symlink, writeFile } from 'node:fs/promises';
+import { lstat, mkdtemp, readFile, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { Script } from 'node:vm';
 import * as vscode from 'vscode';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -12,6 +11,12 @@ const host = vi.hoisted(() => ({
   close: undefined as undefined | (() => void),
   html: '', title: '',
 }));
+const openSource = vi.hoisted(() => vi.fn<typeof import('node:fs/promises').open>());
+vi.mock('node:fs/promises', async (original) => {
+  const actual = await original<typeof import('node:fs/promises')>();
+  openSource.mockImplementation(actual.open);
+  return { ...actual, open: openSource };
+});
 function fileUri(path: string): vscode.Uri {
   return { scheme: 'file', authority: '', query: '', fragment: '', fsPath: path, toString: () => pathToFileURL(path).toString() } as vscode.Uri;
 }
@@ -31,13 +36,19 @@ vi.mock('vscode', () => ({
   commands: { executeCommand: host.open },
 }));
 
-import { parseSourceIntakeMessage, SOURCE_INTAKE_MAX_BYTES, SourceIntakePanel, validateLocalSourceUri, validatePastedJsonl } from '../../src/experimental/session-navigator/source-intake';
-import { getSourceIntakeHtml } from '../../src/experimental/session-navigator/source-intake-html';
+import { parseSourceIntakeMessage, SOURCE_INTAKE_MAX_BYTES, SourcePreviewService, validateLocalSourceUri, validatePastedJsonl } from '../../src/experimental/session-navigator/source-intake';
 import { createIntakeFocusMessage, createIntakeStatusReply, isIntakeFocusMessage, isIntakeMessage, isIntakeStatusReply, validateIntakeMessage } from '../../src/shared/contracts/intake';
 import type { SessionPreviews } from '../../src/experimental/session-navigator/session-previews';
 
 let directory: string;
-let intake: SourceIntakePanel;
+let intake: SourcePreviewService;
+
+beforeEach(async () => {
+  directory = await mkdtemp(join(tmpdir(), 'jsonlview-spa-intake-'));
+  intake = new SourcePreviewService();
+  host.open.mockReset().mockResolvedValue(undefined); host.create.mockClear(); host.info.mockClear();
+});
+afterEach(async () => { await intake.dispose(); await rm(directory, { recursive: true, force: true }); });
 
 describe('source intake protocol', () => {
   it('owns a bounded, explicitly versioned Host-to-Webview status contract', () => {
@@ -80,77 +91,7 @@ describe('source intake protocol', () => {
     expect(() => parseSourceIntakeMessage({ ...valid, intakeProtocolVersion: 2 })).toThrow();
   });
 
-  it('rejects stale versions before busy state, preview, prompt, or clipboard effects', async () => {
-    intake.show();
-    vi.mocked(vscode.env.clipboard.writeText).mockClear();
-    await send({ intakeProtocolVersion: 2, type: 'webview-diagnostic', name: 'Error', message: 'old panel' });
-    expect(host.post.mock.calls.map((call) => call[0].state)).toEqual(['error']);
-    expect(host.post.mock.calls[0]?.[0].text).toContain('Close and reopen');
-    expect(host.open).not.toHaveBeenCalled();
-    expect(host.info).not.toHaveBeenCalled();
-    expect(vscode.env.clipboard.writeText).not.toHaveBeenCalled();
-
-    host.post.mockClear();
-    await send({ type: 'import-jsonl', text: '{}' });
-    expect(host.post.mock.calls.map((call) => call[0].state)).toEqual(['error']);
-    expect(host.open).not.toHaveBeenCalled();
-    host.post.mockClear();
-    await send({ intakeProtocolVersion: 2, type: 'preview-uris', uris: ['file:///source.jsonl'] });
-    expect(host.post.mock.calls.map((call) => call[0].state)).toEqual(['error']);
-    expect(host.open).not.toHaveBeenCalled();
-  });
-
-  it('rejects an unsupported version before the busy response while another intake is pending', async () => {
-    let finishPrompt!: (value: undefined) => void;
-    host.info.mockImplementationOnce(() => new Promise(resolve => { finishPrompt = resolve; }));
-    intake.show();
-    host.receive!({ intakeProtocolVersion: 1, type: 'webview-diagnostic', name: 'Error', message: 'pending' });
-    await vi.waitFor(() => expect(host.info).toHaveBeenCalledOnce());
-    host.post.mockClear();
-
-    host.receive!({ intakeProtocolVersion: 2, type: 'import-jsonl', text: '{}' });
-    await vi.waitFor(() => expect(host.post.mock.calls.at(-1)?.[0].state).toBe('error'));
-    expect(host.post.mock.calls.at(-1)?.[0].text).toContain('Close and reopen');
-
-    finishPrompt(undefined);
-  });
 });
-
-beforeEach(async () => {
-  directory = await mkdtemp(join(tmpdir(), 'jsonlview-source-intake-test-'));
-  intake = new SourceIntakePanel();
-  host.info.mockReset().mockResolvedValue(undefined);
-  host.open.mockReset().mockResolvedValue(undefined);
-  host.post.mockReset().mockResolvedValue(true);
-  vi.mocked(vscode.env.clipboard.writeText).mockReset().mockResolvedValue(undefined);
-  host.reveal.mockReset();
-  host.html = '';
-  host.title = '';
-  host.create.mockReset().mockImplementation((_view: string, title: string) => {
-    host.title = title;
-    return {
-      webview: {
-        set html(value: string) { host.html = value; },
-        postMessage: host.post,
-        onDidReceiveMessage: (listener: typeof host.receive) => { host.receive = listener; return { dispose() {} }; },
-      },
-      reveal: host.reveal,
-      onDidDispose: (listener: typeof host.close) => { host.close = listener; return { dispose() {} }; },
-      dispose: () => host.close?.(),
-    };
-  });
-});
-
-afterEach(async () => { await intake.dispose(); await rm(directory, { recursive: true, force: true }); });
-
-async function send(message: unknown): Promise<void> {
-  host.post.mockClear();
-  host.receive!(message);
-  await vi.waitFor(() => expect(host.post.mock.calls.at(-1)?.[0].state).toMatch(/^(idle|success|error)$/u));
-  expect(isIntakeStatusReply(host.post.mock.calls.at(-1)?.[0])).toBe(true);
-  await Promise.resolve();
-}
-
 describe('bounded paste validation', () => {
   it('accepts bounded diagnostics without accepting source content', () => {
     expect(parseSourceIntakeMessage({ intakeProtocolVersion: 1, type: 'webview-diagnostic', name: 'InvalidStateError', message: 'The object is in an invalid state.' })).toEqual({
@@ -195,384 +136,137 @@ describe('bounded paste validation', () => {
   });
 });
 
-describe('Paste JSONL panel', () => {
-  it('opens a paste-only themed panel lazily and reuses it without local resource access', () => {
-    expect(host.create).not.toHaveBeenCalled();
-    intake.show(); intake.show();
-    expect(host.title).toBe('Paste JSONL');
-    expect(host.create).toHaveBeenCalledTimes(1);
-    expect(host.reveal).toHaveBeenCalledTimes(1);
-    expect(host.create.mock.calls[0]?.[3]).toMatchObject({ enableScripts: true, localResourceRoots: [] });
-    expect(host.html).toContain('Paste JSONL');
-    expect(host.html).toContain('--vscode-editor-background');
-    expect(host.html).not.toContain('Connect known local agents');
-    expect(host.html).not.toContain('Connect Codex');
-    expect(host.html).not.toContain('pick-files');
-    expect(host.html).not.toContain('pick-folder');
+describe('headless SPA preview owner', () => {
+  it('validates and opens exact Unicode/CRLF text without native panels or business prompts', async () => {
+    const text = '{"synthetic":"文😀"}\r\nnull\r\n';
+    const preview = await intake.previewText(text, new AbortController().signal);
+    expect(await readFile(preview!.sourceUri.fsPath, 'utf8')).toBe(text);
+    expect(preview?.recordCount).toBe(2);
+    expect(host.open).toHaveBeenCalledWith('vscode.openWith', preview!.sourceUri, 'jsonlView.editor');
+    expect(host.create).not.toHaveBeenCalled(); expect(host.info).not.toHaveBeenCalled();
+    await expect(intake.previewText('not json', new AbortController().signal)).rejects.toThrow('Line 1');
   });
 
-  it('sends a versioned focus command when reusing the Paste panel', async () => {
-    intake.show();
-    host.post.mockClear();
-    intake.show();
-    await vi.waitFor(() => expect(host.reveal).toHaveBeenCalledOnce());
-    expect(host.post).toHaveBeenCalledWith({ intakeProtocolVersion: 1, type: 'focus' });
+  it('opens one bounded JSONL source and rejects remote/non-JSONL/oversized/invalid text before opening', async () => {
+    const source = join(directory, 'source.jsonl'); await writeFile(source, '{}\n');
+    const preview = await intake.previewUri(fileUri(source), new AbortController().signal);
+    expect(await readFile(preview!.sourceUri.fsPath, 'utf8')).toBe('{}\n');
+    for (const [name, text] of [['source.txt', '{}'], ['oversized.jsonl', ' '.repeat(SOURCE_INTAKE_MAX_BYTES + 1)], ['invalid.jsonl', 'broken']] as const) {
+      const path = join(directory, name); await writeFile(path, text);
+      await expect(intake.previewUri(fileUri(path), new AbortController().signal)).rejects.toThrow();
+    }
+    await expect(intake.previewUri(vscode.Uri.parse('https://example.com/source.jsonl'), new AbortController().signal)).rejects.toThrow();
+    await expect(intake.previewUri(fileUri(join(directory, 'disappeared-private-file.jsonl')), new AbortController().signal))
+      .rejects.toMatchObject({ code: 'ENOENT', message: 'Could not access the selected local file or folder.' });
+    expect(host.open).toHaveBeenCalledTimes(1);
   });
 
-  it('opens a bounded pasted preview without authorizing a source', async () => {
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"text":"safe"}\n' });
-    expect(host.open).toHaveBeenCalledWith('vscode.openWith', expect.anything(), 'jsonlView.editor');
-    const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    expect(await readFile(uri.fsPath, 'utf8')).toBe('{"text":"safe"}\n');
-    expect(host.html).not.toContain('{"text":"safe"}');
-    expect(host.post.mock.calls.at(-1)?.[0]).toMatchObject({ state: 'success', clearText: true });
-  });
-
-  it('offers Save As only after publishing the successful temporary preview status', async () => {
-    const events: string[] = [];
-    let finishPrompt!: (choice: string | undefined) => void;
-    host.post.mockImplementation(async (reply) => { if (reply.state === 'success') events.push('success'); return true; });
-    host.info.mockImplementationOnce(async (...args: unknown[]) => {
-      events.push('prompt');
-      expect(args[0]).toContain('Agent Sessions > Recent Previews');
-      expect(args.slice(1)).toEqual(['Save As…', 'Keep Temporary Only']);
-      return await new Promise(resolve => { finishPrompt = resolve; }) as string | undefined;
-    });
-    intake.show();
-    host.receive!({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"saved":true}\n' });
-
-    await vi.waitFor(() => expect(host.info).toHaveBeenCalledOnce());
-    expect(events).toEqual(['success', 'prompt']);
-    expect(host.post.mock.calls.at(-1)?.[0]).toMatchObject({ state: 'success', clearText: true });
-    finishPrompt('Keep Temporary Only');
-  });
-
-  it('runs explicit Save As for the selected prompt action without implying Collection membership', async () => {
-    const saveAs = vi.spyOn(intake.previews, 'saveAs').mockResolvedValue('cancelled');
-    host.info.mockResolvedValueOnce('Save As…');
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"saved":true}\n' });
-
-    await vi.waitFor(() => expect(saveAs).toHaveBeenCalledOnce());
-    expect(saveAs).toHaveBeenCalledWith(expect.anything(), expect.any(Function));
-    const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    expect(saveAs.mock.calls[0]?.[0].toString()).toBe(uri.toString());
-    expect(host.info.mock.calls[0]?.[0]).toContain('Save As keeps a permanent copy');
-    expect(host.info.mock.calls[0]?.slice(1)).toEqual(['Save As…', 'Keep Temporary Only']);
-  });
-
-  it('offers each opened preview independently while an earlier notification is unanswered', async () => {
-    let finishPrompt!: (choice: undefined) => void;
-    host.info.mockImplementationOnce(() => new Promise(resolve => { finishPrompt = resolve; }));
-    const signal = new AbortController().signal;
-    const first = await intake.previewText('{}\n', signal);
-    const second = await intake.previewText('{}\n', signal);
-    if (first === undefined || second === undefined) throw new Error('Expected two previews');
-
-    intake.offerPreviewSaveAs(first, signal);
-    intake.offerPreviewSaveAs(second, signal);
-
-    await vi.waitFor(() => expect(host.info).toHaveBeenCalledTimes(2));
-    finishPrompt(undefined);
-  });
-
-  it('suppresses a late Save As choice after the importing panel closes', async () => {
-    let finishPrompt!: (choice: string) => void;
-    const saveAs = vi.spyOn(intake.previews, 'saveAs').mockResolvedValue('cancelled');
-    host.info.mockImplementationOnce(() => new Promise(resolve => { finishPrompt = resolve; }));
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}\n' });
-    await vi.waitFor(() => expect(host.info).toHaveBeenCalledOnce());
-
-    host.close!();
-    finishPrompt('Save As…');
-    await new Promise(resolve => setImmediate(resolve));
-
-    expect(saveAs).not.toHaveBeenCalled();
-    expect(intake.previews.list()).toHaveLength(1);
-  });
-
-  it('opens a dropped local URI through the temporary preview owner and rejects remote URIs', async () => {
-    const file = join(directory, 'uri-drop.jsonl');
-    await writeFile(file, '{"via":"uri"}\n');
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'preview-uris', uris: [pathToFileURL(file).toString()] });
-    expect(host.open).toHaveBeenCalledWith('vscode.openWith', expect.anything(), 'jsonlView.editor');
-    const previewUri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    expect(await readFile(previewUri.fsPath, 'utf8')).toBe('{"via":"uri"}\n');
-
-    host.open.mockClear();
-    await send({ intakeProtocolVersion: 1, type: 'preview-uris', uris: ['https://example.invalid/source.jsonl'] });
-    expect(host.open).not.toHaveBeenCalled();
-    expect(host.post.mock.calls.at(-1)?.[0]).toMatchObject({ state: 'error', text: 'Only local file and folder URIs are supported.' });
-  });
-
-  it('rejects invalid pasted content before opening a preview', async () => {
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{broken}' });
-    expect(host.open).not.toHaveBeenCalled();
-    expect(host.post.mock.calls.at(-1)?.[0]).toMatchObject({ state: 'error', text: 'Line 1 is not valid JSON.' });
-  });
-
-  it('opens a native TreeView JSONL drop as a temporary preview', async () => {
-    const file = join(directory, 'dropped.jsonl');
-    await writeFile(file, '{}\n');
-    await intake.previewUri(fileUri(file), new AbortController().signal);
-    expect(host.open).toHaveBeenCalledWith('vscode.openWith', expect.anything(), 'jsonlView.editor');
-    expect(host.post).not.toHaveBeenCalled();
-  });
-
-  it('rejects non-JSONL files before reading them for a native drop preview', async () => {
-    const file = join(directory, 'dropped.txt');
-    await writeFile(file, '{}\n');
-    await expect(intake.previewUri(fileUri(file), new AbortController().signal)).rejects.toThrow('JSONL or NDJSON');
+  it.each(['preview', 'Line '])('masks read errors containing %j', async pattern => {
+    const source = join(directory, 'source.jsonl');
+    await writeFile(source, '{}');
+    const stat = vi.fn().mockResolvedValue(await lstat(source, { bigint: true }));
+    const close = vi.fn().mockRejectedValue(new Error('Synthetic close failure'));
+    const read = vi.fn().mockRejectedValue(new Error(`${pattern} synthetic filesystem detail`));
+    openSource.mockResolvedValueOnce({ stat, read, close } as unknown as Awaited<ReturnType<typeof openSource>>);
+    await expect(intake.previewUri(fileUri(source), new AbortController().signal)).rejects.toThrow(
+      'The dropped source could not be read as UTF-8 JSONL. Choose Files to open it directly.',
+    );
+    expect(read).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
     expect(host.open).not.toHaveBeenCalled();
   });
 
-  it('returns to idle when the diagnostic notification is dismissed', async () => {
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'webview-diagnostic', name: 'Error', message: 'The paste view could not initialize.' });
-    expect(host.info).toHaveBeenCalledTimes(1);
-    expect(host.post.mock.calls.at(-1)?.[0]).toMatchObject({ type: 'status', state: 'idle' });
+  it.each([
+    [Buffer.from([0xff]), 'The dropped source could not be read as UTF-8 JSONL.'],
+    ['', 'The dropped source could not be read as UTF-8 JSONL.'],
+    ['{}\nbroken', 'Line 2 is not valid JSON.'],
+    ['{}\n\n{}', 'Line 2 is blank.'],
+    ['{}\n'.repeat(10_001), 'JSONL preview is limited to 10,000 records.'],
+    [' '.repeat(SOURCE_INTAKE_MAX_BYTES + 1), 'Dropped previews are limited to 1 MiB.'],
+  ] as const)('preserves the expected dropped-source diagnostic %#', async (contents, message) => {
+    const source = join(directory, 'source.jsonl');
+    await writeFile(source, contents);
+    await expect(intake.previewUri(fileUri(source), new AbortController().signal)).rejects.toThrow(message);
+    expect(host.open).not.toHaveBeenCalled();
   });
 
-  it('keeps a preview after its panel closes and cleans only files owned by this session', async () => {
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"a":1}\n' });
-    const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    const previewDirectory = dirname(uri.fsPath);
-    host.close!();
-    expect(await readFile(uri.fsPath, 'utf8')).toBe('{"a":1}\n');
-    const unrelated = join(previewDirectory, 'user-file.txt');
-    await writeFile(unrelated, 'preserve');
-    await intake.dispose();
-    await expect(lstat(uri.fsPath)).rejects.toThrow();
-    expect(await readFile(unrelated, 'utf8')).toBe('preserve');
-    await rm(previewDirectory, { recursive: true });
-  });
-
-  it('preserves a replacement file at a former preview path during cleanup', async () => {
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}' });
-    const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    const previewDirectory = dirname(uri.fsPath);
-    await rename(uri.fsPath, join(previewDirectory, 'retained-original.jsonl'));
-    await writeFile(uri.fsPath, '{"user":"replacement"}');
-    await intake.dispose();
-    expect(await readFile(uri.fsPath, 'utf8')).toBe('{"user":"replacement"}');
-    await rm(previewDirectory, { recursive: true });
-  });
-
-  it('preserves a temporary preview changed through another editor', async () => {
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}' });
-    const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    await writeFile(uri.fsPath, '{"user":"edited"}');
-    await intake.dispose();
-    expect(await readFile(uri.fsPath, 'utf8')).toBe('{"user":"edited"}');
-    await rm(dirname(uri.fsPath), { recursive: true });
-  });
-
-  it('removes a preview when opening its editor fails', async () => {
-    host.open.mockRejectedValue(new Error('Editor unavailable'));
-    intake.show();
-    await send({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}' });
-    const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-    expect(await readdir(dirname(uri.fsPath))).toEqual([]);
-    expect(host.post.mock.calls.at(-1)?.[0].state).toBe('error');
-  });
-
-  it('removes a preview created just as its intake operation is cancelled without opening it', async () => {
+  it.each(['request', 'owner'] as const)('stops reading on %s cancellation and closes the handle', async cancelledBy => {
+    const source = join(directory, 'source.jsonl');
+    await writeFile(source, '{}');
     const controller = new AbortController();
-    const id = 'cancelled-preview';
-    const previews = {
-      create: vi.fn(async (_text: string, _records: number, _signal: AbortSignal) => {
-        controller.abort();
-        return { id, sourceUri: fileUri(join(directory, 'cancelled-preview.jsonl')) };
-      }),
-      remove: vi.fn().mockResolvedValue(undefined),
-      dispose: vi.fn().mockResolvedValue(undefined),
-    } as unknown as SessionPreviews;
-    const cancelledIntake = new SourceIntakePanel(previews);
+    const stat = vi.fn().mockResolvedValue(await lstat(source, { bigint: true }));
+    const close = vi.fn().mockResolvedValue(undefined);
+    const read = vi.fn().mockImplementationOnce(async (buffer: Buffer) => {
+      buffer[0] = 0xff;
+      if (cancelledBy === 'request') controller.abort();
+      else await intake.dispose();
+      return { bytesRead: 1 };
+    }).mockResolvedValue({ bytesRead: 0 });
+    openSource.mockResolvedValueOnce({ stat, read, close } as unknown as Awaited<ReturnType<typeof openSource>>);
 
-    await cancelledIntake.previewText('{}', controller.signal);
-
-    expect(previews.remove).toHaveBeenCalledOnce();
-    expect(previews.remove).toHaveBeenCalledWith(id);
+    await expect(intake.previewUri(fileUri(source), controller.signal)).resolves.toBeUndefined();
+    expect(read).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledOnce();
     expect(host.open).not.toHaveBeenCalled();
-    await cancelledIntake.dispose();
   });
-});
 
-it('ships a nonce-only static paste document with safe rendering and no duplicate source routes', () => {
-  const html = getSourceIntakeHtml();
-  const nonce = html.match(/<script nonce="([^"]+)"/u)?.[1];
-  expect(nonce).toBeTruthy();
-  expect(html).toContain(`script-src 'nonce-${nonce}'`);
-  expect(html).toContain(`style-src 'nonce-${nonce}'`);
-  expect(html).not.toMatch(/innerHTML|readText|navigator\.clipboard|unsafe-eval|https?:\/\//u);
-  expect(html).toContain('textContent = message');
-  expect(html).toContain('webview-diagnostic');
-  expect(html).not.toContain('Connect ');
-  expect(html).not.toContain('pick-files');
-  expect(html).not.toContain('pick-folder');
-  expect(html).toContain("text.addEventListener('keydown'");
-  expect(html).toContain("event.ctrlKey || event.metaKey");
-  expect(html).toContain("document.addEventListener('dragover'");
-  expect(html).toContain("document.addEventListener('drop'");
-  expect(html).toContain("type: 'preview-uris'");
-  expect(html).toContain('file.arrayBuffer()');
-  expect(html).toContain("type === 'focus'");
-  const source = html.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/u)![1]!;
-  expect(() => new Script(source)).not.toThrow();
-});
+  it.each(['before read', 'after read'] as const)('rejects changed handle metadata %s', async stage => {
+    const source = join(directory, 'source.jsonl');
+    await writeFile(source, '{}');
+    const approved = await lstat(source, { bigint: true });
+    const stat = vi.fn().mockResolvedValue({ ...approved, isFile: () => true, mtimeNs: approved.mtimeNs + 1n });
+    if (stage === 'after read') stat.mockResolvedValueOnce(approved);
+    const read = vi.fn().mockResolvedValueOnce({ bytesRead: 2 }).mockResolvedValueOnce({ bytesRead: 0 });
+    const close = vi.fn().mockResolvedValue(undefined);
+    openSource.mockResolvedValueOnce({ stat, read, close } as unknown as Awaited<ReturnType<typeof openSource>>);
 
-it('validates dropped browser text through the existing preview owner without opening a paste panel', async () => {
-  const signal = new AbortController().signal;
-  await expect(intake.previewText('not json', signal)).rejects.toThrow('Line 1');
-  expect(host.open).not.toHaveBeenCalled();
-  const content = '{"source":"browser"}\r\n';
-  await intake.previewText(content, signal);
-  const uri = host.open.mock.calls[0]?.[1] as vscode.Uri;
-  expect(await readFile(uri.fsPath, 'utf8')).toBe(content);
-  expect(host.create).not.toHaveBeenCalled();
-});
-
-it('keeps paste controls busy only until the host reports a terminal status', async () => {
-  const html = getSourceIntakeHtml();
-  const source = html.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/u)![1]!;
-  type PasteEvent = { data?: unknown; key?: string; ctrlKey?: boolean; metaKey?: boolean; preventDefault?: () => void };
-  const listeners = new Map<string, (event: PasteEvent) => unknown>();
-  const button = { disabled: false, addEventListener: (_type: string, listener: (event: PasteEvent) => unknown) => { listeners.set('click', listener); } };
-  const text = { value: '{}', readOnly: false, textContent: '', dataset: {} as Record<string, string>, addEventListener: (_type: string, listener: (event: PasteEvent) => unknown) => { listeners.set('keydown', listener); } };
-  const nodes = new Map<string, object>([['preview', button], ['jsonl', text], ['status', text]]);
-  const posted: unknown[] = [];
-  let postAccepted = true;
-  const windowListeners = new Map<string, (event: { data: unknown }) => void>();
-  new Script(source).runInNewContext({
-    document: { getElementById: (id: string) => nodes.get(id), querySelectorAll: () => [button], addEventListener: () => {} },
-    window: { addEventListener: (type: string, listener: (event: { data: unknown }) => void) => windowListeners.set(type, listener) },
-    TextEncoder,
-    acquireVsCodeApi: () => ({ postMessage: (message: unknown) => { posted.push(message); return Promise.resolve(postAccepted); } }),
+    await expect(intake.previewUri(fileUri(source), new AbortController().signal)).rejects.toThrow(
+      'The source changed during preview. Choose the file again.',
+    );
+    expect(read).toHaveBeenCalledTimes(stage === 'before read' ? 0 : 2);
+    expect(close).toHaveBeenCalledOnce();
+    expect(intake.previews.list()).toEqual([]);
+    expect(host.open).not.toHaveBeenCalled();
   });
-  listeners.get('click')!({ data: undefined });
-  expect(posted).toEqual([{ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}' }]);
-  expect(button.disabled).toBe(true);
-  expect(text.readOnly).toBe(true);
-  windowListeners.get('message')!({ data: { intakeProtocolVersion: 1, type: 'status', state: 'success', text: 'Opened.' } });
-  expect(button.disabled).toBe(false);
-  expect(text.readOnly).toBe(false);
-  let prevented = false;
-  listeners.get('keydown')!({ key: 'Enter', ctrlKey: false, metaKey: true, preventDefault: () => { prevented = true; } });
-  expect(prevented).toBe(true);
-  expect(posted).toEqual([
-    { intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}' },
-    { intakeProtocolVersion: 1, type: 'import-jsonl', text: '{}' },
-  ]);
-  windowListeners.get('message')!({ data: { intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Ready.' } });
-  postAccepted = false;
-  listeners.get('click')!({ data: undefined });
-  await vi.waitFor(() => expect(text.dataset.state).toBe('error'));
-  expect(button.disabled).toBe(false);
-  expect(text.readOnly).toBe(false);
-  expect(text.textContent).toContain('View connection closed');
-  expect(posted).toHaveLength(3);
-});
 
-it('accepts one bounded browser File drop and leaves oversized drops local', async () => {
-  const html = getSourceIntakeHtml();
-  const source = html.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/u)![1]!;
-  type DropTransfer = {
-    items: Array<{ kind: string }>;
-    types: string[];
-    files: Array<{ name: string; size: number; arrayBuffer: () => Promise<ArrayBuffer> }>;
-    getData: (format: string) => string;
-  };
-  type DropEvent = { dataTransfer?: DropTransfer; preventDefault?: () => void };
-  const listeners = new Map<string, (event: DropEvent) => unknown>();
-  const makeNode = (id: string) => ({
-    value: '', readOnly: false, textContent: '', dataset: {} as Record<string, string>, disabled: false, hidden: false,
-    addEventListener: (type: string, listener: (event: DropEvent) => unknown) => listeners.set(id + ':' + type, listener),
-    focus: vi.fn(),
+  it('rejects a file over the byte limit before opening the source', async () => {
+    const source = join(directory, 'source.jsonl');
+    await writeFile(source, Buffer.alloc(SOURCE_INTAKE_MAX_BYTES + 1, 0x20));
+    const openCount = openSource.mock.calls.length;
+
+    await expect(intake.previewUri(fileUri(source), new AbortController().signal)).rejects.toThrow(
+      'Dropped previews are limited to 1 MiB. Choose Files to open a larger source.',
+    );
+    expect(openSource).toHaveBeenCalledTimes(openCount);
+    expect(intake.previews.list()).toEqual([]);
+    expect(host.open).not.toHaveBeenCalled();
   });
-  const ids = ['jsonl', 'status', 'preview', 'diagnostic', 'diagnostic-text', 'diagnostic-copy', 'diagnostic-send'];
-  const nodes = new Map(ids.map(id => [id, makeNode(id)]));
-  const buttons = ids.filter(id => id !== 'jsonl' && id !== 'status' && id !== 'diagnostic' && id !== 'diagnostic-text').map(id => nodes.get(id)!);
-  const posted: unknown[] = [];
-  const windowListeners = new Map<string, (event: { data: unknown }) => void>();
-  new Script(source).runInNewContext({
-    document: {
-      getElementById: (id: string) => nodes.get(id), querySelectorAll: () => buttons,
-      addEventListener: (type: string, listener: (event: DropEvent) => unknown) => listeners.set('document:' + type, listener),
-    },
-    window: { addEventListener: (type: string, listener: (event: { data: unknown }) => void) => windowListeners.set(type, listener) },
-    TextEncoder, TextDecoder, URL,
-    acquireVsCodeApi: () => ({ postMessage: (message: unknown) => { posted.push(message); return Promise.resolve(true); } }),
+
+  it('cancels a just-created preview before opening and drains cleanup idempotently', async () => {
+    const controller = new AbortController(); const id = 'cancelled-preview';
+    const previews = { create: vi.fn(async () => { controller.abort(); return { id, sourceUri: fileUri(join(directory, 'cancelled.jsonl')) }; }),
+      remove: vi.fn(async () => {}), dispose: vi.fn(async () => {}) } as unknown as SessionPreviews;
+    const owner = new SourcePreviewService(previews);
+    expect(await owner.previewText('{}', controller.signal)).toBeUndefined();
+    expect(previews.remove).toHaveBeenCalledWith(id); expect(host.open).not.toHaveBeenCalled();
+    await owner.dispose(); await owner.dispose(); expect(previews.dispose).toHaveBeenCalledOnce();
   });
-  const bytes = new TextEncoder().encode('{"drop":true}\n');
-  const validTransfer = {
-    items: [{ kind: 'file' }], types: ['Files'], files: [{ name: 'dropped.NDJSON', size: bytes.byteLength, arrayBuffer: async () => bytes.buffer }], getData: () => '',
-  };
-  const dragOver = { dataTransfer: validTransfer, preventDefault: vi.fn() };
-  listeners.get('document:dragover')!(dragOver);
-  expect(dragOver.preventDefault).toHaveBeenCalledOnce();
-  listeners.get('document:drop')!({ dataTransfer: validTransfer, preventDefault: vi.fn() });
-  await vi.waitFor(() => expect(posted).toHaveLength(1));
-  expect(posted[0]).toEqual({ intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"drop":true}\n' });
 
-  windowListeners.get('message')!({ data: { intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Ready.' } });
-  const uriTransfer = {
-    items: [{ kind: 'string' }], types: ['text/uri-list'], files: [], getData: () => '# comment\r\nfile:///tmp/preview.jsonl\r\n',
-  };
-  listeners.get('document:drop')!({ dataTransfer: uriTransfer, preventDefault: vi.fn() });
-  await vi.waitFor(() => expect(posted).toHaveLength(2));
-  expect(posted[1]).toEqual({ intakeProtocolVersion: 1, type: 'preview-uris', uris: ['file:///tmp/preview.jsonl'] });
-
-  windowListeners.get('message')!({ data: { intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Ready.' } });
-  const multipleUriTransfer = {
-    items: [{ kind: 'string' }], types: ['text/uri-list'], files: [], getData: () => 'file:///tmp/a.jsonl\r\nfile:///tmp/b.jsonl',
-  };
-  listeners.get('document:drop')!({ dataTransfer: multipleUriTransfer, preventDefault: vi.fn() });
-  expect(posted).toHaveLength(2);
-  expect(nodes.get('status')!.textContent).toContain('one local JSONL');
-
-  windowListeners.get('message')!({ data: { intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Ready.' } });
-  const oversizedTransfer = {
-    items: [{ kind: 'file' }], types: ['Files'],
-    files: [{ name: 'large.jsonl', size: SOURCE_INTAKE_MAX_BYTES + 1, arrayBuffer: vi.fn(async () => new ArrayBuffer(0)) }], getData: () => '',
-  };
-  listeners.get('document:drop')!({ dataTransfer: oversizedTransfer, preventDefault: vi.fn() });
-  expect(posted).toHaveLength(2);
-  expect(oversizedTransfer.files[0]!.arrayBuffer).not.toHaveBeenCalled();
-  expect(nodes.get('status')!.textContent).toContain('1 MiB');
-});
-
-it('ignores unversioned and stale status replies in the embedded paste panel', () => {
-  const html = getSourceIntakeHtml();
-  const source = html.match(/<script nonce="[^"]+">([\s\S]+?)<\/script>/u)![1]!;
-  const listeners = new Map<string, (event: { data: unknown }) => void>();
-  const button = { disabled: false, addEventListener: (_type: string, listener: () => void) => { listeners.set('click', listener); } };
-  const editor = { value: '{}', readOnly: false, textContent: '', dataset: {} as Record<string, string>, focus: vi.fn(), addEventListener: () => {} };
-  const status = { textContent: '', dataset: {} as Record<string, string> };
-  const nodes = new Map<string, object>([['preview', button], ['jsonl', editor], ['status', status]]);
-  const windowListeners = new Map<string, (event: { data: unknown }) => void>();
-  new Script(source).runInNewContext({
-    document: { getElementById: (id: string) => nodes.get(id), querySelectorAll: () => [button], addEventListener: () => {} },
-    window: { addEventListener: (type: string, listener: (event: { data: unknown }) => void) => windowListeners.set(type, listener) },
-    TextEncoder,
-    acquireVsCodeApi: () => ({ postMessage: () => Promise.resolve(true) }),
+  it('removes a preview when editor open fails, preserving its owned cleanup boundary', async () => {
+    host.open.mockRejectedValueOnce(new Error('synthetic open failure'));
+    await expect(intake.previewText('{}', new AbortController().signal)).rejects.toThrow('Could not open');
+    expect(intake.previews.list()).toEqual([]);
   });
-  const deliver = (data: unknown) => windowListeners.get('message')!({ data });
-  deliver({ type: 'status', state: 'success', text: 'unversioned' });
-  deliver({ intakeProtocolVersion: 2, type: 'status', state: 'success', text: 'stale' });
-  deliver({ intakeProtocolVersion: 2, type: 'focus' });
-  expect(status.textContent).toBe('');
-  expect(status.dataset.state).toBeUndefined();
-  expect(editor.focus).not.toHaveBeenCalled();
-  deliver({ intakeProtocolVersion: 1, type: 'status', state: 'success', text: 'current' });
-  expect(status.textContent).toBe('current');
-  expect(status.dataset.state).toBe('success');
-  deliver({ intakeProtocolVersion: 1, type: 'focus' });
-  expect(editor.focus).toHaveBeenCalledOnce();
+
+  it('preserves replaced or externally edited preview files during cleanup', async () => {
+    const first = (await intake.previewText('{}', new AbortController().signal))!;
+    const replacement = first.sourceUri.fsPath;
+    await rename(replacement, replacement + '.original'); await writeFile(replacement, 'replacement');
+    const second = (await intake.previewText('{}', new AbortController().signal))!;
+    await writeFile(second.sourceUri.fsPath, 'external edit');
+    await intake.dispose();
+    expect(await readFile(replacement, 'utf8')).toBe('replacement');
+    expect(await readFile(second.sourceUri.fsPath, 'utf8')).toBe('external edit');
+    await rm(dirname(replacement), { recursive: true, force: true });
+  });
 });

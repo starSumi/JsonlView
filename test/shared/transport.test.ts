@@ -10,6 +10,27 @@ import {
 } from '../../src/shared/transport';
 
 describe('shared transport boundary', () => {
+  it.each(['OPENED', 'INDEX_PROGRESS'] as const)('validates optional scanner capability in %s', (type) => {
+    const payload = {
+      snapshot: { documentId: 'd', generation: 'g', uri: 'file:///x', scheme: 'file', sizeBytes: '12', mtimeMs: 0, prefixFingerprint: 'fp', observedAt: '2026-01-01T00:00:00Z' },
+      profileId: 'generic', profileSuggestions: [], indexedBytes: '12', indexedRecords: '1', indexingComplete: true, validRecords: '1', problemRecords: '0',
+    };
+    const message = createProtocolEnvelope({ type, documentId: 'd', generation: 'g', requestId: '', delivery: 'broadcast', payload });
+
+    expect(isExtensionMessage(message)).toBe(true);
+    for (const backend of ['node', 'native']) {
+      expect(isExtensionMessage({ ...message, payload: { ...payload, scanner: { version: 1, backend } } })).toBe(true);
+    }
+    for (const scanner of [
+      null, [], 'node', { backend: 'node' }, { version: 1 }, { version: 2, backend: 'node' },
+      { version: '1', backend: 'node' }, { version: 1, backend: 'pending' }, { version: 1, backend: 'wasm' },
+      { version: 1, backend: 'native', nativePath: '<private>' },
+    ]) {
+      expect(isExtensionMessage({ ...message, payload: { ...payload, scanner } })).toBe(false);
+    }
+    expect(isExtensionMessage({ ...message, payload: { ...payload, indexedRecords: undefined, scanner: { version: 1, backend: 'node' } } })).toBe(false);
+  });
+
   it('accepts metadata-only dataset provenance and rejects raw fields', async () => {
     const { isDatasetRuntimeProvenance } = await import('../../src/shared/transport/dataset-provenance');
     const metadata = {
@@ -73,6 +94,17 @@ describe('shared transport boundary', () => {
     expect(isExtensionMessage(message)).toBe(true);
     expect(isExtensionMessage({ ...message, payload: { visible: 'true' } })).toBe(false);
     expect(isExtensionMessage({ ...message, payload: { visible: true, extra: 'ignored' } })).toBe(false);
+  });
+
+  it('accepts the V3 Agent Sessions open intent only as a versioned host broadcast', () => {
+    const message = { protocolVersion: PROTOCOL_VERSION, direction: 'host-to-webview',
+      type: 'OPEN_EMBEDDED_SESSIONS', documentId: 'document', generation: 'generation', requestId: '', delivery: 'broadcast',
+      payload: { version: 1 } };
+    expect(isExtensionMessage(message)).toBe(true);
+    expect(isExtensionMessage({ ...message, payload: {} })).toBe(false);
+    expect(isExtensionMessage({ ...message, payload: { version: 1, extra: true } })).toBe(false);
+    expect(isExtensionMessage({ ...message, delivery: 'reply', requestId: 'request-1' })).toBe(false);
+    expect(isExtensionMessage({ ...message, direction: 'webview-to-host' })).toBe(false);
   });
 
   it('requires explicit broadcast delivery for an empty response correlation id', () => {

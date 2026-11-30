@@ -70,7 +70,12 @@ function objectSize(value: Record<string, unknown>, limit: number): string {
 }
 
 function childId(parentId: string, kind: 'key' | 'index', value: string | number): string {
-  return `${parentId}/${kind}:${encodeURIComponent(String(value))}`;
+  const encoded = Array.from(String(value), character => {
+    const codeUnit = character.charCodeAt(0);
+    return character.length === 1 && codeUnit >= 0xd800 && codeUnit <= 0xdfff
+      ? `%u${codeUnit.toString(16)}` : encodeURIComponent(character);
+  }).join('');
+  return `${parentId}/${kind}:${encoded}`;
 }
 
 function safeProperty(value: Record<string, unknown>, key: string): unknown {

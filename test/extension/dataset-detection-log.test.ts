@@ -1,7 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { DatasetDetectionReceipt } from '../../src/extension/integrated-session/integrated-session';
 
-vi.mock('vscode', () => ({}));
+vi.mock('vscode', () => ({
+  window: { tabGroups: { activeTabGroup: { activeTab: undefined, viewColumn: 1 },
+    onDidChangeTabs: () => ({ dispose() {} }), onDidChangeTabGroups: () => ({ dispose() {} }),
+  } },
+}));
 import { JsonlViewDocument, JsonlViewProvider } from '../../src/extension/extension';
 
 afterEach(() => { vi.restoreAllMocks(); });
@@ -16,7 +20,7 @@ describe('dataset detection output receipt', () => {
       return document as never;
     });
     const provider = new JsonlViewProvider(
-      { extensionUri: {} } as never, {} as never, async () => undefined,
+      { extensionUri: {}, subscriptions: [] } as never, {} as never, async () => undefined,
       { appendLine: (line: string) => { output.push(line); } },
     );
     await provider.openCustomDocument({ fsPath: '/private-source.jsonl' } as never, {} as never, {

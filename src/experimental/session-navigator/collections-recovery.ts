@@ -23,14 +23,16 @@ export class CollectionsMutationRecovery {
 
   public recover(store: CollectionsPort): Promise<void> { return this.enqueue(() => this.replay(store)); }
 
-  public execute(store: CollectionsPort, input: CollectionsMutationInput, guard: () => void = () => {}): Promise<CollectionsMutationReceipt> {
+  public execute(store: CollectionsPort, input: CollectionsMutationInput, guard: () => void = () => {}, operationId: string = randomUUID()): Promise<CollectionsMutationReceipt> {
     return this.enqueue(async () => {
       await this.replay(store);
       this.assertActive();
       // Each accepted action is distinct, including two intentional same-name creations.
-      const command = structuredClone({ ...input, requestId: randomUUID() }) as CollectionsMutationCommand;
+      const command = structuredClone({ ...input, requestId: operationId }) as CollectionsMutationCommand;
       validateCollectionsMutationCommand(command);
       store.validateMutation(command);
+      const acknowledged = store.mutationReceipt(command);
+      if (acknowledged !== undefined) return acknowledged;
       this.#guard(command); guard();
       await store.acceptPendingMutation(command);
       this.assertActive();

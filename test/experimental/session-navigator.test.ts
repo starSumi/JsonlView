@@ -32,45 +32,91 @@ afterEach(async () => {
 });
 
 describe('session navigator source boundary', () => {
-  it('uses a VS Code-valid Activity Bar container id and binds the view to it', async () => {
+  it.each([
+    ['codex', 'CODEX_HOME', '.codex', 'sessions', true],
+    ['claude', 'CLAUDE_CONFIG_DIR', '.claude', 'projects', true],
+    ['pi', 'PI_CODING_AGENT_SESSION_DIR', '.pi/agent', 'sessions', true],
+    ['kimi', 'KIMI_CODE_HOME', '.kimi-code', 'sessions', true],
+    ['gemini', 'GEMINI_HOME', '.gemini', 'sessions', false],
+    ['opencode', 'OPENCODE_HOME', '.opencode', 'projects', false],
+    ['agentsview', 'AGENTSVIEW_HOME', '.agentsview', 'internal', false],
+  ] as const)('keeps %s explicit-root failures distinct from blank input and valid empty history', async (provider, envKey, fallback, marker, hasDefault) => {
+    const root = await mkdtemp(join(tmpdir(), 'jsonlview-discovery-contract-')); cleanup.push(root);
+    const homeDirectory = join(root, 'home');
+    await mkdir(join(homeDirectory, ...fallback.split('/'), marker), { recursive: true });
+    const discover = (value?: string) => discoverDefaultSources({ homeDirectory, env: value === undefined ? {} : { [envKey]: value } }).find(source => source.provider === provider);
+    for (const value of [undefined, '', '   ']) {
+      expect(discover(value)?.rootUri).toBe(hasDefault ? pathToFileURL(join(homeDirectory, ...fallback.split('/'))).toString() : undefined);
+    }
+    expect(discover(join(root, 'missing-explicit-root'))).toBeUndefined();
+    expect(discover('https://unsupported.invalid/root')).toBeUndefined();
+    const wrongShape = join(root, 'wrong-shape'); await mkdir(wrongShape);
+    expect(discover(wrongShape)).toBeUndefined();
+    const emptyHistory = join(root, 'valid-empty-history'); await mkdir(join(emptyHistory, marker), { recursive: true });
+    expect(discover(emptyHistory)?.rootUri).toBe(pathToFileURL(emptyHistory).toString());
+    // These are root/consent capabilities, not simulated native transcripts.
+    expect(discoverDefaultSources({ homeDirectory, env: { [envKey]: emptyHistory } }).some(source => source.provider === 'generic')).toBe(false);
+  });
+
+  it('keeps source navigation available and retires the native business views', async () => {
     const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8')) as {
       contributes: {
-        viewsContainers: { activitybar: Array<{ id: string }> };
-        views: Record<string, Array<{ id: string }>>;
+        views?: Record<string, Array<{ id: string }>>;
+        commands: Array<{ command: string }>;
       };
     };
-    const container = manifest.contributes.viewsContainers.activitybar.find((entry) => entry.id === 'jsonlViewSessionNavigator');
-    expect(container).toBeDefined();
-    expect(container?.id).toMatch(/^[A-Za-z0-9_-]+$/u);
-    expect(manifest.contributes.views.jsonlViewSessionNavigator?.some((view) => view.id === 'jsonlView.sessionNavigator')).toBe(true);
+    expect(manifest.contributes.views?.jsonlViewSessionNavigator?.map(view => view.id)).toEqual(['jsonlView.sessionsEntry']);
+    expect(manifest.contributes.commands).toContainEqual(expect.objectContaining({ command: 'jsonlView.sessionNavigator.open' }));
   });
 
   it('consumes reveal intents once and clears stale targets explicitly', () => {
-    const registry = new RevealIntentRegistry();
+    const registry = new RevealIntentRegistry({ ttlMs: 1_000, now: () => 100 });
     const intent = { sourceId: 'source-1', catalogGeneration: 'g-1', nativeId: 'event-1', anchorOrdinal: '4' } as const;
-    registry.set('file:///synthetic/events.jsonl', intent);
-    expect(registry.take('file:///synthetic/events.jsonl')).toEqual({ ...intent, complete: expect.any(Function), isAuthorized: expect.any(Function) });
-    expect(registry.take('file:///synthetic/events.jsonl')).toBeUndefined();
+    const uri = 'file:///synthetic/events.jsonl';
+    const ticket = registry.set(uri, intent);
+    expect(ticket.taken).toBe(false);
+    const pending = registry.take(uri)!;
+    expect(pending).toEqual({ ...intent, kind: 'session-reveal', intentId: expect.stringMatching(/^\S{1,128}$/u), expiresAt: 1_100,
+      retired: expect.any(AbortSignal), complete: expect.any(Function), isAuthorized: expect.any(Function) });
+    expect(ticket.taken).toBe(true);
+    expect(pending.isAuthorized()).toBe(true);
+    expect(pending.retired.aborted).toBe(false);
+    expect(registry.take(uri)).toBeUndefined();
+    registry.clear(uri);
+    expect(pending.isAuthorized()).toBe(false);
+    expect(pending.retired.aborted).toBe(true);
     registry.set('file:///synthetic/other.jsonl', intent);
     registry.clear('file:///synthetic/other.jsonl');
     expect(registry.take('file:///synthetic/other.jsonl')).toBeUndefined();
+    registry.set(uri, intent);
+    const replacement = registry.take(uri)!;
+    expect(replacement.intentId).not.toBe(pending.intentId);
     registry.clearAll();
+    expect(replacement.retired.aborted).toBe(true);
   });
 
-  it('bounds pending reveal intents by TTL and least-recent insertion order', () => {
+  it('bounds pending reveal intents by TTL and least-recent insertion order', async () => {
     let now = 0;
     const registry = new RevealIntentRegistry({ maxPending: 2, ttlMs: 10, now: () => now });
     const first = { sourceId: 'source-1', catalogGeneration: 'g-1', nativeId: 'first', anchorOrdinal: '0' } as const;
     const second = { ...first, nativeId: 'second' } as const;
     const third = { ...first, nativeId: 'third' } as const;
-    registry.set('file:///synthetic/first.jsonl', first);
+    const evicted = registry.set('file:///synthetic/first.jsonl', first);
     registry.set('file:///synthetic/second.jsonl', second);
-    registry.set('file:///synthetic/third.jsonl', third);
+    const expired = registry.set('file:///synthetic/third.jsonl', third);
 
     expect(registry.take('file:///synthetic/first.jsonl')).toBeUndefined();
-    expect(registry.take('file:///synthetic/second.jsonl')).toEqual({ ...second, complete: expect.any(Function), isAuthorized: expect.any(Function) });
+    now = 9;
+    const pending = registry.take('file:///synthetic/second.jsonl')!;
+    expect(pending).toEqual({ ...second, kind: 'session-reveal', intentId: expect.stringMatching(/^\S{1,128}$/u), expiresAt: 10,
+      retired: expect.any(AbortSignal), complete: expect.any(Function), isAuthorized: expect.any(Function) });
+    expect(pending.isAuthorized()).toBe(true);
     now = 10;
+    expect(pending.isAuthorized()).toBe(false);
     expect(registry.take('file:///synthetic/third.jsonl')).toBeUndefined();
+    expect(pending.retired.aborted).toBe(true);
+    await expect(evicted.result).resolves.toEqual({ kind: 'session-reveal', outcome: 'superseded', anchorOrdinal: first.anchorOrdinal });
+    await expect(expired.result).resolves.toEqual({ kind: 'session-reveal', outcome: 'no-view', anchorOrdinal: third.anchorOrdinal });
   });
 
   it('aborts only controllers owned by the invalidated source', () => {
@@ -149,6 +195,31 @@ describe('session navigator source boundary', () => {
     await mkdir(customPiSessions, { recursive: true });
     await writeFile(join(customPiSessions, 'session.jsonl'), JSON.stringify({ type: 'session', id: 'custom-pi', timestamp: '2026-10-09T00:00:00.000Z', cwd: 'E:/work' }), 'utf8');
     expect(discoverDefaultSources({ env: { PI_CODING_AGENT_DIR: join(root, 'unused-pi-agent'), PI_CODING_AGENT_SESSION_DIR: customPiSessions }, homeDirectory: join(root, 'unused-home') }).find((setting) => setting.provider === 'pi')?.rootUri).toBe(pathToFileURL(customPiSessions).toString());
+  });
+
+  it('discovers all four standard provider roots inside an explicit home', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'jsonlview-four-provider-home-'));
+    cleanup.push(root);
+    const homeDirectory = join(root, 'synthetic-home');
+    const codex = join(homeDirectory, '.codex');
+    const claude = join(homeDirectory, '.claude');
+    const pi = join(homeDirectory, '.pi', 'agent');
+    const kimi = join(homeDirectory, '.kimi-code');
+    await Promise.all([
+      mkdir(join(codex, 'sessions'), { recursive: true }),
+      mkdir(join(claude, 'projects'), { recursive: true }),
+      mkdir(join(pi, 'sessions'), { recursive: true }),
+      mkdir(join(kimi, 'sessions'), { recursive: true }),
+      mkdir(join(homeDirectory, '.kimi', 'sessions'), { recursive: true }),
+    ]);
+
+    expect(discoverDefaultSources({ env: {}, homeDirectory })).toEqual([
+      { provider: 'codex', rootUri: pathToFileURL(codex).toString(), stateRootUri: pathToFileURL(codex).toString() },
+      { provider: 'claude', rootUri: pathToFileURL(claude).toString() },
+      { provider: 'pi', rootUri: pathToFileURL(pi).toString() },
+      { provider: 'kimi', rootUri: pathToFileURL(kimi).toString() },
+    ]);
+    expect(discoverDefaultSources({ env: {}, homeDirectory: join(root, 'missing-home') })).toEqual([]);
   });
 
   it('does not inspect or authorize UNC paths from provider environment overrides', async () => {

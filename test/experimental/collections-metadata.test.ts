@@ -4,20 +4,13 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CollectionsError, type CollectionReferenceIdentity, type CollectionsMutationCommand } from '../../src/application';
+import type { CollectionReferenceIdentity, CollectionsMutationCommand } from '../../src/application';
 import { CollectionsStore } from '../../src/infrastructure/navigator/collections-store';
 import { COLLECTIONS_SCHEMA_V2 } from '../../src/infrastructure/navigator/collections-schema';
 import { CollectionsMutationRecovery, COLLECTIONS_PENDING_PREFIX } from '../../src/experimental/session-navigator/collections-recovery';
+import { isStudioSessionsReply } from '../../src/shared/contracts/studio-sessions';
 
-const ui = vi.hoisted(() => ({ commands: new Map<string, (node?: unknown) => Promise<void>>(), input: vi.fn(), warning: vi.fn(), picker: vi.fn() }));
-vi.mock('vscode', () => ({
-  EventEmitter: class { event = () => ({ dispose() {} }); fire() {} dispose() {} },
-  TreeItem: class { constructor(public label: string, public collapsibleState: number) {} },
-  TreeItemCollapsibleState: { None: 0, Collapsed: 1 }, ThemeIcon: class { constructor(public id: string) {} },
-  commands: { registerCommand: (id: string, callback: (node?: unknown) => Promise<void>) => { ui.commands.set(id, callback); return { dispose() {} }; } },
-  window: { showInputBox: ui.input, showWarningMessage: ui.warning, showInformationMessage: vi.fn(), showQuickPick: ui.picker },
-}));
-import { CollectionsTreeProvider, type CollectionsTreeNode } from '../../src/experimental/session-navigator/collections-tree-provider';
+import { CollectionsMetadataService, type CollectionsHost } from '../../src/experimental/session-navigator/collections-metadata-service';
 
 let root: string;
 let path: string;
@@ -35,7 +28,7 @@ function journal(values = new Map<string, unknown>()) {
 }
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'jsonlview-collection-attrs-')); path = join(root, 'collections', 'metadata.sqlite');
-  store = await CollectionsStore.open(path); ui.commands.clear(); vi.clearAllMocks();
+  store = await CollectionsStore.open(path); vi.clearAllMocks();
 });
 afterEach(async () => { vi.restoreAllMocks(); store.close(); await rm(root, { recursive: true, force: true }); });
 
@@ -181,133 +174,124 @@ describe('independent Collections entry metadata', () => {
   });
 });
 
-describe('native Collections metadata commands', () => {
-  async function host() {
-    const entry = seed(); let authorized = true; const state = journal();
-    const open = vi.fn(); const candidate = { identity: target, isCurrent: () => authorized };
-    const provider = new CollectionsTreeProvider(root, { referenceForNode: () => undefined, labelForReference: () => authorized ? 'Provider title' : undefined,
-      openReference: open, pickReference: async () => candidate }, state);
-    provider.register();
-    const node = async () => { const [collection] = await provider.getChildren(); return (await provider.getChildren(collection))[0]!; };
-    const run = (name: string, value?: CollectionsTreeNode) => ui.commands.get('jsonlView.sessionNavigator.collections.' + name)!(value);
-    return { entry, state, provider, node, run, open, revoke: () => { authorized = false; }, authorize: () => { authorized = true; } };
+describe('SPA Collections metadata service', () => {
+  function host() {
+    let authorized = true; let originalGeneration = 'g1'; let candidateGeneration = 'g2';
+    const open = vi.fn<CollectionsHost['openReference']>(async () => true); const changed = vi.fn();
+    const service = new CollectionsMetadataService(root, {
+      labelForReference: () => authorized ? 'Synthetic title' : undefined,
+      generationForReference: identity => identity.sourceId === source.sourceId ? originalGeneration : candidateGeneration,
+      openReference: open, changed,
+    }, journal(), async () => store);
+    return { service, open, changed, revoke: () => { authorized = false; }, authorize: () => { authorized = true; },
+      changeOriginal: () => { originalGeneration = 'g3'; }, changeCandidate: () => { candidateGeneration = 'g4'; } };
   }
 
-  it('renders aliases only while authorized, preserves direct open, and exposes session-only local archive/restore', async () => {
-    const h = await host();
+  it('returns the exact header and later entry page without enumerating global collection pages', async () => {
+    const collection = store.createCollection('Exact current header', revision());
+    for (let index = 0; index < 205; index++) store.addEntry(collection.collectionId, { ...source, nativeId: 'session-' + index }, revision());
+    const first = store.listEntries(collection.collectionId);
+    const cursor = first.nextCursor!;
+    const later = store.listEntries(collection.collectionId, { cursor });
+    const entry = later.items[2]!;
+    const h = host();
+    const enumerate = vi.spyOn(store, 'listCollections').mockImplementation(() => { throw new Error('must not enumerate global pages'); });
     try {
-      ui.input.mockResolvedValueOnce('My alias'); await h.run('alias', await h.node());
-      const node = await h.node(); expect(h.provider.getTreeItem(node).label).toBe('My alias');
-      await h.run('archive', node); const archived = await h.node();
-      expect(h.provider.getTreeItem(archived)).toMatchObject({ contextValue: 'jsonlView.collection.entry.session.archived', description: 'Local archive intent' });
-      await h.run('open', archived); expect(h.open).toHaveBeenCalledOnce();
-      h.revoke(); expect(h.provider.getTreeItem(archived).label).toBe('Source unavailable'); expect(h.provider.getTreeItem(archived).command).toBeUndefined();
-      expect(h.provider.getTreeItem(archived).contextValue).toBe('jsonlView.collection.entry.unavailable.archived');
-      await h.run('alias', archived); expect(ui.input).toHaveBeenCalledOnce();
-      await h.run('restore', archived); expect(store.listEntries(h.entry.collectionId).items[0]?.localArchivedAtMs).toBeUndefined();
-    } finally { h.provider.dispose(); }
+      const page = await h.service.listForStudio(collection.collectionId, cursor);
+      expect(page.collections).toEqual([{ ...collection, entryCount: 205 }]);
+      expect(page.entries.map(row => row.entryId)).toEqual(later.items.map(row => row.entryId));
+      const presentation = { leftPaneWidth: 388, origin: { route: 'collections', collectionId: collection.collectionId,
+        entryId: entry.entryId, metadataRevision: later.metadataRevision, cursors: [null, cursor], anchor: { id: entry.entryId, offset: -6 } } } as const;
+      expect(await h.service.openForStudio(collection.collectionId, entry.entryId, () => true, presentation)).toBe(true);
+      expect(h.open).toHaveBeenCalledWith(entry, expect.any(Function), presentation, expect.any(Function));
+      const authority = h.open.mock.calls[0]![3]!;
+      expect(authority()).toBe(true); h.revoke(); expect(authority()).toBe(false);
+      expect(enumerate).not.toHaveBeenCalled();
+    } finally { enumerate.mockRestore(); }
   });
 
-  it('requires explicit rebind confirmation and rechecks the chosen candidate after the prompt', async () => {
-    const h = await host();
-    try {
-      ui.warning.mockResolvedValueOnce(undefined); await h.run('rebind', await h.node());
-      expect(store.listEntries(h.entry.collectionId).items[0]?.sourceId).toBe(source.sourceId);
-      ui.warning.mockImplementationOnce(async () => { h.revoke(); return 'Rebind Reference'; });
-      await h.run('rebind', await h.node()); expect(store.listPendingMutations()).toHaveLength(0);
-      expect(store.listEntries(h.entry.collectionId).items[0]?.sourceId).toBe(source.sourceId);
-    } finally { h.provider.dispose(); }
+  it('refuses stale metadata, cursor or selected-entry origin rather than opening a fallback page', async () => {
+    const entry = seed(); const h = host();
+    const origin = { route: 'collections', collectionId: entry.collectionId, entryId: entry.entryId,
+      metadataRevision: revision(), cursors: [null] } as const;
+    expect(await h.service.openForStudio(entry.collectionId, entry.entryId, () => true,
+      { leftPaneWidth: 388, origin: { ...origin, metadataRevision: 'stale' } })).toBe(false);
+    expect(await h.service.openForStudio(entry.collectionId, entry.entryId, () => true,
+      { leftPaneWidth: 388, origin: { ...origin, entryId: randomUUID() } })).toBe(false);
+    await expect(h.service.openForStudio(entry.collectionId, entry.entryId, () => true,
+      { leftPaneWidth: 388, origin: { ...origin, cursors: [null, 'stale-cursor'] } })).rejects.toBeInstanceOf(Error);
+    expect(h.open).not.toHaveBeenCalled();
+    await expect(h.service.listForStudio(randomUUID())).rejects.toThrow('NOT_FOUND');
   });
 
-  it('commits a confirmed rebind through the pending journal and preserves direct open on the new reference', async () => {
-    const h = await host();
-    try {
-      ui.warning.mockResolvedValueOnce('Rebind Reference'); await h.run('rebind', await h.node());
-      expect(store.listPendingMutations()).toHaveLength(0); expect(h.state.update).not.toHaveBeenCalled();
-      expect(store.listEntries(h.entry.collectionId).items).toMatchObject([{ ...target, entryId: h.entry.entryId }]);
-      await h.run('open', await h.node()); expect(h.open).toHaveBeenCalledWith(expect.objectContaining(target));
-    } finally { h.provider.dispose(); }
+  it('redacts revoked identities and aliases while retaining remove/rebind anchors', async () => {
+    const entry = seed(); const h = host();
+    await h.service.mutateForStudio({ action: 'setAlias', collectionId: entry.collectionId, entryId: entry.entryId, displayAlias: 'My alias', expectedGeneration: 'g1' }, revision(), randomUUID());
+    expect((await h.service.listForStudio(entry.collectionId)).entries).toMatchObject([{ available: true, ...source, generation: 'g1' }]);
+    h.revoke();
+    const page = await h.service.listForStudio(entry.collectionId);
+    expect(page.entries).toEqual([{ available: false, collectionId: entry.collectionId, entryId: entry.entryId, referenceKind: 'session' }]);
+    for (const identity of [source.providerId, source.sourceId, source.nativeId]) expect(JSON.stringify(page)).not.toContain(identity);
+    expect(isStudioSessionsReply({ version: 1, revision: 1, type: 'collections', ...page })).toBe(true);
+    expect(await h.service.openForStudio(entry.collectionId, entry.entryId)).toBe(false);
+    expect(h.open).not.toHaveBeenCalled(); h.service.dispose();
   });
 
-  it('retains pending rebind and readable metadata after authorization is revoked during persistence; committed receipts can clean up after revoke', async () => {
-    const h = await host();
-    try {
-      const accept = CollectionsStore.prototype.acceptPendingMutation;
-      vi.spyOn(CollectionsStore.prototype, 'acceptPendingMutation').mockImplementationOnce(function (this: CollectionsStore, command) { accept.call(this, command); h.revoke(); });
-      ui.warning.mockResolvedValueOnce('Rebind Reference'); await h.run('rebind', await h.node());
-      expect(store.listPendingMutations()).toHaveLength(1); expect(store.listEntries(h.entry.collectionId).items[0]?.sourceId).toBe(source.sourceId);
-      const rows = await h.provider.getChildren(); expect(rows).toMatchObject([{ kind: 'notice' }, { kind: 'collection' }]);
-      h.authorize(); await h.run('refresh'); expect(store.listPendingMutations()).toHaveLength(0);
-      expect(store.listEntries(h.entry.collectionId).items[0]?.sourceId).toBe(target.sourceId);
-      expect(h.state.update).not.toHaveBeenCalled();
-      const command: CollectionsMutationCommand = { requestId: randomUUID(), expectedRevision: revision(), action: 'rebindEntry', payload: { entryId: h.entry.entryId, identity: source } };
-      store.applyMutation(command); h.revoke();
-      const persistence = journal(new Map([[COLLECTIONS_PENDING_PREFIX + command.requestId, { version: 1, command }]]));
-      await new CollectionsMutationRecovery(persistence, () => true, () => { throw new CollectionsError('SOURCE_UNAVAILABLE'); }).recover(store);
-      expect(persistence.values.size).toBe(1); expect(store.listPendingMutations()).toHaveLength(0); expect(persistence.update).not.toHaveBeenCalled();
-    } finally { h.provider.dispose(); }
-  });
-});
-
-describe('native Collections add-reference entrypoint', () => {
-  async function host() {
-    const collection = store.createCollection('Work', revision()); const state = journal(); let authorized = true;
-    const candidate = { identity: target, isCurrent: () => authorized };
-    const pick = vi.fn(async () => candidate as typeof candidate | undefined);
-    const provider = new CollectionsTreeProvider(root, { referenceForNode: () => undefined, labelForReference: () => authorized ? 'Existing session' : undefined,
-      openReference: async () => {}, pickReference: pick }, state);
-    provider.register(); const [node] = await provider.getChildren(); const [empty] = await provider.getChildren(node);
-    const run = () => ui.commands.get('jsonlView.sessionNavigator.collections.addReference')!(empty);
-    return { collection, state, provider, empty: empty!, pick, candidate, run, revoke: () => { authorized = false; }, authorize: () => { authorized = true; } };
-  }
-
-  it('offers a leaf action whose accepted reference is committed through the shared journal', async () => {
-    const h = await host();
-    try {
-      expect(h.provider.getTreeItem(h.empty).command).toMatchObject({ command: 'jsonlView.sessionNavigator.collections.addReference', arguments: [h.empty] });
-      expect(await h.provider.getChildren(h.empty)).toEqual([]);
-      await h.run();
-      expect(store.listEntries(h.collection.collectionId).items).toMatchObject([{ ...target }]);
-      expect(store.listPendingMutations()).toHaveLength(0); expect(h.state.update).not.toHaveBeenCalled();
-      const [collection] = await h.provider.getChildren();
-      h.pick.mockResolvedValueOnce({ identity: source, isCurrent: () => true });
-      await ui.commands.get('jsonlView.sessionNavigator.collections.addReference')!(collection);
-      expect(store.listEntries(h.collection.collectionId).items.map((entry) => entry.sourceId).sort()).toEqual(['source-a', 'source-b']);
-    } finally { h.provider.dispose(); }
+  it('maps every mutation through durable CAS, direct open, host archive time, and idempotent removal replay', async () => {
+    const h = host();
+    const apply = (mutation: Parameters<CollectionsMetadataService['mutateForStudio']>[0]) => h.service.mutateForStudio(mutation, revision(), randomUUID());
+    await apply({ action: 'createCollection', displayName: 'Work' });
+    const collectionId = store.listCollections().items[0]!.collectionId;
+    await apply({ action: 'renameCollection', collectionId, displayName: 'Renamed' });
+    await apply({ action: 'addEntry', collectionId, identity: source, expectedGeneration: 'g1' });
+    const entryId = store.listEntries(collectionId).items[0]!.entryId;
+    await apply({ action: 'setAlias', collectionId, entryId, displayAlias: 'Alias', expectedGeneration: 'g1' });
+    const beforeArchive = Date.now();
+    await apply({ action: 'setLocalArchive', collectionId, entryId, archived: true, expectedGeneration: 'g1' });
+    expect(store.getEntry(collectionId, entryId)!.localArchivedAtMs).toBeGreaterThanOrEqual(beforeArchive);
+    await apply({ action: 'setLocalArchive', collectionId, entryId, archived: false, expectedGeneration: 'g1' });
+    await apply({ action: 'rebindEntry', collectionId, entryId, identity: target, expectedGeneration: 'g2', expectedOriginalGeneration: 'g1' });
+    expect(store.getEntry(collectionId, entryId)).toMatchObject({ ...target, displayAlias: 'Alias' });
+    expect(await h.service.openForStudio(collectionId, entryId)).toBe(true); expect(h.open).toHaveBeenCalledWith(expect.objectContaining(target), expect.any(Function));
+    const removal = { action: 'removeEntry' as const, collectionId, entryId, expectedGeneration: 'g2' }; const expected = revision(); const operationId = randomUUID();
+    await h.service.mutateForStudio(removal, expected, operationId);
+    await h.service.mutateForStudio(removal, expected, operationId);
+    expect(store.listEntries(collectionId).items).toEqual([]);
+    await apply({ action: 'deleteCollection', collectionId });
+    expect(store.listCollections().items).toEqual([]); expect(store.listPendingMutations()).toEqual([]);
+    expect(h.changed).toHaveBeenCalledTimes(10); h.service.dispose();
   });
 
-  it.each(['cancel', 'refresh', 'revoke', 'unavailable label', 'stale candidate', 'deleted collection', 'dispose'] as const)('does not accept a new change after %s during selection', async (cause) => {
-    const h = await host(); const initialRevision = revision();
-    try {
-      h.pick.mockImplementationOnce(async () => {
-        if (cause === 'cancel') return undefined;
-        if (cause === 'refresh') h.provider.refresh();
-        if (cause === 'revoke') h.revoke();
-        if (cause === 'unavailable label') { h.revoke(); return { ...h.candidate, isCurrent: () => true }; }
-        if (cause === 'deleted collection') store.deleteCollection(h.collection.collectionId, revision());
-        if (cause === 'dispose') h.provider.dispose();
-        return cause === 'stale candidate' ? { ...h.candidate, isCurrent: () => false } : h.candidate;
-      });
-      await h.run();
-      expect(store.listPendingMutations()).toHaveLength(0);
-      if (cause === 'deleted collection') expect(store.listCollections().items).toHaveLength(0);
-      else { expect(store.listEntries(h.collection.collectionId).items).toHaveLength(0); expect(revision()).toBe(initialRevision); }
-    } finally { h.provider.dispose(); }
+  it.each(['candidate', 'original', 'revision', 'revoke'] as const)('rejects stale %s before durable acceptance', async cause => {
+    const entry = seed(); const h = host(); const expected = revision();
+    if (cause === 'candidate') h.changeCandidate();
+    if (cause === 'original') h.changeOriginal();
+    if (cause === 'revoke') h.revoke();
+    if (cause === 'revision') store.createCollection('Concurrent change', revision());
+    await expect(h.service.mutateForStudio({ action: 'rebindEntry', collectionId: entry.collectionId, entryId: entry.entryId,
+      identity: target, expectedGeneration: 'g2', expectedOriginalGeneration: 'g1' }, expected, randomUUID())).rejects.toThrow(cause === 'revision' ? 'REVISION_CONFLICT' : 'SOURCE_UNAVAILABLE');
+    expect(store.getEntry(entry.collectionId, entry.entryId)).toMatchObject(source);
+    expect(store.listPendingMutations()).toEqual([]); h.service.dispose();
   });
 
-  it('retains the accepted command if authorization is revoked during acceptance and recovers the same link once', async () => {
-    const h = await host();
-    try {
-      const accept = CollectionsStore.prototype.acceptPendingMutation;
-      vi.spyOn(CollectionsStore.prototype, 'acceptPendingMutation').mockImplementationOnce(function (this: CollectionsStore, command) { accept.call(this, command); h.revoke(); });
-      await h.run();
-      const [pending] = store.listPendingMutations();
-      expect(pending).toMatchObject({ action: 'addEntry', payload: { collectionId: h.collection.collectionId, identity: target } });
-      expect(store.listEntries(h.collection.collectionId).items).toHaveLength(0);
-      h.authorize(); await ui.commands.get('jsonlView.sessionNavigator.collections.refresh')!();
-      expect(store.listPendingMutations()).toHaveLength(0); expect(store.listEntries(h.collection.collectionId).items).toHaveLength(1);
-      const repeated = store.applyMutation(pending!);
-      expect(repeated.requestId).toBe(pending!.requestId); expect(store.listEntries(h.collection.collectionId).items).toHaveLength(1);
-    } finally { h.provider.dispose(); }
+  it('retains accepted work across revocation and retries it exactly once after authorization returns', async () => {
+    const entry = seed(); const h = host();
+    const original = store.acceptPendingMutation.bind(store);
+    vi.spyOn(store, 'acceptPendingMutation').mockImplementationOnce(command => { original(command); h.revoke(); });
+    await expect(h.service.mutateForStudio({ action: 'rebindEntry', collectionId: entry.collectionId, entryId: entry.entryId,
+      identity: target, expectedGeneration: 'g2', expectedOriginalGeneration: 'g1' }, revision(), randomUUID())).rejects.toThrow('SOURCE_UNAVAILABLE');
+    expect(store.listPendingMutations()).toHaveLength(1);
+    h.authorize(); await h.service.retryForStudio(); await h.service.retryForStudio();
+    expect(store.getEntry(entry.collectionId, entry.entryId)).toMatchObject(target);
+    expect(store.listPendingMutations()).toEqual([]); h.service.dispose();
+  });
+
+  it('replays acknowledged mutations after source revocation but rejects conflicting operation reuse', async () => {
+    const entry = seed(); const h = host(); const expected = revision(); const operationId = randomUUID();
+    const mutation = { action: 'setAlias' as const, collectionId: entry.collectionId, entryId: entry.entryId, displayAlias: 'Alias', expectedGeneration: 'g1' };
+    await h.service.mutateForStudio(mutation, expected, operationId); h.revoke();
+    await h.service.mutateForStudio(mutation, expected, operationId);
+    await expect(h.service.mutateForStudio({ ...mutation, displayAlias: 'Other' }, expected, operationId)).rejects.toThrow('MUTATION_CONFLICT');
+    expect(store.getEntry(entry.collectionId, entry.entryId)?.displayAlias).toBe('Alias'); h.service.dispose();
   });
 });

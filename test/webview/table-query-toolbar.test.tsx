@@ -83,7 +83,7 @@ describe('TableQueryToolbar render seam', () => {
     const columnsElement = childrenOf(moreElement).find((child) => child.type === ColumnChooser) as ReactElement<ColumnChooserProps> | undefined;
 
     expect(toolbar.type).toBe('fieldset');
-    expect(toolbar.props.className).toBe('table-query-toolbar');
+    expect(toolbar.props.className?.split(' ')).toEqual(['table-query-toolbar', 'jv-scroll-hover']);
     expect(toolbar.props['data-query-hud']).toBe('compact');
     expect(queryElement?.props.query).toBe(query.query);
     expect(queryElement?.props.filterableColumns).toBe(query.filterableColumns);
@@ -104,7 +104,7 @@ describe('TableQueryToolbar render seam', () => {
       columns: columns(),
     }) as ReactElement<ToolbarElementProps>;
 
-    expect(toolbar.props.className).toBe('table-query-toolbar');
+    expect(toolbar.props.className?.split(' ')).toEqual(['table-query-toolbar', 'jv-scroll-hover']);
     expect(childrenOf(toolbar).some((child) => child.type === QueryMoreActions)).toBe(false);
   });
 
@@ -118,7 +118,7 @@ describe('TableQueryToolbar render seam', () => {
       columns: columns(),
     }));
 
-    expect(markup).toMatch(/^<fieldset class="table-query-toolbar" data-query-hud="compact" aria-label="Table search and display">/);
+    expect(markup).toMatch(/^<fieldset class="table-query-toolbar jv-scroll-hover" data-query-hud="compact" aria-label="Table search and display">/);
     expect(markup).toContain('Search and filters query this file together in bounded scans. Results appear in this view.');
     expect(markup.indexOf('Search records')).toBeLessThan(markup.indexOf('Sort rows descending'));
     expect(markup.indexOf('Sort rows descending')).toBeLessThan(markup.indexOf('Field filters'));
@@ -172,7 +172,7 @@ describe('TableQueryToolbar render seam', () => {
     expect(markup.match(/class="preview-save-action"/g)).toHaveLength(1);
     expect(markup.match(/aria-label="Columns"/g)).toHaveLength(1);
     expect(markup).toContain('<details class="filter-menu more-actions-menu"><summary');
-    expect(markup).toContain('class="filter-popover more-actions-popover"');
+    expect(markup).toContain('class="filter-popover more-actions-popover jv-scroll-popover"');
     expect(markup).toMatch(/class="preview-save-action"[^>]*disabled=""[^>]*aria-label="Saving…"/);
     expect(markup.indexOf('more-actions-popover')).toBeLessThan(markup.indexOf('preview-save-action'));
     expect(markup.indexOf('more-actions-popover')).toBeLessThan(markup.indexOf('aria-label="Columns"'));

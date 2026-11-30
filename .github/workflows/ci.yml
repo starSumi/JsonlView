@@ -53,6 +53,8 @@ jobs:
       - run: pnpm check:cargo-notices
       - run: pnpm check:runtime-notices
       - run: pnpm test:coverage
+      - name: Test dataset intake without downloading datasets
+        run: python3 -B test/scripts/jlv_intake_test.py
       - name: Test independent MCP CLI and library
         run: pnpm --filter @jsonlview/mcp-server test
       - run: pnpm build
@@ -136,6 +138,12 @@ jobs:
           "JSONLVIEW_NATIVE_BUILD_DIR=$buildDir" >> $env:GITHUB_ENV
           "JSONLVIEW_DIST_BUILD_DIR=$distDir" >> $env:GITHUB_ENV
           "JSONLVIEW_NATIVE_REPORT_DIR=$reportDir" >> $env:GITHUB_ENV
+      - name: Test Windows metadata leases against rebuilt addon
+        shell: pwsh
+        run: |
+          $env:JSONLVIEW_METADATA_PATH_LEASE_BINARY = Join-Path $env:JSONLVIEW_NATIVE_BUILD_DIR 'jsonl_core.win32-x64-msvc.node'
+          pnpm exec vitest run test/infrastructure/session-catalog/metadata-path-lease.test.ts test/infrastructure/session-catalog/codex-session-adapter.test.ts
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Verify rebuilt native candidate
         shell: pwsh
         run: node scripts/verify-native-addon.mjs --addon (Join-Path $env:JSONLVIEW_NATIVE_BUILD_DIR 'jsonl_core.win32-x64-msvc.node')

@@ -8,11 +8,13 @@ import { matchesTrajectory, measureTrajectoryResult, TRAJECTORY_RESULT_SCHEMA, t
 import { canonicalJson, createTrajectoryCursor, parseTrajectoryCursor, TRAJECTORY_CURSOR_TTL_MS, trajectoryQueryHash } from './trajectory-cursor.js';
 import { AuthorizedTrajectorySource, TrajectoryFailure, type TrajectorySourceOptions } from './trajectory-source.js';
 import { createHash } from 'node:crypto';
+import type { TrajectoryPositionIndex } from './trajectory-position-index.js';
 
 const CHUNK_BYTES = 65_536;
 const DETECTION_ROWS = 96;
 const MAX_EXAMINED_RECORDS = 1_000_000;
 export interface TrajectoryQueryOptions extends TrajectorySourceOptions {
+  readonly positionIndex?: TrajectoryPositionIndex;
   readonly registry?: AgentProfileRegistry;
   readonly maxCheckpoints?: number;
   readonly monotonicNow?: () => number;
@@ -90,9 +92,9 @@ export class TrajectorySliceQuery {
       if (cursor !== undefined && cursor.snapshotId !== source.snapshotId) throw new TrajectoryFailure('STALE_CURSOR');
       const startOrdinal = BigInt(cursor?.nextOrdinal ?? '0');
       if (startOrdinal > source.size) throw new TrajectoryFailure('STALE_CURSOR');
-      const checkpointKey = `${source.snapshotId}:${startOrdinal}`;
-      const checkpoint = touch(this.locators, checkpointKey);
-      let profile = checkpoint?.profile ?? touch(this.profiles, source.snapshotId);
+      const checkpointKey = `${source.positionScope}:${startOrdinal}`;
+      const checkpoint = this.options.positionIndex?.get(checkpointKey) ?? touch(this.locators, checkpointKey);
+      let profile = checkpoint?.profile ?? touch(this.profiles, source.positionScope);
       const reader = new PhysicalReader(source, checkpoint?.offset ?? 0n, checkpoint === undefined ? 0n : startOrdinal, budget, signal);
       const initial: PhysicalRow[] = [];
       if (profile === undefined) {
@@ -105,7 +107,7 @@ export class TrajectorySliceQuery {
         }
         const selected = this.registry.detect(samples);
         profile = { id: selected.selectedProfileId, version: selected.selectedProfileVersion };
-        putBounded(this.profiles, source.snapshotId, profile, this.maxCheckpoints);
+        putBounded(this.profiles, source.positionScope, profile, this.maxCheckpoints);
       }
       if (this.registry.version(profile.id) !== profile.version) throw new TrajectoryFailure('UNSUPPORTED_PROFILE');
       const queryHash = mode.predicate === null
@@ -186,7 +188,11 @@ export class TrajectorySliceQuery {
       }
       const result = page(reason);
       if (mode.measure(result) > request.maxOutputBytes) throw new TrajectoryFailure('BUDGET_TOO_SMALL');
-      if (reason !== undefined) putBounded(this.locators, `${source.snapshotId}:${nextOrdinal}`, { offset: nextOffset, profile }, this.maxCheckpoints);
+      if (reason !== undefined) {
+        const key = `${source.positionScope}:${nextOrdinal}`;
+        const position = { offset: nextOffset, profile };
+        if (!this.options.positionIndex?.put(key, position, this.maxCheckpoints)) putBounded(this.locators, key, position, this.maxCheckpoints);
+      }
       return result;
     } catch (error) {
       return { status: 'error', code: error instanceof TrajectoryFailure ? error.code

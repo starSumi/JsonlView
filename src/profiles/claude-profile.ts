@@ -1,5 +1,6 @@
 import type { AgentRowProjection, FieldPath } from '@shared/types';
 import { bestSemanticFeature } from '@shared/semantic-features';
+import { projectSourceTiming, type SourceTimingField } from './timing-projection';
 import type { AgentProfile, DetectionResult, GenericRecordSample, HydratedRecord, ProjectionContext } from './profile-contract';
 import {
   CLAUDE_CONTROL_TYPES,
@@ -312,6 +313,18 @@ export class ClaudeCodeProfile implements AgentProfile {
     const agentId = stringAt(value, 'agentId');
     if (agentId) {
       setStringField(projection, 'subagentId', agentId, keyPath('agentId'));
+    }
+    if (strategy !== 'unknown') {
+      const at: SourceTimingField = strategy === 'job-timeline'
+        ? { value: own(value, 'at'), path: keyPath('at'), unit: 'iso8601' }
+        : { value: own(value, 'timestamp'), path: keyPath('timestamp'), unit: strategy === 'history' ? 'unix-ms' : 'iso8601' };
+      const isTurnDuration = type === 'system' && subtype === 'turn_duration';
+      const duration: SourceTimingField = { value: durationMs, path: keyPath('durationMs'), unit: 'ms' };
+      const timing = isTurnDuration
+        ? projectSourceTiming({ kind: 'point', role: 'event', at, duration }, 'turn')
+          ?? projectSourceTiming({ kind: 'duration-only', duration }, 'turn')
+        : projectSourceTiming({ kind: 'point', role: 'event', at }, 'event');
+      if (timing !== undefined) projection.timing = timing;
     }
     return projection;
   }

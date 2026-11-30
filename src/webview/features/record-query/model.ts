@@ -16,6 +16,7 @@ import { recordColumnForPath, schemaRecordColumns } from '@webview/format';
 import { parseFilterLiteral, predicateForFilter } from '@webview/query';
 import type { RowTypeSelection } from './query-selection';
 import { compileQueryCondition } from './query-condition';
+import type { QueryMode } from '@webview/state';
 
 export const SORT_WINDOW_LIMIT = 2_048n;
 export const SCHEMA_PAGE_SIZE = 250;
@@ -29,6 +30,7 @@ export type RowsRequestPayload = Extract<WebviewRequest, { type: 'GET_ROWS' }>['
 export interface RecordQueryRequestOptions {
   limit: number;
   query?: string;
+  queryMode?: QueryMode;
   filter?: RowFilter;
   filters?: readonly RowFilter[];
   rowTypes?: RowTypeSelection;
@@ -181,6 +183,7 @@ export function canRequestSortedPage(
 export function buildRecordQueryRequest(options: RecordQueryRequestOptions): RowsRequestPayload {
   const predicate = compileQueryCondition({
     query: options.query ?? '',
+    ...(options.queryMode === undefined ? {} : { queryMode: options.queryMode }),
     filters: options.filters ?? (options.filter === undefined ? [] : [options.filter]),
     ...(options.rowTypes === undefined ? {} : { rowTypes: options.rowTypes }),
     filterColumns: options.filterColumns,

@@ -79,6 +79,33 @@ stages:
       - immutable harness receipt bound to the candidate revision
     rollback: revert one vertical slice and retain its prior facade
     revisitTrigger: a boundary changes latency, memory, wire shape, or host behavior
+  - id: p1-next-release-markdown-export
+    priority: P1
+    status: planned
+    owner: semantic-export
+    objective: >-
+      Target the next release with a separate Export as Markdown command for
+      agent conversations. Markdown is an optional semantic projection; keep
+      both existing raw JSONL commands and their byte-preserving behavior.
+      Define MarkdownExportOptions with messages on by default, tools and shell
+      output, diffs, persisted reasoning fields, token and timing telemetry, and
+      environment or system state off by default. Skip records with no enabled
+      blocks. Strip ANSI by default. Default to the applied filter result, with
+      an explicit row range or whole session as alternatives.
+      Start with the editor export menu, offering a clean-conversation preset,
+      a conversation-plus-code preset, and custom options. Reuse a host-safe
+      semantic serializer and bounded, cancellable host-side pagination; do not
+      collect the source in the Webview. Evaluate copy-as-Markdown for a bounded
+      selection after the file-export path is proven.
+    dependencies: [p0-core-closure]
+    acceptanceEvidence:
+      - default output contains only recognized user and assistant messages, with no empty sections
+      - non-message blocks require explicit opt-in, and raw export bytes remain unchanged
+      - filtered, range, and whole-session exports match their declared scope and source order
+      - bounded large-file export, ANSI cleanup, and safe Markdown fences are verified
+      - cancellation or a stale snapshot leaves no completed partial export and preserves the source and any existing destination
+    rollback: withdraw the Markdown command and keep both raw JSONL exports available
+    revisitTrigger: a supported profile cannot classify message blocks reliably or export exceeds the measured host budget
   - id: p1-contract-and-format-discovery
     priority: P1
     status: planned

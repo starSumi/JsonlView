@@ -7,7 +7,7 @@ const providers: readonly SessionNavigatorProviderId[] = [
 ];
 
 describe('Session Catalog provider strategies', () => {
-  it('defines a policy for every supported source without tree-provider provider branches', () => {
+  it('defines a policy for every supported source without session-navigator-service provider branches', () => {
     expect(providers.map((provider) => getSessionCatalogStrategy(provider).provider)).toEqual(providers);
     expect(getSessionCatalogStrategy('kimi').refreshPriority).toBeLessThan(getSessionCatalogStrategy('codex').refreshPriority);
   });

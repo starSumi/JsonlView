@@ -23,7 +23,7 @@ export function RowTypeChooser({ sources, selection, disabled, onChange }: RowTy
       <ListFilter size={15} aria-hidden /><span className="query-tool-label">Row types</span>
       {count > 0 ? <span className="query-tool-count" aria-hidden="true">({count})</span> : null}
     </summary>
-    <div className="filter-popover row-type-popover" data-popover-width="300" data-popover-height="480">
+    <div className="filter-popover row-type-popover jv-scroll-popover" data-popover-width="300" data-popover-height="480">
       <RowTypeFilterFields sources={sources} selection={selection} disabled={disabled} onChange={onChange} />
     </div>
   </details>;

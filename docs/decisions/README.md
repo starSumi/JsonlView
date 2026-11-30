@@ -48,8 +48,8 @@ unfragmented ADR inventory checked by `pnpm check:docs-index`.
 | Domain | Entry points |
 | --- | --- |
 | Core engine and physical framing | [ADR-001](001-format-profile-boundary.md#adr-001-format-and-profile-boundary), [ADR-003](003-native-acceleration.md#adr-003-native-acceleration), [ADR-040](040-native-scanner-measurement-boundary.md#adr-040-native-scanner-measurement-boundary), [ADR-054](054-bounded-forward-page-read-window.md#adr-054-bounded-forward-page-read-window) |
-| Presentation and Webview | [ADR-004](004-webview-rendering.md#adr-004-webview-rendering-and-bounded-detail), [ADR-019](019-webview-query-and-keyboard-ownership.md#webview-query-ownership-and-keyboard-interaction), [ADR-045](045-table-query-and-column-ownership.md#adr-045-table-query-and-column-ownership), [ADR-048](048-bounded-conversation-and-dataset-scenes.md#adr-048-bounded-conversation-and-dataset-scenes) |
-| Catalog, persistence, and storage | [ADR-011](011-runtime-topology-and-refactor-shape.md#adr-011-runtime-topology-and-refactor-shape), [ADR-029](029-opt-in-session-navigator-treeview.md#adr-029-opt-in-session-navigator-treeview-and-local-catalog), [ADR-032](032-bounded-session-pagination.md#adr-032-bounded-session-pagination-and-source-state-continuations), [ADR-050](050-navigator-catalog-metadata-plane.md#adr-050-navigator-catalog-metadata-plane), [ADR-062](062-catalog-versioned-persistence-contract.md#adr-062-catalog-versioned-persistence-contract) |
+| Presentation and Webview | [ADR-004](004-webview-rendering.md#adr-004-webview-rendering-and-bounded-detail), [ADR-019](019-webview-query-and-keyboard-ownership.md#webview-query-ownership-and-keyboard-interaction), [ADR-045](045-table-query-and-column-ownership.md#adr-045-table-query-and-column-ownership), [ADR-048](048-bounded-conversation-and-dataset-scenes.md#adr-048-bounded-conversation-and-dataset-scenes), [ADR-090](090-fixed-session-and-detail-rails.md#adr-090-fixed-session-and-detail-rails) |
+| Catalog, persistence, and storage | [ADR-011](011-runtime-topology-and-refactor-shape.md#adr-011-runtime-topology-and-refactor-shape), [ADR-029](029-opt-in-session-navigator-treeview.md#adr-029-opt-in-session-navigator-treeview-and-local-catalog), [ADR-032](032-bounded-session-pagination.md#adr-032-bounded-session-pagination-and-source-state-continuations), [ADR-050](050-navigator-catalog-metadata-plane.md#adr-050-navigator-catalog-metadata-plane), [ADR-062](062-catalog-versioned-persistence-contract.md#adr-062-catalog-versioned-persistence-contract), [ADR-089](089-material-history-storage-and-recovery.md#adr-089-material-history-storage-and-recovery), [ADR-092](092-sessions-spa-and-activitybar-lifecycle.md#adr-092-sessions-spa-and-activitybar-lifecycle) |
 | Protocols, distribution, and agent interfaces | [ADR-005](005-release-provenance.md#adr-005-release-provenance), [ADR-008](008-promotion-synchronization.md#adr-008-promotion-synchronization), [ADR-037](037-mcp-july-2026-compatibility-boundary.md#adr-037-mcp-july-2026-compatibility-boundary), [ADR-041](041-typed-rpc-and-ports-adapters-slices.md#adr-041-typed-rpc-and-ports-adapters-slices), [ADR-049](049-shared-protocol-wire-registry.md#adr-049-shared-protocol-wire-registry), [ADR-052](052-rust-query-mcp-acp-boundary.md#adr-052-rust-query-mcp-and-acp-boundary), [ADR-080](080-agent-integration-adapters.md#adr-080-agent-integration-adapters-and-execution-targets), [ADR-084](084-private-mcp-cli-and-protocol-owner.md#adr-084-private-mcp-cli-and-canonical-protocol-owner) |
 
 These anchors are a reading aid only. They do not change ADR ownership, status,
@@ -146,11 +146,29 @@ Read these before changing a shared boundary:
 85. [ADR-085 Collections reference entrypoint and intake separation](085-collections-reference-entrypoint.md)
 86. [ADR-086 Import canvas and Collections toolbar entrypoint](086-import-canvas-and-toolbar-entrypoint.md)
 87. [ADR-087 Save As and Collection onboarding](087-save-as-collection-onboarding.md)
+88. [ADR-088 V3 Studio Host and Material Boundaries (proposed)](088-v3-studio-host-and-material-boundaries.md)
+89. [ADR-089 Material History Storage and Recovery](089-material-history-storage-and-recovery.md)
+90. [ADR-090 Fixed Session and Detail Rails](090-fixed-session-and-detail-rails.md)
+91. [ADR-091 Bounded Session Catalog and MCP Operations](091-session-catalog-and-mcp-operations.md)
+92. [ADR-092 Sessions SPA and Activity Bar Lifecycle](092-sessions-spa-and-activitybar-lifecycle.md)
+93. [ADR-093 Persistent Studio and Reader Attachments](093-persistent-studio-reader-attachments.md)
 
 ADR-023 is intentionally retained for two historical decisions. The mapping
 is recorded in config/docs-index.json and is checked by pnpm check:docs-index.
 New or modified records must use a unique standard ADR-NNN heading and a
 matching filename/link.
+
+ADR-092 supersedes only ADR-090's no-active-JsonlView routing fallback. ADR-090
+continues to own the fixed Sessions and Detail rails and their layout behavior.
+ADR-093 supersedes ADR-092's concrete-session reader routing and reader/context
+lifetime. Sessions navigation keeps active-SPA reuse and its standalone
+fallback; the shared Navigator, independent grants and native file identity
+remain in force.
+
+[ADR-094: Bounded Query and Operations Workbenches](094-bounded-query-and-operations-workbenches.md)
+adds owner-bound explicit Query Run and safe, explicit Configuration inspection
+through the existing request owners. Integrated and Host acceptance remain
+separate evidence requirements.
 
 Every ADR uses the same front matter fields and keeps its decision body focused
 on pressure, invariant, owner, alternatives, probe, decision, evidence,

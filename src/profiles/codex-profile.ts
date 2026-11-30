@@ -1,4 +1,5 @@
 import type { AgentRowProjection, FieldPath } from '@shared/types';
+import { projectSourceTiming } from './timing-projection';
 import type { AgentProfile, DetectionResult, GenericRecordSample, HydratedRecord, ProjectionContext } from './profile-contract';
 import {
   actorFromRole,
@@ -320,6 +321,15 @@ export class CodexRolloutProfile implements AgentProfile {
     }
 
     setStringField(projection, 'timestamp', stringAt(value, 'timestamp'), keyPath('timestamp'));
+    const knownEnvelope = type !== undefined && CODEX_TYPES.has(type) && isValidCodexPayload(type, payload);
+    const knownFlatItem = type !== undefined && RESPONSE_ITEM_TYPES.has(type)
+      && projection.eventKind !== 'other' && isValidResponseItem(value);
+    if (knownEnvelope || knownFlatItem) {
+      const timing = projectSourceTiming({
+        kind: 'point', role: 'event', at: { value: own(value, 'timestamp'), path: keyPath('timestamp'), unit: 'iso8601' },
+      }, 'event');
+      if (timing !== undefined) projection.timing = timing;
+    }
     return projection;
   }
 

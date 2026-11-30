@@ -24,6 +24,11 @@ vi.mock('react', async (importOriginal) => ({
   },
 }));
 
+function FocusProbe(props: Parameters<typeof useModalFocus>[0]): null {
+  useModalFocus(props);
+  return null;
+}
+
 // This adapter executes the actual hook's layout setup and cleanup decisions.
 // Browser focus, native Tab and React's commit scheduling require installed-host evidence.
 function fixture() {
@@ -80,6 +85,7 @@ function fixture() {
   const detailButton = new Element('detail-tab', dialog);
   const dialogRef = { current: dialog as unknown as HTMLElement };
   const initialFocusRef = { current: title as unknown as HTMLElement };
+  const focusScope = { current: 'document-1:generation-1' };
   let cleanup: Cleanup;
 
   vi.stubGlobal('document', doc);
@@ -87,9 +93,10 @@ function fixture() {
   vi.stubGlobal('Node', Element);
   vi.stubGlobal('MutationObserver', undefined);
 
-  function render(modal: boolean): void {
+  function render(modal: boolean, restoreNonModalFocus = false, scope = focusScope.current): void {
+    focusScope.current = scope;
     hooks.refIndex = 0; hooks.pendingEffect = undefined;
-    useModalFocus({ modal, dialogRef, initialFocusRef, onClose: () => undefined });
+    FocusProbe({ modal, dialogRef, initialFocusRef, onClose: () => undefined, restoreNonModalFocus, focusScope });
     const pendingEffect = hooks.pendingEffect as (() => Cleanup) | undefined;
     if (pendingEffect) {
       cleanup?.();
@@ -104,7 +111,7 @@ function fixture() {
     return beforeRemoval;
   }
 
-  return { doc, header, tab, grid, dialog, title, detailButton, render, closeBeforeRemoval };
+  return { doc, header, tab, grid, dialog, title, detailButton, focusScope, render, closeBeforeRemoval };
 }
 
 beforeEach(() => {
@@ -157,5 +164,83 @@ describe('modal focus return during layout cleanup', () => {
     const ui = fixture(); ui.grid.focus(); ui.render(true); ui.grid.disabled = true;
     expect(ui.closeBeforeRemoval()).toBe('selected-workspace-tab');
     expect(ui.doc.activeElement).toBe(ui.tab);
+  });
+});
+
+describe('non-modal Inspector close focus', () => {
+  it('does not move focus or inert background on open, then returns focused Inspector content to its invoker', () => {
+    const ui = fixture(); ui.grid.focus(); ui.render(false, true);
+    expect(ui.doc.activeElement).toBe(ui.grid);
+    expect(ui.grid.getAttribute('inert')).toBeNull();
+    expect(ui.header.getAttribute('inert')).toBeNull();
+    ui.detailButton.focus();
+    expect(ui.doc.activeElement).toBe(ui.detailButton);
+    expect(ui.closeBeforeRemoval()).toBe('grid');
+    expect(ui.doc.activeElement).toBe(ui.grid);
+    expect(ui.doc.handlers.size).toBe(0);
+  });
+
+  it.each(['header', 'grid'] as const)('preserves focus moved to the external %s control before close', target => {
+    const ui = fixture(); ui.tab.focus(); ui.render(false, true);
+    ui.detailButton.focus(); ui[target].focus();
+    expect(ui.closeBeforeRemoval()).toBe(ui[target].id);
+    expect(ui.doc.activeElement).toBe(ui[target]);
+  });
+
+  it('returns focus when a focused Inspector descendant was removed before the surface closes', () => {
+    const ui = fixture(); ui.grid.focus(); ui.render(false, true);
+    ui.detailButton.focus(); ui.detailButton.remove();
+    expect(ui.doc.activeElement).toBe(ui.doc.body);
+    expect(ui.closeBeforeRemoval()).toBe('grid');
+    expect(ui.doc.activeElement).toBe(ui.grid);
+  });
+
+  it('returns focus after the whole focused Inspector is removed before cleanup', () => {
+    const ui = fixture(); ui.grid.focus(); ui.render(false, true);
+    ui.detailButton.focus(); ui.dialog.remove();
+    expect(ui.doc.activeElement).toBe(ui.doc.body);
+    expect(ui.closeBeforeRemoval()).toBe('grid');
+    expect(ui.doc.activeElement).toBe(ui.grid);
+  });
+
+  it.each(['document-2:generation-1', 'document-1:generation-2'])(
+    'retires the connected old invoker when parent scope becomes %s and unmounts without a child render', scope => {
+      const ui = fixture(); ui.header.focus(); ui.render(false, true);
+      ui.detailButton.focus();
+      // The parent publishes the new identity while removing its child in the same commit.
+      ui.focusScope.current = scope;
+      expect(ui.header.isConnected).toBe(true);
+      expect(ui.closeBeforeRemoval()).toBe('detail-tab');
+      expect(ui.doc.activeElement).toBe(ui.doc.body);
+    },
+  );
+
+  it('uses a current visible fallback when the original invoker disconnects', () => {
+    const ui = fixture(); ui.grid.focus(); ui.render(false, true);
+    ui.detailButton.focus(); ui.grid.remove();
+    expect(ui.closeBeforeRemoval()).toBe('selected-workspace-tab');
+    expect(ui.doc.activeElement).toBe(ui.tab);
+  });
+
+  it('does not restore into hidden or disabled controls when the invoker and fallback are unavailable', () => {
+    const ui = fixture(); ui.grid.focus(); ui.render(false, true);
+    ui.detailButton.focus(); ui.grid.disabled = true; ui.tab.setAttribute('hidden', '');
+    expect(ui.closeBeforeRemoval()).toBe('detail-tab');
+    expect(ui.doc.activeElement).toBe(ui.doc.body);
+  });
+
+  it('retires the old invoker on source scope change without moving current Inspector focus', () => {
+    const ui = fixture(); ui.header.focus(); ui.render(false, true, 'document-1:generation-1');
+    ui.detailButton.focus(); ui.render(false, true, 'document-2:generation-2');
+    expect(ui.doc.activeElement).toBe(ui.detailButton);
+    expect(ui.closeBeforeRemoval()).toBe('selected-workspace-tab');
+    expect(ui.doc.activeElement).toBe(ui.tab);
+  });
+
+  it('leaves source-change external focus alone on close', () => {
+    const ui = fixture(); ui.tab.focus(); ui.render(false, true, 'document-1:generation-1');
+    ui.detailButton.focus(); ui.header.focus(); ui.render(false, true, 'document-2:generation-2');
+    expect(ui.closeBeforeRemoval()).toBe('header');
+    expect(ui.doc.activeElement).toBe(ui.header);
   });
 });

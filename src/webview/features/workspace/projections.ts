@@ -11,13 +11,25 @@ import { visibleColumns } from '@webview/format';
 import type { WorkspaceState, WorkspaceTab } from '@webview/state';
 import { configuredRecordColumns, recordColumnOptions } from '../record-query/model';
 
+/** Retained rows keep their producer identity until the current profile's replacement is accepted. */
+export function acceptedRowsNeedProfileRefresh(state: Pick<WorkspaceState, 'summary' | 'acceptedRowsIdentity'>): boolean {
+  const accepted = state.acceptedRowsIdentity;
+  const summary = state.summary;
+  return accepted !== undefined && summary !== undefined && accepted.documentId === summary.snapshot.documentId
+    && accepted.generation === summary.snapshot.generation && accepted.epoch === summary.snapshot.epoch
+    && (accepted.profileId !== summary.profileId || accepted.profileVersion !== summary.profileVersion
+      || accepted.profileEpoch !== summary.profileEpoch);
+}
+
 export function projectionIntentKey(
   state: Pick<WorkspaceState, 'summary' | 'activeTab' | 'displayMode' | 'page' | 'query' | 'filters' | 'rowTypes' | 'sort'>,
   required: { conversation: boolean; dataset: boolean },
 ): string {
   const summary = state.summary;
   return [
+    summary?.snapshot.documentId ?? '',
     summary?.snapshot.generation ?? '',
+    summary?.snapshot.epoch ?? '',
     summary?.profileId ?? '',
     summary?.profileVersion ?? '',
     summary?.profileEpoch ?? '',

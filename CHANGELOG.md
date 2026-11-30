@@ -2,6 +2,288 @@
 
 ## Unreleased
 
+This section describes source changes prepared for 0.2.12, not a published
+package or installed-host acceptance result.
+For comparison with public 0.2.8, also read the historical 0.2.9 notes below.
+Those local notes do not establish public distribution.
+
+- Choose `production`, `diagnostic`, or `benchmark` with the machine-level
+  `jsonlView.executionPolicy` setting. Diagnostic mode adds a local policy trace.
+  OTLP export still requires a separate machine-level opt-in and a valid endpoint.
+- Keep the Operations menu in sync with its workspace. Switching to another
+  workspace hides the menu, and returning restores the selected detail.
+- Offer Rebuild when a reader with Follow off cannot safely read the current
+  source snapshot. Keep the displayed rows until a new snapshot is ready.
+- Recover a drifting first-page snapshot when the same file is stable again.
+  Offer Reload snapshot for unresolved mismatches and report their machine
+  error codes without logging source content.
+- Speed up repeated deep raw pages in the bundled and standalone MCP servers
+  with a bounded in-memory SQLite index when SQLite is available. The index
+  stores positions, not record content, and discards them when snapshots change.
+- Let the bundled and standalone MCP servers read bounded visible messages
+  from an explicitly granted Codex, Claude Code, Pi, or Kimi Code JSONL file
+  in Profile mode, without granting raw access or discovering other files.
+  A replaced file requires a new process grant.
+- Keep the Query Studio terminal icon visible when unavailable, while leaving
+  the action disabled.
+- Let the Query Studio rail button open and close the workspace. Drag the
+  floating title bar with a mouse or touch, and restore its position after maximizing.
+- Preserve query deadlines when requests omit record and byte scan limits.
+- Enforce scan budgets for ordinal-sorted pages, including cold indexing
+  deadlines, and resume partial pages without skipping rows.
+- Keep tracked schema field counts accurate after the field-discovery limit
+  is reached.
+- Remove the redundant retained per-record Problems cache while preserving
+  bounded scans, diagnostics and unique observation counts.
+- Preserve trailing carriage returns and exact byte ranges in unterminated
+  JSONL records across native and portable raw queries while retaining LF/CRLF
+  delimiter handling.
+
+- Give sidebar and expanded Import the same persistent theme-based tint
+  (pale blue in blue-accent themes) and a clearer dashed drop border.
+- Complete failed native session handoffs as unavailable when presentation
+  delivery or reader opening rejects, while allowing a newer handoff to proceed.
+- Keep expanded Import's Check draft action on the review step after an
+  interrupted or failed preview open; explicit Open reuses the retained preview.
+- Wait for a successful current Previews or Sessions list refresh before
+  retrying an Import preview creation or source confirmation with an unknown
+  result. Keep late replies to abandoned Import actions from opening previews,
+  changing navigation or clearing replacement drafts.
+- Open Import Source beside the current reader, with an optional expanded
+  workspace and a shared draft. Use Add files, Add folder or Paste JSONL;
+  expanded Check draft reviews before Open temporary preview, while sidebar
+  Preview draft checks and opens directly.
+  Confirm authorization explicitly before registering a local source.
+
+- Open Agent Sessions Workbench from the passive JsonlView Activity Bar welcome
+  view, editor-title button or command. Session browsing and Collections live
+  in Studio; the native business trees remain retired.
+
+- Show current-source errors and stale-snapshot warnings inside Query Studio,
+  with diagnostic and dismiss actions available while Document is hidden.
+- Keep Dataset table-header microcharts visible when Dataset Overview is
+  collapsed; expansion adds the large distribution cards and details. Analysis
+  covers at most 256 accepted-page rows and 32 source columns; expanded cards
+  display up to four columns.
+
+- Keep JSON trees usable for keys with unpaired Unicode surrogates, preserving
+  distinct keys and their original values when expanding entries.
+
+- Keep physical reveal targets visible below the sticky table header in short
+  panels, including expanded Dataset headers and variable-height conversations.
+
+- Use the accepted reader Profile for its first page query, and keep a failed
+  Profile projection refresh from retrying automatically. Preserve the retained
+  page and selection while an explicit retry loads the current projection.
+
+- Add an explicit Dataset profile for ordinary tabular JSONL, with bounded
+  current-page distribution cards and column-header microcharts. Remember
+  explicit overview expansion across pages. Table and Conversation share
+  physical records, selection and reading position. Generic stays neutral and
+  offers a **Dataset Table** shortcut to switch to the Dataset profile.
+
+- Refresh the first accepted page when deferred profile publication or a
+  same-generation profile epoch changes its projection, preserving the current
+  query, physical reveal and reading position.
+
+- Add an optional current-page overview with sequence, recorded-time and
+  gap-compressed duration views. Range focus keeps every table row available;
+  explicit chart inspection opens the existing record details. First use is
+  collapsed, and an explicit expand/collapse choice is shared across native
+  and Studio readers. Missing timing stays visible without invented intervals.
+
+- Restore the Operations workbench with six sections and an explicit,
+  cancellable Configuration read for the current reader. Hide sensitive values
+  and clear retained settings when the reader is hidden or replaced.
+
+- Add four Query DSL templates with escaped literal inputs and explicit Run.
+  Keep history and draft filters tied to their reader and preserve drafts when
+  docking, floating or reopening the same reader's workbench.
+
+- Omit empty Gemini, OpenCode and AgentsView placeholders from Agent sessions
+  and default connection choices. Keep their registered JSONL sources and
+  explicit file, folder and paste imports available.
+
+- Report connection failures at the step that stopped: discovery, source
+  confirmation, Sessions activation, enablement or refresh. Explain invalid
+  or expired source authorization, and label Gemini, OpenCode and
+  AgentsView as JSONL/NDJSON adapters that need an explicit root.
+
+- Retry failed reader retirement delivery on a later resume and share
+  pending delivery for the same reader. Mark retained sessions as updating,
+  block stale opens, and keep branch collapse and other sources usable.
+
+- Start the native Sessions overlay directly below the workspace tabs,
+  removing the gap that exposed the page heading above the drawer.
+
+- Keep Session info tied to the selected session in the current authorized
+  catalog, including a session shown after a cold handoff. Show unavailable
+  when its exact row is absent, and prevent older reader messages from
+  replacing newer selections.
+
+- Browse cached sessions inside its source branch, keeping sibling sources,
+  selection and the current reader in place, including sources with the same
+  label. Show expanded arrows consistently; Enter opens a session and Space
+  toggles its children.
+
+- Keep the physical Studio reader and its reading state while refreshing the
+  catalog or loading more sessions. Recheck the actual file and source grant;
+  metadata changes alone no longer reopen or clear a valid reader.
+
+- Keep the current Studio reader open across unchanged source checks, including
+  the first session opened from a native editor. Compare Claude source checks
+  with the complete bounded scan inventory when sessions span multiple pages.
+
+- Keep source snapshot timestamps out of the Sessions tree while retaining
+  session counts and scan status.
+
+- Browse the confirmed agent source after Add selected provider is authorized,
+  enabling Sessions when needed and refreshing that source in either shell.
+  Connect, source removal and enablement respect existing workspace settings.
+  Source confirmation shows where access will be saved; changed or read-only
+  settings can be retried without switching the settings destination.
+
+- Reveal source, session and collection actions on hover, keyboard focus or
+  while open, with stable row spacing and a visible touch fallback.
+
+- Restore MCP Operations and Reader diagnostics in Studio's bottom rail.
+  Use the current session's tools while pausing hidden reader data requests.
+
+- Keep Collections and other resource pages beside the open Sessions pane,
+  preserving the tree and narrow-screen overlay. Avoid a repeated Collections
+  heading and show pagination only when another page is available.
+
+- Dismiss Navigator source and session menus when clicking or focusing outside,
+  and let Escape close them and return to the row. Apply the same dismissal to
+  Add source and Connect source without changing their actions.
+
+- Make navigation and grid scrollbars appear when their container is hovered
+  or focused, and return to their idle colors when pointer and focus leave.
+
+- Unify native scrollbars across navigation, record grids, Inspector content
+  and popovers with host theme colors, keyboard discovery and visible high
+  contrast states. Add the matching Info icon to the Session info tab.
+
+- Open native JSONL files in Document with the left pane closed, including a
+  newly observed editor activation. Explicit Sessions navigation reopens it;
+  reader handshakes, reconstruction and Studio session changes keep the user's
+  current left-pane preference.
+
+- Keep an open Studio Inspector stable while clicking another record, including
+  the first record after switching sessions, so one click opens the chosen row.
+
+- Use one Studio Inspector with Tree, Raw, Derived, Bytes, Lineage and Session
+  info in one tab row. Keep layout controls in the workspace-tab row and retain
+  record expansion and scroll when switching views or closing and reopening the
+  Inspector. Sessions navigation opens the pane without toggling it closed.
+
+- Keep the chosen record Inspector width when switching Studio sessions,
+  including a switch immediately after resizing and temporary layout constraints.
+
+- Keep left command icons and button spacing consistent when opening a session
+  from a native JsonlView editor into Studio and replacing its reader.
+
+- Keep a pending Studio record reveal through automatic profile detection;
+  confirm the selected session only after its refreshed physical row renders.
+
+- Expand Sessions branches inline while retaining root sessions, sibling
+  sources and root pagination. Keep child paging and disclosure independent,
+  discard retired replies and recheck source access before publishing rows.
+
+- Open canonical Studio session files on Windows when filesystem and URI drive
+  letters use different casing, while preserving source and path checks.
+
+- Add close, pin, reorder, bulk close and reopen actions to workspace tabs.
+  Native JsonlView editors and Studio share the presentation model, including
+  valid empty tab layouts. Closing a workspace keeps its drafts and pending
+  state; reopening selects its route without repeating a file open,
+  authorization or mutation. Keep contextual resource navigation and compact
+  reference actions.
+  Keep each view's resource position and eligible import draft through reload;
+  restore the existing Query editor when its workspace was active.
+- Select Document once for a new native editor or an observed editor/resource
+  activation. Background updates and reader handshakes keep the chosen workspace.
+- Keep Sessions metadata refreshes independent so collection and preview reads
+  do not cancel each other or a pending action and leave the catalog loading.
+- Carry bounded Collections and Preview return positions when opening their
+  native editors, including a saved preview copy. The target starts in Document
+  and rechecks current access when its resource page is reopened.
+- Keep the selected session, expanded branches, current page, sort and scroll
+  position when opening a session or switching away from the Sessions pane.
+  Restore against the current authorized catalog without moving reader focus.
+- When a session opens in a new or reconstructed editor, show Agent Sessions
+  at the chosen width from the first render. Show loading while the catalog
+  checks source availability.
+- Keep Agent Sessions open at the chosen left-pane width when opening a
+  session in a new or existing JsonlView editor. Restore each view's drawer
+  and left width without copying another document's query or Inspector state.
+- Let the record Inspector widen into the available workspace while reserving
+  the primary reader area. Pointer and keyboard resizing share the same limit.
+- Keep SPA left-pane sizing stable when the non-modal Inspector overlays the
+  reader. Reserve only in-flow right detail width and remeasure layout or
+  visibility changes without replacing the user's preferred left-pane width.
+- Keep the record Inspector open while its associated divider is pressed or
+  dragged. Preserve outside-click dismissal for unrelated controls.
+- Keep the record Inspector non-modal at narrow widths so the Navigator and
+  uncovered table remain interactive. Preserve overlay geometry and return
+  closing Inspector focus to a valid current-workspace entry, while retaining
+  focus the user moved to another control.
+- Preserve a detected Codex source's separate metadata root through SPA
+  authorization. Confirm both roots in native consent and reject stale source
+  identity or cancellation without bypassing settings rollback.
+- Keep split-root native consent in the Extension Host composition and inject
+  only its confirmation into the headless Navigator. Missing or rejected
+  confirmation grants neither root.
+- After fresh consent, reconnect a detected split Codex source by replacing
+  only its same-folder legacy root-only setting. Preserve explicit metadata
+  roots and unrelated edits, including during conditional rollback.
+- Compare exact configuration tuples during that consent and rollback so an
+  explicit metadata root survives even when it shares a runtime source ID.
+- Restore exclusions removed by failed or cancelled saved-file grants while
+  preserving unrelated edits. Reconcile permission retained after rejected
+  settings compensation and keep saved files metadata-only until explicit refresh.
+- Keep the full changed-file Biome lint gate runnable on Windows by bounding
+  argument batches and retaining diagnostics and failure from every batch.
+- Add the V3 Query Studio presentation: a shared draft/controller that defaults
+  to a docked Navigator column with an optional canvas-clamped floating mode;
+  placement and narrow suspension preserve pending Run/Cancel state.
+- Add local material History for authorized original references and bounded
+  pasted copies, with non-rebinding Save As and explicit receipt checks. Keep
+  ambiguous file effects for recovery. History deletion, stage cleanup and
+  standalone Web remain deferred.
+- Move Navigator business actions into the SPA left pane, including authorized
+  source/session browsing, Collections, provider selection, source consent,
+  paste and Recent Previews. Remove the native business trees, context menus
+  and stale-data business command IDs. Preserve settings and metadata.
+- Retain 17 deprecated Navigator entry IDs as navigation-only Sessions aliases.
+  Existing keys reveal Sessions in the active JsonlView SPA or one Studio
+  workbench; they ignore old arguments and do not repeat enable, refresh, sort,
+  source consent, picker, clipboard or collection actions. Use current SPA
+  controls explicitly.
+  Disable and the 23 stale-data command handlers remain retired.
+- Keep session readers in one persistent Studio. The Agent Sessions Activity Bar
+  welcome view opens the Workbench without bringing back the native session tree.
+  Sessions commands and the editor-title button keep their active-SPA navigation
+  route and standalone fallback. Open concrete session readers in one persistent
+  editor-area Studio. The first handoff from a native editor may change
+  the editor frame; later session selections keep the Studio left rail mounted
+  while replacing its reader. Preserve direct native JSONL opens on their real
+  file URIs, existing source grants and the shared Navigator catalog.
+- After standalone Sessions Connect or Enable succeeds, activate the selected
+  source, refresh it, and list only after each accepted step; reject stale
+  follow-ups and use context-unique request IDs so a remounted workbench reloads.
+- Keep asymmetric Sessions and Detail layout toggles at opposite ends of the
+  reader header, with each icon derived from its pane's open state. Detail
+  navigation follows the current result-row page, and a
+  pointer down outside the drawer closes it.
+- Add explicit per-process Codex session grants to the private MCP stdio CLI,
+  bounded thread discovery/read tools, scoped opaque continuation, and separate
+  Host-session metadata/title/content grants. Add Host-owned MCP Operations with
+  redacted in-memory observations. The SQLite adapter requires a qualified Windows
+  native path-chain lease; active WAL and unqualified storage fail closed.
+- Manage MCP access, inspect granted sessions and view MCP observations under
+  MCP Operations. Agent Sessions continues to browse and open sessions without
+  fetching MCP observations; Reader diagnostics remains a separate workspace.
 - Enable dynamic Node-API symbol lookup for standalone Rust tests on Linux,
   while retaining the production addon's existing build features.
 - Make documentation index diagnostics and source/ACP test fixtures portable
@@ -15,9 +297,11 @@
   pair; the isolated derive 3.7.0 update requires a coordinated native migration.
 - Refresh the test and packaging dependency graph to remove reported high and
   critical advisories, including the runtime package's older test worker pool.
-- Track the AppShell transition separately: Import-origin guidance for original
-  file views and the detail Navigator entry still need the next milestone.
-- After an editor-area Import opens a temporary preview, offer explicit Save As or Keep Temporary Only and publish success before the choice resolves. Explain session-only recovery in Recent Previews; Collection filing remains a separate user action.
+- Show Import-origin guidance for original files and managed pasted copies;
+  route the reader's Navigator action to the embedded Sessions drawer.
+- Keep temporary preview recovery, exact-byte Save As, separate saved-copy
+  opening and explicit Collection/source filing in SPA Recent Previews. Native
+  post-save business prompts are retired; file dialogs remain host-owned.
 - Preserve cancellation ownership when duplicate request IDs are rejected,
   unregistered control actions finish, or cancelled IDs are reused before an
   older handler settles. Admit requests before changing rebuild sequences,
@@ -40,11 +324,11 @@
   composition roots.
 - Share one package-owned MCP protocol core between the independent private
   CLI/library and the extension sidecar, with paired adapter conformance tests.
-- Reveal Collection session references in Agent Sessions through reverse drag
-  and drop, retaining current source authorization and generation checks.
+- Reveal Collection session references in SPA Agent Sessions through typed
+  reference actions, retaining source authorization and generation checks.
 - Keep Collection archive intent metadata-only by default, with an opt-in Agent Sessions filter for currently linked archived session references.
-- After a temporary JSONL/NDJSON preview is saved and its open attempt settles,
-  offer one prompt to add a source, file the copy into a Collection or dismiss.
+- After a temporary JSONL/NDJSON preview is saved, expose explicit SPA actions
+  to add its saved copy as a source or file it into a selected Collection.
   Keep verified copies and report retained source permission if later filing
   fails. Collection onboarding requires explicit read-only permission and
   leaves newly registered files outside automatic scans until explicit Refresh,
@@ -53,8 +337,7 @@
   by awaiting one following pass. Skip that pass when Sessions is hidden, the
   window loses focus, or Navigator is disabled or disposed.
 - Add existing authorized references directly from empty Collections or their
-  add action. Move source intake from the sidebar into a wide editor-area
-  Import canvas before the Collections create action, with file, folder and
+  add action. Source intake belongs to the SPA left rail, with file, folder and
   paste actions; keep temporary previews and source authorization under their
   existing owners. Handle local `text/uri-list` drops as bounded temporary
   previews.
@@ -83,16 +366,16 @@
 - Keep local coding-agent candidates discoverable and addable after a source is
   authorized, while preserving explicit authorization and scan boundaries in
   Session Navigator.
-- Open Query Studio from one neutral Play icon, replacing the former sliders
-  entry and duplicate toolbar submit button. Keep search Enter submission and
-  the Studio's Run action, keyboard shortcuts and focus restoration.
+- Open Query Studio from the square terminal icon. The icon stays visible
+  when the action is disabled. Search still accepts Enter, and Query Studio
+  keeps its Run action, keyboard shortcuts and focus restoration.
 - Restore the funnel field-filter icon and original three-column chooser icon,
   preserving the field tree, query conditions and accessible names.
 - Move record lineage into the Detail Drawer using only the accepted filtered
   and sorted page. Preserve exact record selection, mark missing or ambiguous
   evidence explicitly, and retire the independent Graph workspace tab.
-- Report a source change during a queued Graph read as stale, and distinguish
-  a refused bounded read from an empty graph.
+- Report a source change during a queued legacy Graph Host read as stale.
+  Distinguish a refused bounded read from an empty graph.
 - Preserve a successful Collections result when journal cleanup fails or its
   COMMIT response is lost, preventing a false failure prompt from causing a
   duplicate retry. Retained cleanup work is recovered separately.
@@ -102,8 +385,9 @@
   verified migration backups when recovery cannot proceed.
 - Retain legacy session identities during Collections v3 migration so original
   accepted commands and receipts remain replayable after reopening metadata.
-- Preserve a freshly published Graph when a superseded node-reveal observation
-  completes late; only the owning publication may invalidate its references.
+- Preserve a freshly published legacy Graph Host result when a superseded
+  node-reveal observation completes late. Only the owning publication may
+  invalidate its references.
 - Bound Graph source reads to a shared 4 MiB allowance across index scanning,
   reference reconstruction and row hydration; reject changed source observations
   without whole-source fingerprint reads, and honor queued deadlines/cancellation.
@@ -120,9 +404,9 @@
   before explicit retry, including after a verified source is reopened.
 - Refuse read-only text handoffs after a detected boundary rewrite, including
   short-file changes with unchanged filesystem timestamps, with bounded reads.
-- Add a current-document Graph hierarchy from a bounded background physical
-  prefix, with provider-evidenced relations, explicit partial/stale states and
-  confirmed physical-record reveal. Keep cross-source graphs unsupported.
+- Keep the legacy Graph Host protocol dormant in the Webview. The detail drawer
+  shows record lineage from the current result page rather than opening a
+  separate Graph workspace. Cross-source graphs remain unsupported.
 
 - Confirm internal Navigator reveal against the rendered physical row, retain
   bounded timeout and generation guards, and keep filtered targets explicit.
@@ -156,13 +440,9 @@
   focus, Navigator is disabled or authorization is empty; resume with one probe.
 - Extract the workspace body into a render-only WorkspaceSurface while keeping
   state, IPC, query, hydration and transaction ownership in App.
-- Add an independent native Collections board for user-owned collection names
-  and source references. Collection CRUD and membership preserve the separate
-  read-only Agent Sessions projection, source bytes and authorization. Keep
-  native OS/Explorer drop intake and an Import/Paste Add Source QuickPick
-  independent of collection membership.
-- Refresh materialized collection reference rows without root-resetting their
-  TreeView handles during Sessions updates.
+- Manage collection names and source references in Studio's **Collections**
+  workspace. Collection edits and membership changes leave source files and
+  their authorization unchanged. Import remains separate from membership.
 - Combine row order into one toggle and field conditions plus row types into
   one Filters disclosure. Keep Save As and Columns in one responsive More
   Actions group, and protect the table with container-aware detail sizing.
@@ -177,8 +457,6 @@
 - Verify published Open VSX and npm artifacts against candidate SHA-256 digests, redact common POSIX absolute paths without matching URL paths, and bound/cancel portable MCP stdio queries.
 - Move the query execution DTO to its canonical shared contract owner while
   preserving the v1 wire shape and deprecated compatibility facade.
-- Keep the existing Query Studio trigger in the shared second toolbar row
-  across all five views while reusing the current bounded query controller.
 - Add bounded metadata-only Treemap contracts and a pure selected-level layout
   with exact decimal weights; Host aggregation and Insights rendering remain
   separate integration work.
@@ -282,8 +560,8 @@
 - Restore single-record detail scrolling. Selecting another row starts at the top; safe generation recovery preserves that record's scroll and expanded content without reopening a closed drawer or retrying a failed detail request.
 - Future staged evolution work will be recorded here.
 - Expose bounded file navigation actions on Agent source nodes while keeping session-only actions scoped to entities.
-- Keep append-invalidated snapshots readable while preserving the selected row and detail drawer until an explicit rebuild.
-- Keep one Agent Sessions Activity Bar entry and remove the duplicate JSONL editor title action.
+- Keep the mounted snapshot readable after a verified append until an explicit
+  rebuild. Defer new reads while an unknown source change is being classified.
 - Preserve the current snapshot while a moving JSONL source settles, then adopt a validated generation atomically without closing the detail drawer.
 
 ## 0.2.9 - 2026-10-12

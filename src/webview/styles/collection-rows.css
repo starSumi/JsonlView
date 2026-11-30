@@ -1,0 +1,50 @@
+.studio-collections-section .studio-collection-rows {
+  gap: 0;
+  margin-block: 8px;
+}
+
+.studio-collections-section .studio-collection-rows > li {
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border: 0;
+  border-block-end: 1px solid var(--vscode-panel-border);
+  border-radius: 0;
+}
+
+.studio-collection-rows .studio-collection-reference {
+  display: grid;
+  min-width: 0;
+  gap: 2px;
+}
+
+.studio-collection-reference > .studio-resource-open {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.studio-collection-reference > .studio-drawer-note {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.studio-collection-actions > .studio-action-menu-items {
+  right: 0;
+  left: auto;
+  width: min(240px, calc(100vw - 80px));
+  min-width: 0;
+}
+
+.studio-collection-actions .studio-inline-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.studio-collection-actions .studio-inline-form input {
+  box-sizing: border-box;
+  min-width: 0;
+  width: 100%;
+}

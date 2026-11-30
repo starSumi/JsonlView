@@ -20,6 +20,8 @@ describe('Graph A product view and current UI correlation', () => {
   it('has discoverable left actions and escapes source labels', () => {
     const f = fixture(); const html = renderToStaticMarkup(<GraphView state={{ status: 'ready', reply: f.reply }} onRefresh={() => {}} onSelect={() => {}} onQuery={() => {}} onSource={() => {}} onReveal={() => {}} />);
     expect(html).toContain('aria-label="Graph actions"');
+    expect(html).toContain('class="graph-scroll jv-scroll-pane" tabindex="0" aria-label="Hierarchy canvas"');
+    expect(html).toContain('class="graph-inspector jv-scroll-pane" aria-label="Graph record inspection"');
     for (const label of ['Graph', 'Query', 'Source', 'Reveal', 'physical records 0–99', 'independent of table filters']) expect(html).toContain(label);
     expect(html).toContain('&lt;script&gt;source&lt;/script&gt;'); expect(html).not.toContain('<script>');
   });

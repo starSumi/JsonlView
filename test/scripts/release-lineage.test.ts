@@ -1,9 +1,25 @@
+import { spawnSync } from 'node:child_process';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
 // @ts-expect-error JavaScript gate intentionally has no emitted declarations.
 import { compareSemver, normalizeCandidate, normalizeLedger, normalizeReadback, parseArgs, validateReleaseLineage } from '../../scripts/check-release-lineage.mjs';
 
 const commit = 'a'.repeat(40);
+
+it('rejects in-checkout lineage output before opening reports', () => {
+  const script = fileURLToPath(new URL('../../scripts/check-release-lineage.mjs', import.meta.url));
+  const checkout = dirname(dirname(script));
+  const absent = join(checkout, '..synthetic-lineage-report', 'input.json');
+  const result = spawnSync(process.execPath, [
+    '--permission', '--allow-fs-read=*', script,
+    '--candidate', absent, '--ledger', absent, '--registry-readback', absent,
+    '--out', join(dirname(absent), 'output.json'),
+  ], { encoding: 'utf8', timeout: 10_000 });
+  expect(result.status).toBe(1);
+  expect(result.stderr).toContain('lineage report output must be outside the product checkout');
+});
 const remote = 'b'.repeat(40);
 const digests = {
   npm: '1'.repeat(64),

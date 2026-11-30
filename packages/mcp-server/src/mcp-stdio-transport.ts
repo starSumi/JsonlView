@@ -6,7 +6,7 @@ export function createMcpStdioTransport(input: Readable, output: Writable, onClo
   let closed = false;
   const close = (): void => { if (!closed) { closed = true; input.pause(); onClosed(); } };
   input.once('end', close); input.once('close', close); input.on('error', close);
-  output.on('error', close); output.once('close', close);
+  output.on('error', close); output.once('close', close); output.once('finish', close);
   return {
     sendLine: (line) => new Promise<void>((resolve, reject) => {
       if (closed || output.destroyed || output.writableEnded) { reject(new Error('MCP output is closed.')); return; }

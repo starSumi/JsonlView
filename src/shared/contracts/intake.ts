@@ -1,3 +1,7 @@
+import type { MaterialView } from './materials';
+import { canParseMaterialView } from './materials-guards';
+import { isStudioSessionsReply, type StudioSourceGrantRow } from './studio-sessions';
+
 export const INTAKE_PROTOCOL_VERSION = 1 as const;
 export const SOURCE_INTAKE_MAX_BYTES = 1_048_576 as const;
 export const SOURCE_INTAKE_MAX_RECORDS = 10_000 as const;
@@ -24,6 +28,7 @@ export type IntakeMessageValidation =
   | { readonly ok: false; readonly error: 'unsupported-version' | 'oversized' | 'invalid' };
 
 export type SourceDropMessage =
+  | { readonly intakeProtocolVersion: typeof INTAKE_PROTOCOL_VERSION; readonly type: 'resume-intake'; readonly intakeId: string }
   | { readonly intakeProtocolVersion: typeof INTAKE_PROTOCOL_VERSION; readonly type: 'pick-files' | 'pick-folder' }
   | { readonly intakeProtocolVersion: typeof INTAKE_PROTOCOL_VERSION; readonly type: 'preview-uris'; readonly uris: readonly [string] }
   | { readonly intakeProtocolVersion: typeof INTAKE_PROTOCOL_VERSION; readonly type: 'import-jsonl'; readonly text: string };
@@ -37,6 +42,11 @@ export interface IntakeStatusReply {
   readonly state: IntakeStatusState;
   readonly text: string;
   readonly clearText?: boolean;
+  /** A durable Studio import receipt is ACKed only after this reply is delivered. */
+  readonly operationId?: string;
+  readonly material?: MaterialView;
+  readonly sourceGrant?: StudioSourceGrantRow;
+  readonly sourceGrantOperationId?: string;
 }
 
 /** Host-to-Webview focus command for the reusable Paste panel. */
@@ -69,10 +79,16 @@ export function createIntakeStatusReply(state: IntakeStatusState, text: string, 
 /** Pure version, state, and field-shape guard for Host-to-Webview status replies. */
 export function isIntakeStatusReply(value: unknown): value is IntakeStatusReply {
   if (!isRecord(value) || value.intakeProtocolVersion !== INTAKE_PROTOCOL_VERSION || value.type !== 'status') return false;
-  if (!hasOnlyKeys(value, ['intakeProtocolVersion', 'type', 'state', 'text', 'clearText'])) return false;
+  if (!hasOnlyKeys(value, ['intakeProtocolVersion', 'type', 'state', 'text', 'clearText', 'operationId', 'material', 'sourceGrant', 'sourceGrantOperationId'])) return false;
   return (value.state === 'busy' || value.state === 'idle' || value.state === 'success' || value.state === 'error')
     && typeof value.text === 'string' && value.text.length <= INTAKE_STATUS_MAX_TEXT_LENGTH
-    && (value.clearText === undefined || typeof value.clearText === 'boolean');
+    && (value.clearText === undefined || typeof value.clearText === 'boolean')
+    && (value.operationId === undefined || isUuid(value.operationId))
+    && (value.material === undefined || canParseMaterialView(value.material))
+    && (value.operationId === undefined) === (value.material === undefined)
+    && (value.sourceGrant === undefined) === (value.sourceGrantOperationId === undefined)
+    && (value.sourceGrant === undefined || (value.operationId === undefined && isUuid(value.sourceGrantOperationId)
+      && isStudioSessionsReply({ version: 1, revision: 0, type: 'source-grant', grant: value.sourceGrant })));
 }
 
 /** Pure shape and budget guard for source-intake Webview messages. */
@@ -109,6 +125,7 @@ export function validateIntakeMessage(value: unknown): IntakeMessageValidation {
 /** Pure shape and budget guard for the editor-area source-intake canvas. */
 export function isSourceDropMessage(value: unknown): value is SourceDropMessage {
   if (!isRecord(value) || value.intakeProtocolVersion !== INTAKE_PROTOCOL_VERSION) return false;
+  if (value.type === 'resume-intake') return hasOnlyKeys(value, ['intakeProtocolVersion', 'type', 'intakeId']) && isUuid(value.intakeId);
   if (value.type === 'pick-files' || value.type === 'pick-folder') {
     return hasOnlyKeys(value, ['intakeProtocolVersion', 'type']);
   }
@@ -138,4 +155,8 @@ function isBoundedString(value: unknown, limit: number): value is string {
 
 function utf8Length(value: string): number {
   return new TextEncoder().encode(value).byteLength;
+}
+
+function isUuid(value: unknown): value is string {
+  return typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
 }

@@ -343,8 +343,7 @@ export async function readPortableRustQuery(
       if (signal.aborted) throw new Error('MCP query was cancelled.');
       if (read.bytesRead === 0) {
         if (pending.length > 0) {
-          const line = pending[pending.length - 1] === 13 ? pending.subarray(0, -1) : pending;
-          acceptLine(line, pendingStart, pendingStart + BigInt(line.length));
+          acceptLine(pending, pendingStart, pendingStart + BigInt(pending.length));
         }
         break;
       }

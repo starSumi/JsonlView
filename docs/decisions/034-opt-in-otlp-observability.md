@@ -42,6 +42,11 @@ duration metric.
   and [remote extension-host model](https://code.visualstudio.com/api/advanced-topics/extension-host).
   The exact `inspect().globalValue` mapping on each remote host is not verified
   by this local source/test suite.
+- The machine-level execution policy gates that existing opt-in. An unset
+  policy preserves existing machine authorizations. `diagnostic` permits
+  the same validated export. Explicit `production`, `benchmark`, and unknown
+  values disable it. Policy changes use the same revocation path as setting
+  changes, and invalid endpoints reach the existing sink validation.
 - The endpoint must be one canonical absolute OTLP/HTTP metrics URL ending
   exactly in `/v1/metrics`. HTTPS is accepted. HTTP is accepted only for
   `localhost`, subdomains of `.localhost`, IPv4 `127.0.0.0/8`, or IPv6 `::1`.

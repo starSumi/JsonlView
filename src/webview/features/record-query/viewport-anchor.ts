@@ -2,6 +2,7 @@ import type { RecordRef, RowProjection, RowSort } from '@shared/types';
 
 export const GRID_ROW_HEIGHT = 30;
 export const GRID_HEADER_HEIGHT = 30;
+export const DATASET_GRID_HEADER_HEIGHT = GRID_HEADER_HEIGHT + 48;
 
 export function rowHeight(index: number, heights?: readonly number[]): number {
   return heights?.[index] ?? GRID_ROW_HEIGHT;
@@ -31,8 +32,11 @@ export function captureViewportAnchor(
   rows: readonly RowProjection[],
   scrollTop: number,
   heights?: readonly number[],
+  headerHeight = GRID_HEADER_HEIGHT,
 ): ViewportAnchor | undefined {
-  if (!Number.isFinite(scrollTop) || rows.length === 0) return undefined;
+  if (!Number.isFinite(scrollTop) || !Number.isFinite(headerHeight) || headerHeight < 0 || rows.length === 0) return undefined;
+  // The first row and the visible content origin both include the same sticky
+  // header height. Their difference is scrollTop, including after a mode switch.
   const top = Math.max(0, scrollTop);
   let index = 0;
   let offset = 0;
@@ -49,8 +53,9 @@ export function resolveViewportAnchor(
   sessionId: string,
   rows: readonly RowProjection[],
   heights?: readonly number[],
+  headerHeight = GRID_HEADER_HEIGHT,
 ): { scrollTop: number; anchor: ViewportAnchor } | undefined {
-  if (!anchor || anchor.sessionId !== sessionId) return undefined;
+  if (!anchor || anchor.sessionId !== sessionId || !Number.isFinite(headerHeight) || headerHeight < 0) return undefined;
   const key = physicalRowKey(anchor.ref);
   const index = rows.findIndex((row) => physicalRowKey(row.ref) === key);
   const row = rows[index];
@@ -73,10 +78,12 @@ export function latestRowIndex(
   return ref?.generation === latestGeneration && ref.ordinal === (count - 1n).toString() ? index : -1;
 }
 
-export function isRowVisible(index: number, scrollTop: number, clientHeight: number, heights?: readonly number[]): boolean {
+export function isRowVisible(index: number, scrollTop: number, clientHeight: number, heights?: readonly number[],
+  headerHeight = GRID_HEADER_HEIGHT): boolean {
   const height = rowHeight(index, heights);
-  if (index < 0 || !Number.isFinite(scrollTop) || clientHeight < GRID_HEADER_HEIGHT + height) return false;
-  const top = GRID_HEADER_HEIGHT + rowOffset(index, heights);
-  return top >= scrollTop + GRID_HEADER_HEIGHT - 1
+  if (index < 0 || !Number.isFinite(scrollTop) || !Number.isFinite(headerHeight) || headerHeight < 0
+    || clientHeight < headerHeight + height) return false;
+  const top = headerHeight + rowOffset(index, heights);
+  return top >= scrollTop + headerHeight - 1
     && top + height <= scrollTop + clientHeight + 1;
 }

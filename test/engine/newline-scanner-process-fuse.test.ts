@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { OFFSET_PAGE_CAPACITY } from '../../src/engine/newline-scanner-types';
 
 describe('packaged newline scanner process fuse', () => {
   const originalFilename = Object.getOwnPropertyDescriptor(globalThis, '__filename');
@@ -14,15 +15,18 @@ describe('packaged newline scanner process fuse', () => {
     }
   });
 
-  it('fuses an already-active peer after another packaged scanner fails', async () => {
-    let nativeCalls = 0;
+  it('restarts a partially scanned chunk and fuses active and future packaged peers after panic', async () => {
+    const calls: number[] = [];
     const binding = {
       abiVersion: () => 2,
       capabilities: () => 1,
-      scanLf(_chunk: Uint8Array, _start: number, _limit: number): Uint32Array {
-        nativeCalls += 1;
-        if (nativeCalls === 2) throw new Error('sentinel native failure');
-        return new Uint32Array([1]);
+      scanLf(chunk: Uint8Array, start: number, limit: number): Uint32Array {
+        calls.push(start);
+        if (start > 0) {
+          throw Object.assign(new Error('native operation panicked'), { code: 'JSONLVIEW_NATIVE_PANIC' });
+        }
+        if (chunk.length < limit) return new Uint32Array([1]);
+        return Uint32Array.from({ length: limit }, (_, index) => index);
       },
     };
 
@@ -37,21 +41,53 @@ describe('packaged newline scanner process fuse', () => {
     const { createNewlineScanner } = await import('../../src/engine/newline-scanner');
     const peer = createNewlineScanner({ mode: 'native' });
     const failing = createNewlineScanner({ mode: 'native' });
+    const input = Buffer.alloc(OFFSET_PAGE_CAPACITY + 1, '\n');
 
     expect(peer.scan(Buffer.from('a\nb'))).toMatchObject({ count: 1 });
-    expect(failing.scan(Buffer.from('a\nb'))).toMatchObject({ count: 1 });
-    expect(nativeCalls).toBe(2);
+    expect(collect(failing.scan(input))).toEqual(Array.from({ length: input.length }, (_, index) => index));
+    expect(calls).toEqual([0, 0, OFFSET_PAGE_CAPACITY]);
     expect(failing.diagnostics()).toMatchObject({
       activeMode: 'node',
-      fallbackReason: expect.stringContaining('sentinel native failure'),
+      fallbackReason: expect.stringContaining('native operation panicked'),
     });
 
-    expect(peer.scan(Buffer.from('a\nb'))).toMatchObject({ count: 1 });
-    expect(nativeCalls).toBe(2);
+    expect(collect(failing.scan(Buffer.from('a\nb')))).toEqual([1]);
+    expect(collect(peer.scan(Buffer.from('a\nb')))).toEqual([1]);
+    expect(collect(createNewlineScanner({ mode: 'native' }).scan(Buffer.from('a\nb')))).toEqual([1]);
+    expect(calls).toEqual([0, 0, OFFSET_PAGE_CAPACITY]);
     expect(peer.diagnostics()).toMatchObject({
       activeMode: 'node',
       fallbackReason: expect.stringContaining('process fuse'),
     });
+  });
+
+  it('falls back once for an ordinary error without quarantining the binding', async () => {
+    const scanLf = vi.fn()
+      .mockImplementationOnce(() => {
+        throw Object.assign(new Error('JSONLVIEW_NATIVE_PANIC is only text here'), { code: 'InvalidArg' });
+      })
+      .mockReturnValue(new Uint32Array([1]));
+    vi.resetModules();
+    vi.doMock('node:fs', () => ({ existsSync: () => true }));
+    vi.doMock('node:module', () => ({
+      createRequire: () => () => ({ abiVersion: () => 2, capabilities: () => 1, scanLf }),
+    }));
+    Object.defineProperty(globalThis, '__filename', {
+      configurable: true,
+      value: 'E:\\jsonl-view-test\\dist\\extension.cjs',
+    });
+
+    const { createNewlineScanner } = await import('../../src/engine/newline-scanner');
+    const scanner = createNewlineScanner({ mode: 'native' });
+    const peer = createNewlineScanner({ mode: 'native' });
+    const input = Buffer.from('a\nb');
+    expect(collect(scanner.scan(input))).toEqual([1]);
+    expect(scanner.diagnostics().fallbackReason).toContain('only text here');
+    expect(collect(peer.scan(input))).toEqual([1]);
+    expect(collect(scanner.scan(input))).toEqual([1]);
+    expect(scanLf).toHaveBeenCalledTimes(3);
+    expect(scanner.diagnostics()).toMatchObject({ activeMode: 'native' });
+    expect(scanner.diagnostics().fallbackReason).toBeUndefined();
   });
 
   it('falls back safely when a packaged Rust N-API dynamic library exists but cannot load', async () => {

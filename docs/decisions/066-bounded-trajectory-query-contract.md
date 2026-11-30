@@ -69,11 +69,16 @@ A cursor contains exactly
 unpadded base64url canonical JSON, with a five-minute expiry. Its query hash
 binds the normalized predicate and selected profile ID/version. Parsing rejects
 noncanonical, duplicate, malformed and additional fields. It is a locator,
-never authorization. A bounded in-memory LRU maps an unchanged snapshot and
-ordinal to an offset/profile. After eviction or process restart the scanner
-reconstructs the prefix under the requested budgets; arbitrarily large cold
-resumes are not guaranteed. This is intentionally not an unbounded replay or a
-durable semantic index.
+never authorization. A bounded, process-local SQLite cache with an in-memory
+fallback maps a position scope and ordinal to an offset/profile. The scope also
+binds the current authorization epoch, resolved path, and observed file change
+time; those fields do not alter the v1 wire snapshot. If a same-size rewrite
+preserves the v1 metadata but changes the observed change time, the old position
+is not reused. A still-valid cursor can rescan the current file from byte zero
+and resume by physical ordinal. After eviction or a process restart the scanner
+likewise reconstructs the prefix under the requested budgets when the cursor
+remains valid for that surface. Arbitrarily large cold resumes are not guaranteed.
+This is intentionally not an unbounded replay or a durable semantic index.
 
 The separate spine projection reuses the same authorization, scanner and
 accounting. It presents bounded conversation entries and explicit omission

@@ -6,6 +6,13 @@ import { MAX_TABLE_COLUMNS } from './record';
 import { MAX_PROTOCOL_REQUEST_ID_LENGTH } from './identity';
 import { isRevealAckPayload } from './reveal';
 import { copyGraphRecordRef } from '@shared/graph-record-ref';
+import { isSourceDropMessage } from './intake';
+import { isMaterialWireRequest } from './material-wire';
+import { isStudioPresentationAck, isStudioSessionsRequest } from './studio-sessions';
+import { isStudioMcpRequest } from './studio-mcp';
+import { opsKeys } from './mcp-ops';
+import { isOperationsConfigurationRequest } from './operations';
+import { isWaterfallViewPreference } from './waterfall-preference';
 
 const MAX_QUERY_DEPTH = 16;
 const MAX_QUERY_NODES = 256;
@@ -50,6 +57,29 @@ export function validateWebviewRequest(
   }
 
   switch (value.type) {
+    case 'SET_WATERFALL_PREFERENCE':
+      if (value.direction !== 'webview-to-host' || value.delivery !== 'request'
+        || !opsKeys(value as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'payload'], ['epoch'])
+        || !isWaterfallViewPreference(payload)) return failure('Invalid waterfall preference.');
+      break;
+    case 'GET_OPERATIONS_CONFIGURATION':
+      if (value.direction !== 'webview-to-host' || value.delivery !== 'request'
+        || !opsKeys(value as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'payload'], ['epoch'])
+        || !isOperationsConfigurationRequest(payload)) return failure('Invalid Operations configuration request.');
+      break;
+    case 'STUDIO_PRESENTATION_ACK':
+      if (value.direction !== 'webview-to-host' || value.delivery !== 'request'
+        || !opsKeys(value as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'payload'], ['epoch'])
+        || !isStudioPresentationAck(payload)) return failure('Invalid presentation adoption acknowledgement.');
+      break;
+    case 'STUDIO_MCP_REQUEST':
+      if (value.direction !== 'webview-to-host' || value.delivery !== 'request' || value.epoch === undefined
+        || !opsKeys(value as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'epoch', 'payload'])
+        || !isStudioMcpRequest(payload)) return failure('Invalid current Studio MCP request.');
+      break;
+    case 'SESSIONS_REQUEST':
+      if (!isStudioSessionsRequest(payload)) return failure('Invalid Sessions request.');
+      break;
     case 'LOOKUP_LINEAGE_RECORD':
       if (Object.keys(payload).length !== 2 || !isObject(payload.sourceRef) || Object.keys(payload.sourceRef).length !== 7
         || copyGraphRecordRef(payload.sourceRef, value.generation) === undefined
@@ -205,7 +235,21 @@ export function validateWebviewRequest(
       break;
     case 'OPEN_SESSION_NAVIGATOR':
     case 'SAVE_PREVIEW_AS':
+    case 'STUDIO_CONNECT':
       if (Object.keys(value.payload).length !== 0) return failure('This action requires an empty payload.');
+      break;
+    case 'STUDIO_INTAKE':
+      if (!isSourceDropMessage(value.payload)) return failure('Invalid or oversized Studio intake.');
+      break;
+    case 'MATERIAL_LIST':
+    case 'MATERIAL_OPEN':
+    case 'MATERIAL_SAVE_AS':
+    case 'MATERIAL_INSPECT':
+    case 'MATERIAL_ACK':
+      if (!isMaterialWireRequest(value.payload)) return failure('Invalid material request.');
+      if (value.payload.type !== { MATERIAL_LIST: 'list', MATERIAL_OPEN: 'open', MATERIAL_SAVE_AS: 'save-as', MATERIAL_INSPECT: 'inspect', MATERIAL_ACK: 'ack' }[value.type]) {
+        return failure('Material payload does not match the request type.');
+      }
       break;
     case 'DIAGNOSE_ERROR':
       if (!isBoundedString(value.payload.code, MAX_DIAGNOSTIC_CODE_LENGTH)) {

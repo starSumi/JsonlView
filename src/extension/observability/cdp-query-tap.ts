@@ -1,6 +1,6 @@
 import type { RuntimeExecutionIdentity } from '@shared/execution-identity';
 import type { ObservabilityEvent } from './observability-contract';
-import { isSafeErrorName } from './error-metadata';
+import { isSafeErrorCode, isSafeErrorName } from './error-metadata';
 
 const CDP_QUERY_TAP_QUEUE_LIMIT = 8;
 const CDP_QUERY_TAP_TIMEOUT_MS = 250;
@@ -162,7 +162,16 @@ function toCdpQueryTapEnvelope(
   if (outcome === 'failed') {
     if (!isSafeErrorName(source.error_name) || (delivery !== 'skipped' && delivery !== 'failed')) return undefined;
     attributes.error_name = source.error_name;
-  } else if (source.error_name !== undefined) return undefined;
+    if (source.error_code !== undefined) {
+      if (!isSafeErrorCode(source.error_code)) return undefined;
+      attributes.error_code = source.error_code;
+    }
+    if (source.snapshot_recovery !== undefined) {
+      if ((source.error_code !== 'SOURCE_CHANGED' && source.error_code !== 'UNEXPECTED_EOF')
+        || (source.snapshot_recovery !== 'published' && source.snapshot_recovery !== 'not-published')) return undefined;
+      attributes.snapshot_recovery = source.snapshot_recovery;
+    }
+  } else if (source.error_name !== undefined || source.error_code !== undefined || source.snapshot_recovery !== undefined) return undefined;
   if (outcome === 'completed' && delivery !== 'accepted' && delivery !== 'rejected') return undefined;
   if ((outcome === 'stale' || outcome === 'cancelled') && delivery !== 'skipped' && delivery !== 'failed') return undefined;
 

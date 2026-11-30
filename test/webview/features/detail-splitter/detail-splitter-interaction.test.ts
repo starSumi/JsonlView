@@ -6,8 +6,8 @@ import {
   type DetailSplitterPointerEventHost,
 } from '../../../../src/webview/features/detail-splitter';
 
-type PointerEventName = 'pointermove' | 'pointerup' | 'pointercancel';
-type PointerListener = (event: Pick<PointerEvent, 'pointerId' | 'clientX'>) => void;
+type PointerEventName = 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture';
+type PointerListener = (event: Pick<PointerEvent, 'pointerId' | 'clientX'> & { type?: string; target?: unknown }) => void;
 
 class PointerHost implements DetailSplitterPointerEventHost {
   private readonly listeners = new Map<PointerEventName, Set<PointerListener>>();
@@ -22,8 +22,8 @@ class PointerHost implements DetailSplitterPointerEventHost {
     this.listeners.get(type)?.delete(listener);
   }
 
-  emit(type: PointerEventName, pointerId: number, clientX = 0): void {
-    for (const listener of [...(this.listeners.get(type) ?? [])]) listener({ pointerId, clientX });
+  emit(type: PointerEventName, pointerId: number, clientX = 0, target?: unknown): void {
+    for (const listener of [...(this.listeners.get(type) ?? [])]) listener({ pointerId, clientX, type, target });
   }
 
   count(type: PointerEventName): number {
@@ -63,6 +63,44 @@ function pointerDown(currentTarget: {
 }
 
 describe('detail splitter interactions', () => {
+  it('reuses the interaction owner for left panes with current container bounds and normal arrow direction', () => {
+    let container = 900;
+    const test = fixture({ direction: 1, bodyClassName: 'is-resizing-left-pane', readContainerWidth: () => container,
+      clampWidth: (desired, width) => Math.max(100, Math.min(width - 100, desired)) });
+    test.interaction.onPointerDown(pointerDown({ setPointerCapture: vi.fn() }));
+    test.pointerEvents.emit('pointermove', 7, 150);
+    expect(test.widths.at(-1)).toBe(450);
+    container = 400;
+    test.pointerEvents.emit('pointermove', 7, 160);
+    expect(test.widths.at(-1)).toBe(300);
+    test.interaction.onKeyDown({ key: 'ArrowLeft', shiftKey: false, preventDefault: vi.fn() });
+    expect(test.widths.at(-1)).toBe(300);
+    expect(test.classes.has('is-resizing-left-pane')).toBe(true);
+    test.interaction.dispose();
+    expect(test.classes.size).toBe(0);
+  });
+
+  it('retires an exact lost capture and consumes resize Escape without publishing another width', () => {
+    const test = fixture({ captureEscape: true });
+    const splitter = { setPointerCapture: vi.fn(), releasePointerCapture: vi.fn() };
+    test.interaction.onPointerDown(pointerDown(splitter));
+    test.pointerEvents.emit('lostpointercapture', 8, 0, splitter);
+    expect(test.classes.size).toBe(1);
+    test.pointerEvents.emit('lostpointercapture', 7, 0, { setPointerCapture: vi.fn() });
+    expect(test.classes.size).toBe(1);
+    test.pointerEvents.emit('lostpointercapture', 7, 0, splitter);
+    expect(test.classes.size).toBe(0);
+    expect(test.pointerEvents.count('lostpointercapture')).toBe(0);
+    test.interaction.onPointerDown(pointerDown(splitter));
+    const preventDefault = vi.fn(); const stopPropagation = vi.fn();
+    test.interaction.onKeyDown({ key: 'Escape', shiftKey: false, preventDefault, stopPropagation });
+    expect(preventDefault).toHaveBeenCalledOnce();
+    expect(stopPropagation).toHaveBeenCalledOnce();
+    expect(test.classes.size).toBe(0);
+    expect(splitter.releasePointerCapture).toHaveBeenCalledWith(7);
+    test.pointerEvents.emit('pointermove', 7, 80);
+    expect(test.widths).toEqual([]);
+  });
   it('resizes by pointer delta and cleans up listeners on pointerup', () => {
     const test = fixture();
     const splitter = { setPointerCapture: vi.fn() };
@@ -151,19 +189,33 @@ describe('detail splitter interactions', () => {
     expect(key('Home')).toHaveBeenCalledOnce();
     expect(test.widths.at(-1)).toBe(320);
     expect(key('End')).toHaveBeenCalledOnce();
-    expect(test.widths.at(-1)).toBe(480);
+    expect(test.widths.at(-1)).toBe(735);
     expect(test.events.filter((event) => event === 'pause')).toHaveLength(4);
     expect(key('Escape')).not.toHaveBeenCalled();
     expect(test.events.filter((event) => event === 'pause')).toHaveLength(4);
   });
 
-  it('caps pointer and keyboard resizing at forty percent of the workspace', () => {
-    const test = fixture({ readContainerWidth: () => 1000 });
+  it('uses the same available-space maximum for pointer and keyboard resizing', () => {
+    let containerWidth = 1098.4;
+    const test = fixture({ readContainerWidth: () => containerWidth,
+      readPointerStartWidth: () => 439, readKeyboardStartWidth: () => test.widths.at(-1) ?? 439 });
     test.interaction.onPointerDown(pointerDown({ setPointerCapture: vi.fn() }));
     test.pointerEvents.emit('pointermove', 7, 0);
-    expect(test.widths.at(-1)).toBe(400);
+    expect(test.widths.at(-1)).toBe(539);
+    test.pointerEvents.emit('pointermove', 7, -1000);
+    expect(test.widths.at(-1)).toBe(633);
+    containerWidth = 850;
+    test.pointerEvents.emit('pointermove', 7, -1000);
+    expect(test.widths.at(-1)).toBe(385);
+    containerWidth = 1098.4;
     test.pointerEvents.emit('pointerup', 7);
     test.interaction.onKeyDown({ key: 'End', shiftKey: false, preventDefault: vi.fn() });
-    expect(test.widths.at(-1)).toBe(400);
+    expect(test.widths.at(-1)).toBe(633);
+    test.interaction.onKeyDown({ key: 'ArrowRight', shiftKey: false, preventDefault: vi.fn() });
+    expect(test.widths.at(-1)).toBe(617);
+    test.interaction.onKeyDown({ key: 'ArrowLeft', shiftKey: true, preventDefault: vi.fn() });
+    expect(test.widths.at(-1)).toBe(633);
+    test.interaction.onKeyDown({ key: 'Home', shiftKey: false, preventDefault: vi.fn() });
+    expect(test.widths.at(-1)).toBe(320);
   });
 });

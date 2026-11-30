@@ -1,8 +1,9 @@
 import { execFile as execFileCallback } from 'node:child_process';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
+import { assertOutsideTree } from './path-boundary.mjs';
 import { normalizeRepositoryIdentity } from './repository-identity.mjs';
 
 const execFile = promisify(execFileCallback);
@@ -354,6 +355,8 @@ async function gitText(args, cwd) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const output = options.out;
+  if (output !== undefined) await assertOutsideTree(root, output, 'lineage report output');
   const [candidate, ledger, readback, packageJson] = await Promise.all([
     readJson(options.candidate, 'candidate'),
     readJson(options.ledger, 'ledger'),
@@ -373,9 +376,7 @@ async function main() {
     git,
     expectedRepository: normalizeRepository(packageJson.repository),
   });
-  if (options.out !== undefined) {
-    const output = resolve(options.out);
-    await assertOutsideCheckout(output, 'lineage report output');
+  if (output !== undefined) {
     await assertOutputReady(output, options.replace);
     await mkdir(dirname(output), { recursive: true });
     await writeAtomic(output, report);
@@ -414,20 +415,6 @@ function normalizeRepository(value) {
 async function readJson(path, label) {
   try { return JSON.parse(await readFile(resolve(path), 'utf8')); }
   catch (error) { throw new Error(`cannot read ${label}: ${path}`, { cause: error }); }
-}
-
-async function assertOutsideCheckout(path, label) {
-  const resolved = resolve(path);
-  const within = relative(root, resolved);
-  if (within === '' || (!isAbsolute(within) && !within.startsWith('..'))) throw new Error(`${label} must be outside the product checkout: ${path}`);
-  let cursor = resolved;
-  while (true) {
-    try { if ((await lstat(cursor)).isSymbolicLink()) throw new Error(`${label} cannot pass through a symbolic-link ancestor: ${cursor}`); }
-    catch (error) { if (error?.code !== 'ENOENT') throw error; }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
-  }
 }
 
 async function assertOutputReady(path, replace) {

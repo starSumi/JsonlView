@@ -1,4 +1,4 @@
-import { isSafeErrorName } from './error-metadata';
+import { isSafeErrorCode, isSafeErrorName } from './error-metadata';
 
 export type ObservabilityScalar = string | number | boolean;
 
@@ -28,7 +28,7 @@ export type QueryOperationDelivery = 'accepted' | 'rejected' | 'skipped' | 'fail
 export type QueryStaleReason = 'document' | 'generation' | 'epoch';
 
 const MAX_ATTRIBUTES = 16;
-const MAX_QUERY_ATTRIBUTES = 19;
+const MAX_QUERY_ATTRIBUTES = 21;
 const MAX_KEY_LENGTH = 64;
 const MAX_VALUE_LENGTH = 160;
 const LIFECYCLE_STAGE_ORDER = [
@@ -89,7 +89,7 @@ const ALLOWED_KEYS = new Set([
 ]);
 const BLOCKED_KEY = /(body|content|prompt|response|path|uri|workspace|token|secret|header|user|account|credential)/iu;
 const QUERY_KEYS = new Set(['stage', 'request_seq', 'outcome', 'delivery', 'abort_observed',
-  'duration_ms', 'rows', 'stale_reason', 'error_name', 'queue_wait_ms', 'engine_exec_ms',
+  'duration_ms', 'rows', 'stale_reason', 'error_name', 'error_code', 'snapshot_recovery', 'queue_wait_ms', 'engine_exec_ms',
   'queue_blocked_by', 'index_work_ms', 'read_wait_ms', 'parse_ms', 'projection_ms', 'snapshot_check_ms',
   'read_calls', 'read_bytes', 'read_max_wait_ms']);
 const QUERY_OUTCOMES = new Set(['completed', 'stale', 'cancelled', 'failed']);
@@ -218,9 +218,12 @@ function validQueryAttributes(name: ObservabilityEventName, value: Readonly<Reco
     if (typeof value.stale_reason !== 'string' || !QUERY_STALE_REASONS.has(value.stale_reason)) return false;
   } else if (value.stale_reason !== undefined) return false;
   if (value.outcome === 'failed') {
-    return isSafeErrorName(value.error_name) && (value.delivery === 'skipped' || value.delivery === 'failed');
+    return isSafeErrorName(value.error_name) && (value.error_code === undefined || isSafeErrorCode(value.error_code))
+      && (value.snapshot_recovery === undefined || ((value.error_code === 'SOURCE_CHANGED' || value.error_code === 'UNEXPECTED_EOF')
+        && (value.snapshot_recovery === 'published' || value.snapshot_recovery === 'not-published')))
+      && (value.delivery === 'skipped' || value.delivery === 'failed');
   }
-  if (value.error_name !== undefined) return false;
+  if (value.error_name !== undefined || value.error_code !== undefined || value.snapshot_recovery !== undefined) return false;
   return value.outcome === 'completed'
     ? value.delivery === 'accepted' || value.delivery === 'rejected'
     : value.delivery === 'skipped' || value.delivery === 'failed';

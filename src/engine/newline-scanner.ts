@@ -1,5 +1,5 @@
 import { calibrateNewlineScanner } from './newline-calibration';
-import { loadNativeBinding, validateNativeContract } from './newline-native-binding';
+import { loadNativeBinding, NativeScannerContractError, validateNativeContract } from './newline-native-binding';
 import { scanNewlinesWithNative } from './newline-native-scan';
 import { scanNewlinesWithNode } from './newline-node-scanner';
 import {
@@ -25,8 +25,9 @@ export {
 } from './newline-scanner-types';
 export { scanNewlinesWithNode } from './newline-node-scanner';
 
-// A packaged native failure is process-wide: another Engine instance should
-// not repeatedly load or call a binding that has already failed. Injected
+const NATIVE_PANIC_CODE = 'JSONLVIEW_NATIVE_PANIC';
+
+// A packaged native panic quarantines the scanner across Engine instances. Injected
 // bindings remain instance-scoped so differential tests and embedders can
 // exercise independent candidates without contaminating the process latch.
 let processNativeFuseReason: string | undefined;
@@ -41,6 +42,7 @@ export function createNewlineScanner(options: CreateNewlineScannerOptions = {}):
   let fallbackReason: string | undefined;
   let calibration: NewlineScannerDiagnostics['calibration'];
   let lastNodeStrategy: NodeNewlineStrategy | undefined;
+  let lastBatchBackend: NewlineScannerDiagnostics['lastBatchBackend'];
   let probed = options.nativeBinding !== undefined;
   const processFuseEligible = options.nativeBinding === undefined && options.nativeCandidates === undefined;
 
@@ -48,6 +50,7 @@ export function createNewlineScanner(options: CreateNewlineScannerOptions = {}):
     requestedMode,
     activeMode,
     maxScanBytes: MAX_NEWLINE_SCAN_BYTES,
+    ...(lastBatchBackend === undefined ? {} : { lastBatchBackend }),
     ...(lastNodeStrategy === undefined ? {} : { lastNodeStrategy }),
     ...(nativePath === undefined ? {} : { nativePath }),
     ...(fallbackReason === undefined ? {} : { fallbackReason }),
@@ -60,11 +63,17 @@ export function createNewlineScanner(options: CreateNewlineScannerOptions = {}):
     return result.batch;
   };
 
-  const disableNative = (reason: string): void => {
+  const scanNodeBatch = (chunk: Uint8Array): NewlineOffsetBatch => {
+    const batch = scanNode(chunk);
+    lastBatchBackend = 'node';
+    return batch;
+  };
+
+  const disableNative = (reason: string, panic = false): void => {
     nativeBinding = undefined;
     activeMode = 'node';
     fallbackReason = reason;
-    if (processFuseEligible && processNativeFuseReason === undefined) processNativeFuseReason = reason;
+    if (panic && processFuseEligible && processNativeFuseReason === undefined) processNativeFuseReason = reason;
   };
 
   const probeNative = (): typeof nativeBinding => {
@@ -95,18 +104,18 @@ export function createNewlineScanner(options: CreateNewlineScannerOptions = {}):
           `newline scan quantum exceeds the fixed ${String(MAX_NEWLINE_SCAN_BYTES)} byte bound`,
         );
       }
-      if (activeMode === 'node') return scanNode(chunk);
+      if (activeMode === 'node') return scanNodeBatch(chunk);
 
       // A peer packaged/default scanner may have fused the process-wide native
       // path since this instance activated it. Re-check before every native
       // call so an already-active instance cannot bypass the process fuse.
       if (processFuseEligible && processNativeFuseReason !== undefined) {
         disableNative(`native scanner process fuse is active: ${processNativeFuseReason}`);
-        return scanNode(chunk);
+        return scanNodeBatch(chunk);
       }
 
       const binding = nativeBinding ?? probeNative();
-      if (binding === undefined) return scanNode(chunk);
+      if (binding === undefined) return scanNodeBatch(chunk);
 
       if (activeMode === 'pending') {
         try {
@@ -120,18 +129,27 @@ export function createNewlineScanner(options: CreateNewlineScannerOptions = {}):
             fallbackReason = result.fallbackReason;
           }
         } catch (error) {
-          disableNative(`native scanner initialization failed: ${errorMessage(error)}`);
+          const reason = `native scanner initialization failed: ${errorMessage(error)}`;
+          if (isNativePanic(error)) disableNative(reason, true);
+          else if (error instanceof NativeScannerContractError) disableNative(reason);
+          else fallbackReason = reason;
+          return scanNodeBatch(chunk);
         }
       }
 
       if (activeMode === 'native' && nativeBinding !== undefined) {
         try {
-          return scanNewlinesWithNative(nativeBinding, chunk);
+          const batch = scanNewlinesWithNative(nativeBinding, chunk);
+          fallbackReason = undefined;
+          lastBatchBackend = 'native';
+          return batch;
         } catch (error) {
-          disableNative(`native scanner call failed: ${errorMessage(error)}`);
+          const reason = `native scanner call failed: ${errorMessage(error)}`;
+          if (isNativePanic(error)) disableNative(reason, true);
+          else fallbackReason = reason;
         }
       }
-      return scanNode(chunk);
+      return scanNodeBatch(chunk);
     },
     diagnostics,
   };
@@ -144,4 +162,8 @@ function readRequestedMode(): NewlineScannerMode {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function isNativePanic(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'code' in error && error.code === NATIVE_PANIC_CODE;
 }

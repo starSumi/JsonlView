@@ -44,6 +44,10 @@ write failure prints its result to the terminal without replacing evidence.
 
 ## Manual Marketplace handoff (current ownership)
 
+Before handing off the VSIX, verify the frozen release evidence and record
+explicit Marketplace authorization against the approval record's digest. See
+[Promotion Runbook, step 7](promotion-runbook.md#sequence).
+
 The product release operator prepares the Marketplace-specific VSIX and its
 provenance. The publisher owner uploads it from
 https://marketplace.visualstudio.com/manage/publishers/sumi-sophia using
@@ -56,8 +60,9 @@ upload screen alone does not prove the public listing has updated.
 
 ## Optional API write
 
-Only run this after the target-specific release review and a fresh explicit
-authorization for the Marketplace target:
+Before invoking `--publish`, verify the frozen release evidence and record
+fresh explicit Marketplace authorization against the approval record's digest.
+See [Promotion Runbook, step 7](promotion-runbook.md#sequence).
 
 ```powershell
 $env:VSCE_PAT = '<short-lived-secret-in-process-environment>'

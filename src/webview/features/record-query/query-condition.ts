@@ -1,12 +1,15 @@
 import type { ColumnSpec, Predicate, RowFilter } from '@shared/types';
+import type { QueryMode } from '@webview/state';
 import { normalizePredicate } from '@shared/analysis-intent';
 import { createQueryAstV1, type QueryAstV1 } from '@shared/contracts/query-ast';
 import { parseQueryDsl, type QueryDiagnostic, type QueryParseResult } from '@shared/query-parser';
 import { combinePredicates, predicateForFilter } from '@webview/query';
 import { rowTypePredicate, type RowTypeSelection } from './query-selection';
+import { queryTemplatePredicate } from './query-template';
 
 export interface QueryConditionInput {
   query: string;
+  queryMode?: QueryMode;
   filters: readonly RowFilter[];
   rowTypes?: RowTypeSelection;
   filterColumns: readonly ColumnSpec[];
@@ -20,8 +23,14 @@ export interface DslQueryConditionResult {
 }
 
 export function compileQueryCondition(input: QueryConditionInput): Predicate | undefined {
+  const queryPredicate = input.queryMode === 'template'
+    ? queryTemplatePredicate(input.query)
+    : textPredicate(input.query);
+  if (input.queryMode === 'template' && queryPredicate === undefined) {
+    throw new TypeError('Invalid fixed Query DSL template.');
+  }
   const predicate = combinePredicates(
-    textPredicate(input.query),
+    queryPredicate,
     ...input.filters.map((filter) => predicateForFilter(filter, input.filterColumns)),
     rowTypePredicate(input.rowTypes),
   );

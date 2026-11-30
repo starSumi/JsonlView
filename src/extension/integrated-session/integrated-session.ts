@@ -20,6 +20,7 @@ import {
   JsonlEngineError,
   JsonlFileEngine,
   type BackgroundIndexHandle,
+  type ExactSnapshotIndexCache,
   type NativeNewlineScannerSetting,
   type RowEnricher,
   type SourceRefreshResult,
@@ -73,6 +74,7 @@ export interface IntegratedSessionOptions {
   /** Soft aggregate hydration cap for one visible page. */
   pageHydrationMaxBytes?: number;
   newlineScanner?: NativeNewlineScannerSetting;
+  exactSnapshotIndex?: ExactSnapshotIndexCache;
   backgroundIndexing?: boolean;
   /** Report a non-cancellation background indexing failure without source data. */
   onBackgroundIndexError?: (error: unknown) => void;
@@ -93,6 +95,13 @@ interface DetectedProfileState {
   datasetProvenance: DatasetRuntimeProvenanceV1;
 }
 
+interface RebuildOptions {
+  expected?: FollowRecoveryIdentity;
+  requireStable?: boolean;
+  initial?: boolean;
+  isAuthorized?: () => boolean;
+}
+
 export class IntegratedJsonlSession implements IJsonlSessionPort {
   private readonly filePath: string;
   private readonly options: IntegratedSessionOptions;
@@ -110,6 +119,8 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   private rebuildAbort: AbortController | undefined;
   private rebuildInFlightRequiresStable = false;
   private rebuildExpectedIdentityKey: string | undefined;
+  private rebuildAuthorization: (() => boolean) | undefined;
+  private firstPageHydrated = false;
   private profileDetectionAbort: AbortController | undefined;
   private profileDetectionInFlight: Promise<void> | undefined;
   private profileDetectionScheduled = false;
@@ -145,6 +156,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       ...(options.fullRecordMaxBytes === undefined ? {} : { fullRecordMaxBytes: options.fullRecordMaxBytes }),
       ...(options.pageHydrationMaxBytes === undefined ? {} : { pageHydrationMaxBytes: options.pageHydrationMaxBytes }),
       ...(options.newlineScanner === undefined ? {} : { newlineScanner: options.newlineScanner }),
+      ...(options.exactSnapshotIndex === undefined ? {} : { exactSnapshotIndex: options.exactSnapshotIndex }),
     });
     const session = new IntegratedJsonlSession(filePath, options, engine);
     try {
@@ -175,8 +187,10 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
 
   public getSummary(): DocumentSummary {
     const summary = this.engine.getSummary(this.profileId);
+    const backend = this.engine.getDiagnostics().newlineScanner.lastBatchBackend;
     return {
       ...summary,
+      ...(backend === undefined ? {} : { scanner: { version: 1, backend } }),
       profileVersion: this.registry.version(this.profileId),
       profileEpoch: this.profileEpoch,
       datasetProvenance: this.datasetProvenance,
@@ -193,8 +207,9 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   }
 
   public async getRows(request: RecordPageRequest, signal: AbortSignal): Promise<RowPage> {
+    const engine = this.engine;
     const enricher = this.createEnricher();
-    const page = await this.engine.getRows({
+    const page = await engine.getRows({
       ...(request.anchorOrdinal === undefined ? {} : { anchorOrdinal: request.anchorOrdinal }),
       ...(request.direction === undefined ? {} : { direction: request.direction }),
       limit: request.limit,
@@ -222,9 +237,10 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
         }),
       }),
       enricher,
-      generation: this.engine.snapshot.generation,
+      generation: engine.snapshot.generation,
       signal,
     });
+    if (this.engine === engine && !signal.aborted && page.rows.length > 0) this.firstPageHydrated = true;
     this.scheduleDeferredProfileDetection();
     return page;
   }
@@ -356,8 +372,23 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     return () => this.followListeners.delete(listener);
   }
 
-  public rebuild(signal: AbortSignal): Promise<DocumentSummary> {
-    return this.startRebuild(signal);
+  public rebuild(signal: AbortSignal, isAuthorized?: () => boolean): Promise<DocumentSummary> {
+    return this.startRebuild(signal, isAuthorized === undefined ? {} : { isAuthorized });
+  }
+
+  public rebaselineSnapshot(
+    expected: FollowRecoveryIdentity,
+    signal: AbortSignal,
+    isAuthorized: () => boolean,
+  ): Promise<DocumentSummary> | undefined {
+    if (signal.aborted || !isAuthorized() || !this.canRebaselineInitial(expected)) return undefined;
+    return this.startRebuild(signal, { expected, requireStable: true, initial: true, isAuthorized });
+  }
+
+  private canRebaselineInitial(expected: FollowRecoveryIdentity): boolean {
+    const summary = this.engine.getSummary();
+    return expected.epoch === 0 && !this.firstPageHydrated && summary.indexedRecords === '0'
+      && sameExpectedSnapshot(summary.snapshot, expected);
   }
 
   /**
@@ -405,14 +436,16 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
 
   private startRebuild(
     signal: AbortSignal,
-    options: { expected?: FollowRecoveryIdentity; requireStable?: boolean } = {},
+    options: RebuildOptions = {},
   ): Promise<DocumentSummary> {
     if (signal.aborted) return Promise.reject(new Error('Operation cancelled.'));
     const requireStable = options.requireStable === true;
-    const expectedKey = options.expected === undefined ? undefined : identityKey(options.expected);
+    const expectedKey = options.expected === undefined ? undefined : `${options.initial === true}:${identityKey(options.expected)}`;
     const waitForExisting = this.rebuildInFlight !== undefined
       && (
-        (requireStable && (
+        this.rebuildAuthorization !== options.isAuthorized
+        || this.rebuildAbort?.signal.aborted === true
+        || (requireStable && (
           !this.rebuildInFlightRequiresStable
           || this.rebuildExpectedIdentityKey !== expectedKey
         ))
@@ -432,7 +465,8 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       this.rebuildAbort = controller;
       this.rebuildInFlightRequiresStable = requireStable;
       this.rebuildExpectedIdentityKey = expectedKey;
-      const unlinkCallerAbort = requireStable
+      this.rebuildAuthorization = options.isAuthorized;
+      const unlinkCallerAbort = requireStable || options.isAuthorized !== undefined
         ? linkAbort(signal, controller)
         : undefined;
       const operation = this.performRebuild(controller.signal, options).finally(() => {
@@ -442,6 +476,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
           this.rebuildAbort = undefined;
           this.rebuildInFlightRequiresStable = false;
           this.rebuildExpectedIdentityKey = undefined;
+          this.rebuildAuthorization = undefined;
         }
       });
       this.rebuildInFlight = operation;
@@ -451,13 +486,15 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
 
   private async performRebuild(
     signal: AbortSignal,
-    options: { expected?: FollowRecoveryIdentity; requireStable?: boolean } = {},
+    options: RebuildOptions = {},
   ): Promise<DocumentSummary> {
     throwIfAborted(signal);
-    this.profileDetectionAbort?.abort();
+    if (options.isAuthorized?.() === false) throw new JsonlEngineError('ABORTED', 'Snapshot rebuild is no longer authorized.');
+    if (options.initial !== true) this.profileDetectionAbort?.abort();
     const previous = this.engine;
     if (options.expected !== undefined) {
-      if (!sameExpectedSnapshot(previous.getSummary().snapshot, options.expected)) {
+      if (!sameExpectedSnapshot(previous.getSummary().snapshot, options.expected)
+        || (options.initial === true && !this.canRebaselineInitial(options.expected))) {
         throw new FollowRecoveryTerminalError('replace');
       }
       // A large generation may have deferred its O(n) original-range
@@ -467,7 +504,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       // quiet probes; the newly opened candidate below performs an
       // independent stable full-resync check. Use the old proof when it is
       // available, but do not turn a deferred baseline into a retry deadlock.
-      if (previous.canValidateOriginalSnapshot) {
+      if (options.initial !== true && previous.canValidateOriginalSnapshot) {
         const before = await previous.classifyRefresh({
           generation: options.expected.generation,
           signal,
@@ -489,10 +526,14 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     }
     let next: JsonlFileEngine;
     try {
+      const expected = options.initial === true ? options.expected : undefined;
       next = await JsonlFileEngine.open(this.filePath, {
         documentId: previous.snapshot.documentId,
         epoch: (previous.snapshot.epoch ?? 0) + 1,
         uri: this.options.uri,
+        ...(expected?.device === undefined || expected.inode === undefined ? {} : {
+          expectedFileIdentity: { device: expected.device, inode: expected.inode, minimumSizeBytes: expected.sizeBytes },
+        }),
         ...(this.options.maxRecordBytes === undefined ? {} : { maxRecordBytes: this.options.maxRecordBytes }),
         ...(this.options.fullRecordMaxBytes === undefined ? {} : { fullRecordMaxBytes: this.options.fullRecordMaxBytes }),
         ...(this.options.pageHydrationMaxBytes === undefined ? {} : { pageHydrationMaxBytes: this.options.pageHydrationMaxBytes }),
@@ -518,7 +559,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       });
       throwIfAborted(signal);
       if (options.requireStable === true) {
-        if (options.expected !== undefined && previous.canValidateOriginalSnapshot) {
+        if (options.initial !== true && options.expected !== undefined && previous.canValidateOriginalSnapshot) {
           const oldRefresh = await previous.classifyRefresh({
             generation: options.expected.generation,
             signal,
@@ -543,12 +584,15 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
           throw new FollowRecoveryTransientError(`Candidate source is still moving (${refresh.kind}).`);
         }
       }
-      this.background?.cancel();
-      this.background = undefined;
       throwIfAborted(signal);
-      if (options.expected !== undefined && !sameExpectedSnapshot(this.engine.getSummary().snapshot, options.expected)) {
+      if (options.isAuthorized?.() === false) throw new JsonlEngineError('ABORTED', 'Snapshot rebuild is no longer authorized.');
+      if (options.expected !== undefined && (!sameExpectedSnapshot(this.engine.getSummary().snapshot, options.expected)
+        || (options.initial === true && !this.canRebaselineInitial(options.expected)))) {
         throw new FollowRecoveryTerminalError('replace');
       }
+      this.profileDetectionAbort?.abort();
+      this.background?.cancel();
+      this.background = undefined;
       const nextProfileId = this.profileExplicitlySelected ? this.profileId : detected.profileId;
       this.engine = next;
       this.publishProfileState({ ...detected, profileId: nextProfileId }, true);

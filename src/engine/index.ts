@@ -20,6 +20,7 @@ export {
   type SourceRefreshResult,
 } from './jsonl-engine';
 export type { RowScanBudget } from '@shared/types';
+export type { ExactSnapshotIndexCache } from './jsonl-engine-types';
 export { JsonlEngineError, isAbortError, type EngineErrorCode } from './errors';
 export {
   evaluatePredicate,

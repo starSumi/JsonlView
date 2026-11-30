@@ -1,158 +1,102 @@
-import { readFile } from 'node:fs/promises';
+import { access, readFile } from 'node:fs/promises';
 import { describe, expect, it } from 'vitest';
 
-describe('Session Navigator layout contract', () => {
-  it('keeps the Collections tree first and moves intake into a toolbar-opened canvas', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const primary = manifest.contributes.menus['view/title'].filter((item: { when: string; group: string }) => item.when.includes('jsonlView.sessionNavigator') && item.group.startsWith('navigation'));
-    expect(primary.map((item: { command: string }) => item.command)).toEqual([
-      'jsonlView.sessionNavigator.refresh', 'jsonlView.sessionNavigator.addSource', 'jsonlView.sessionNavigator.sort',
-    ]);
-    for (const item of primary) expect(manifest.contributes.commands.find((command: { command: string }) => command.command === item.command).icon).toMatch(/^\$\(/u);
-    expect(manifest.contributes.viewsWelcome).toEqual([
-      expect.objectContaining({
-        view: 'jsonlView.sessionNavigator',
-        when: '!config.jsonlView.sessionNavigator.enabled',
-        contents: expect.stringContaining('[Enable Session Navigator](command:jsonlView.sessionNavigator.enable)'),
-      }),
-    ]);
-    expect(manifest.contributes.views.jsonlViewSessionNavigator.map((view: { id: string }) => view.id)).toEqual([
-      'jsonlView.sourceDrop', 'jsonlView.sessionNavigator',
-    ]);
-    expect(manifest.contributes.commands.find((command: { command: string }) => command.command === 'jsonlView.sessionNavigator.openImportCanvas'))
-      .toMatchObject({ title: 'Import', icon: '$(cloud-download)' });
-    expect(manifest.contributes.menus['view/title']).toContainEqual({
-      command: 'jsonlView.sessionNavigator.openImportCanvas', when: 'view == jsonlView.sourceDrop', group: 'navigation@1',
+const manifestUrl = new URL('../../package.json', import.meta.url);
+const readManifest = async () => JSON.parse(await readFile(manifestUrl, 'utf8'));
+const navigationAliases = [
+  'jsonlView.sessionNavigator.collections.create',
+  'jsonlView.sessionNavigator.openImportCanvas',
+  'jsonlView.sessionNavigator.collections.refresh',
+  'jsonlView.sessionNavigator.enable',
+  'jsonlView.sessionNavigator.settings',
+  'jsonlView.sessionNavigator.addSource',
+  'jsonlView.sessionNavigator.authorizeAgent',
+  'jsonlView.sessionNavigator.source.files',
+  'jsonlView.sessionNavigator.source.folder',
+  'jsonlView.sessionNavigator.source.paste',
+  'jsonlView.sessionNavigator.source.authorizeDetected',
+  'jsonlView.sessionNavigator.sort',
+  'jsonlView.sessionNavigator.refresh',
+  'jsonlView.sessionNavigator.sortActivity',
+  'jsonlView.sessionNavigator.sortCreated',
+  'jsonlView.sessionNavigator.sortTitle',
+  'jsonlView.sessionNavigator.addSourceFromClipboard',
+];
+describe('Navigator native entry and SPA contribution boundary', () => {
+  it('ships one welcome action and retains the direct editor-title Sessions entry', async () => {
+    const manifest = await readManifest();
+    const icon = 'images/agent-sessions-activitybar.svg';
+    expect(manifest.contributes.viewsContainers).toEqual({ activitybar: [{ id: 'jsonlViewSessionNavigator', title: 'JsonlView', icon }] });
+    expect(manifest.contributes.views).toEqual({ jsonlViewSessionNavigator: [{ id: 'jsonlView.sessionsEntry', name: 'Agent Sessions', icon, visibility: 'visible' }] });
+    expect(manifest.contributes.viewsWelcome).toEqual([{ view: 'jsonlView.sessionsEntry',
+      contents: 'Browse agent sessions in JsonlView.\n[Open Agent Sessions Workbench](command:jsonlView.sessionNavigator.openSessionsWorkbench)' }]);
+    expect(manifest.files).toContain(icon);
+    expect(await readFile(new URL(`../../${icon}`, import.meta.url), 'utf8')).toContain('viewBox="0 0 24 24"');
+    expect(manifest.contributes.menus['view/title']).toBeUndefined();
+    expect(manifest.contributes.commands.find((item: { command: string }) => item.command === 'jsonlView.sessionNavigator.openSessionsWorkbench'))
+      .toMatchObject({ icon: '$(list-tree)' });
+    expect(manifest.contributes.menus['editor/title']).toContainEqual({
+      command: 'jsonlView.sessionNavigator.openSessionsWorkbench', when: 'activeCustomEditorId == jsonlView.editor', group: 'navigation@1',
     });
-    expect(manifest.contributes.menus['view/title']).toContainEqual({
-      command: 'jsonlView.sessionNavigator.collections.create', when: 'view == jsonlView.sourceDrop', group: 'collections@1',
-    });
-    expect(manifest.contributes.menus.commandPalette).toContainEqual({ command: 'jsonlView.sessionNavigator.openImportCanvas', when: 'false' });
-    expect(manifest.contributes.views.jsonlViewSessionNavigator.find((view: { id: string }) => view.id === 'jsonlView.sessionNavigator')).toBeTruthy();
-    expect(manifest.contributes.views.jsonlViewSessionNavigator.find((view: { id: string }) => view.id === 'jsonlView.recentPreviews')).toBeUndefined();
   });
 
-  it('keeps Agent Sessions as one fixed Activity Bar entry', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    expect(manifest.contributes.configuration.properties['jsonlView.sessionNavigator.hideArchivedCollectionSessions']).toMatchObject({ type: 'boolean', default: false });
-    expect(Object.keys(manifest.contributes.viewsContainers)).toEqual(['activitybar']);
-    expect(manifest.contributes.viewsContainers.activitybar).toEqual([
-      { id: 'jsonlViewSessionNavigator', title: 'Agent Sessions', icon: '$(list-tree)' },
-    ]);
-    expect(manifest.contributes.commands.find((command: { command: string }) => command.command === 'jsonlView.sessionNavigator.open')).not.toHaveProperty('icon');
-    const listTreeIcons = manifest.contributes.commands.filter((command: { icon?: string }) => command.icon === '$(list-tree)');
-    expect(listTreeIcons).toHaveLength(0);
-    expect(manifest.contributes.views.jsonlViewSessionNavigator.map((view: { id: string }) => view.id)).toEqual([
-      'jsonlView.sourceDrop', 'jsonlView.sessionNavigator',
-    ]);
+  it('retains exactly the deprecated navigation-only aliases and retires native business commands', async () => {
+    const manifest = await readManifest();
+    const commands = manifest.contributes.commands.filter((item: { command: string }) => /^jsonlView\.(?:sessionNavigator|previews)\./u.test(item.command));
+    expect(commands.map((item: { command: string }) => item.command).sort()).toEqual([
+      ...navigationAliases,
+      'jsonlView.sessionNavigator.mcpCapability', 'jsonlView.sessionNavigator.open', 'jsonlView.sessionNavigator.openSessionsWorkbench',
+    ].sort());
+    expect(new Set(commands.map((item: { command: string }) => item.command)).size).toBe(20);
+    expect(commands.filter((item: { command: string }) => item.command.includes('.open')).every((item: { title: string }) => item.title.includes('Sessions'))).toBe(true);
+    const menuItems = Object.entries(manifest.contributes.menus).filter(([name]) => name !== 'editor/title').flatMap(([,items]) => items as { command: string; when?: string }[]);
+    expect(menuItems.filter(item => /jsonlView\.(?:sessionNavigator|previews)\./u.test(item.command)))
+      .toEqual(navigationAliases.map(command => ({ command, when: 'false' })));
+    expect(manifest.contributes.menus['view/item/context']).toEqual([]);
   });
 
-  it('uses native overflow groups and isolates upper metadata commands from lower refresh', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const upper = manifest.contributes.menus['view/title'].filter((item: { when: string }) => item.when === 'view == jsonlView.sourceDrop');
-    expect(upper.filter((item: { group: string }) => item.group.startsWith('navigation')).map((item: { command: string }) => item.command))
-      .toEqual(['jsonlView.sessionNavigator.openImportCanvas']);
-    expect(upper.filter((item: { group: string }) => !item.group.startsWith('navigation')).map((item: { command: string }) => item.command)).toEqual([
-      'jsonlView.exportRawSource', 'jsonlView.exportRawRecords', 'jsonlView.recoverRawExport',
-      'jsonlView.sessionNavigator.collections.create', 'jsonlView.sessionNavigator.collections.refresh',
-    ]);
-    expect(JSON.stringify(upper)).not.toMatch(/\.more|sessionNavigator\.refresh"/u);
-    for (const item of upper) expect(manifest.contributes.commands.some((command: { command: string }) => command.command === item.command)).toBe(true);
+  it('ships headless services and removes runnable native tree, drag/drop, picker, and import panel adapters', async () => {
+    for (const name of ['session-navigator-service.ts', 'collections-metadata-service.ts', 'source-intake.ts', 'session-previews.ts']) {
+      const source = await readFile(new URL('../../src/experimental/session-navigator/' + name, import.meta.url), 'utf8');
+      expect(source).not.toMatch(/TreeDataProvider|TreeItem|TreeDragAndDropController|createTreeView|registerTreeDataProvider|showQuickPick|showInputBox|show(?:Information|Warning|Error)Message|createWebviewPanel/u);
+    }
+    for (const name of ['tree-provider.ts', 'collections-tree-provider.ts', 'source-tree-provider.ts', 'recent-previews.ts',
+      'session-navigator-drag-and-drop.ts', 'source-intake-quickpick.ts', 'source-intake-html.ts', 'source-drop-view.ts']) {
+      await expect(access(new URL('../../src/experimental/session-navigator/' + name, import.meta.url))).rejects.toThrow();
+    }
   });
 
-  it('keeps the Data Studio resource action and exposes raw export in editor overflow', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
+  it('registers only direct Sessions navigation and never opens or controls a native Sidebar during activation or JSONL open', async () => {
+    const extension = await readFile(new URL('../../src/extension/extension.ts', import.meta.url), 'utf8');
+    const routing = await readFile(new URL('../../src/extension/views/sessions-workbench-provider.ts', import.meta.url), 'utf8');
+    expect(extension).toContain('...registerSessionsNavigationCommands(');
+    expect(extension).toContain("await vscode.commands.executeCommand('vscode.openWith', target, 'jsonlView.editor')");
+    for (const source of [extension, routing]) {
+      expect(source).not.toMatch(/registerWebviewViewProvider|createNavigatorVisibilityHandler|SessionsWorkbenchLauncher|workbench\.view\.|(?:close|toggle|focus)Side[Bb]ar|jsonlView\.sessionNavigator\.focus/u);
+    }
+    await expect(access(new URL('../../src/extension/views/sessions-workbench-launcher.ts', import.meta.url))).rejects.toThrow();
+  });
+
+  it('retains source settings and durable sorting while leaving resource open/export actions intact', async () => {
+    const manifest = await readManifest();
+    const properties = manifest.contributes.configuration.properties;
+    expect(properties['jsonlView.sessionNavigator.hideArchivedCollectionSessions']).toMatchObject({ type: 'boolean', default: false });
+    expect(properties['jsonlView.sessionNavigator.sources']).toBeDefined();
+    expect(properties['jsonlView.sessionNavigator.sort']).toBeDefined();
     expect(manifest.contributes.menus['editor/title']).toEqual([
+      { command: 'jsonlView.sessionNavigator.openSessionsWorkbench', when: 'activeCustomEditorId == jsonlView.editor', group: 'navigation@1' },
       { command: 'jsonlView.exportRawSource', when: 'activeCustomEditorId == jsonlView.editor', group: 'export@1' },
       { command: 'jsonlView.exportRawRecords', when: 'activeCustomEditorId == jsonlView.editor', group: 'export@2' },
     ]);
-    const explorerItem = manifest.contributes.menus['explorer/context'].find((item: { command: string }) => item.command === 'jsonlView.open');
-    expect(explorerItem).toMatchObject({
-      when: 'resourceExtname == .jsonl || resourceExtname == .ndjson',
-      group: 'navigation@1',
-    });
-    expect(manifest.contributes.customEditors).toEqual(expect.arrayContaining([
-      expect.objectContaining({ viewType: 'jsonlView.editor', displayName: 'JsonlView Data Studio' }),
-    ]));
+    expect(manifest.contributes.menus['explorer/context'].find((item: { command: string }) => item.command === 'jsonlView.open'))
+      .toMatchObject({ when: 'resourceExtname == .jsonl || resourceExtname == .ndjson', group: 'navigation@1' });
+    expect(manifest.contributes.customEditors).toEqual(expect.arrayContaining([expect.objectContaining({ viewType: 'jsonlView.editor' })]));
   });
 
-  it('keeps entity context actions stable and file safe', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const entityItems = manifest.contributes.menus['view/item/context'].filter((item: { when: string }) => item.when.includes('viewItem == jsonlView.sessionNavigator.entity'));
-    expect(entityItems.map((item: { command: string }) => item.command)).toEqual([
-      'jsonlView.sessionNavigator.openEntity',
-      'jsonlView.sessionNavigator.openEntityWith',
-      'jsonlView.sessionNavigator.revealInFileExplorer',
-      'jsonlView.sessionNavigator.openInIntegratedTerminal',
-      'jsonlView.sessionNavigator.copyPath',
-      'jsonlView.sessionNavigator.copyRelativePath',
-      'jsonlView.sessionNavigator.copySessionId',
-      'jsonlView.sessionNavigator.openTimeline',
-    ]);
-    expect(entityItems.map((item: { group: string }) => item.group)).toEqual([
-      'navigation@1', 'navigation@2', 'navigation@3', 'navigation@4',
-      'copy@1', 'copy@2', 'copy@3', 'timeline@1',
-    ]);
-    expect(entityItems.every((item: { when: string }) => item.when === 'view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity')).toBe(true);
-    expect(entityItems.some((item: { command: string }) => /delete|remove/iu.test(item.command))).toBe(false);
-    for (const item of entityItems) expect(manifest.contributes.commands.some((command: { command: string }) => command.command === item.command)).toBe(true);
-  });
-
-  it('gives source nodes only safe filesystem context actions, including partial sources', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const sourceItems = manifest.contributes.menus['view/item/context'].filter((item: { when: string }) => item.when.includes('viewItem =~ /^jsonlView\\.sessionNavigator\\.source'));
-    expect(sourceItems.map((item: { command: string }) => item.command)).toEqual([
-      'jsonlView.sessionNavigator.revealInFileExplorer',
-      'jsonlView.sessionNavigator.openInIntegratedTerminal',
-      'jsonlView.sessionNavigator.copyPath',
-      'jsonlView.sessionNavigator.copyRelativePath',
-    ]);
-    expect(sourceItems.every((item: { when: string }) => item.when === 'view == jsonlView.sessionNavigator && viewItem =~ /^jsonlView\\.sessionNavigator\\.source(?:\\.partial)?$/')).toBe(true);
-    expect(sourceItems.some((item: { command: string }) => /openEntity|openEntityWith|copySessionId|openTimeline/iu.test(item.command))).toBe(false);
-  });
-
-  it('keeps collection entry actions connected across open, multi-collection filing, and recovery', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const addReference = 'jsonlView.sessionNavigator.collections.addReference';
-    expect(manifest.contributes.commands.find((item: { command: string }) => item.command === addReference)).toMatchObject({ icon: '$(add)' });
-    expect(manifest.contributes.menus.commandPalette.find((item: { command: string }) => item.command === addReference)).toMatchObject({ when: 'false' });
-    expect(manifest.contributes.menus['view/item/context'].filter((item: { command: string }) => item.command === addReference)).toEqual([
-      { command: addReference, when: 'view == jsonlView.sourceDrop && viewItem == jsonlView.collection', group: 'inline@1' },
-    ]);
-    const entryItems = manifest.contributes.menus['view/item/context'].filter((item: { when: string }) => item.when.includes('view == jsonlView.sourceDrop') && item.when.includes('collection') && item.when.includes('entry'));
-    expect(entryItems.map((item: { command: string }) => item.command)).toEqual([
-      'jsonlView.sessionNavigator.collections.open',
-      'jsonlView.sessionNavigator.collections.fileInto',
-      'jsonlView.sessionNavigator.collections.unfile',
-      'jsonlView.sessionNavigator.collections.alias',
-      'jsonlView.sessionNavigator.collections.archive',
-      'jsonlView.sessionNavigator.collections.restore',
-      'jsonlView.sessionNavigator.collections.rebind',
-    ]);
-    expect(entryItems.find((item: { command: string }) => item.command === 'jsonlView.sessionNavigator.collections.open')?.when)
-      .toContain('(?:session|file|source)(?:\\.archived)?');
-    expect(entryItems.find((item: { command: string }) => item.command === 'jsonlView.sessionNavigator.collections.fileInto')?.when)
-      .toContain('^jsonlView\\.collection\\.entry\\.');
-    expect(entryItems.find((item: { command: string }) => item.command === 'jsonlView.sessionNavigator.collections.open')?.group).toBe('navigation@1');
-    for (const item of entryItems) expect(manifest.contributes.commands.some((command: { command: string }) => command.command === item.command)).toBe(true);
-  });
-
-  it('keeps temporary preview actions inside the Sessions tree', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const previewItems = manifest.contributes.menus['view/item/context'].filter((item: { command: string }) => item.command.startsWith('jsonlView.previews.'));
-    expect(previewItems.map((item: { command: string }) => item.command)).toEqual([
-      'jsonlView.previews.open', 'jsonlView.previews.saveAs', 'jsonlView.previews.openSavedCopy',
-    ]);
-    expect(previewItems.every((item: { when: string }) => item.when.startsWith('view == jsonlView.sessionNavigator && viewItem == jsonlView.preview.'))).toBe(true);
-    expect(JSON.stringify(manifest)).not.toContain('jsonlView.recentPreviews');
-  });
-
-  it('exposes an MCP capability inspection command without declaring a transport', async () => {
-    const manifest = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-    const command = manifest.contributes.commands.find((candidate: { command: string }) => candidate.command === 'jsonlView.sessionNavigator.mcpCapability');
-    expect(command).toMatchObject({ icon: '$(symbol-interface)' });
-    expect(JSON.stringify(command)).not.toMatch(/stdio|websocket|mcp-server/iu);
-    const properties = manifest.contributes.configuration.properties as Record<string, unknown>;
-    expect(Object.keys(properties).some((key) => /mcp.*transport|transport.*mcp/iu.test(key))).toBe(false);
+  it('retains MCP capability inspection without introducing a transport', async () => {
+    const manifest = await readManifest();
+    expect(manifest.contributes.commands.find((item: { command: string }) => item.command === 'jsonlView.sessionNavigator.mcpCapability'))
+      .toMatchObject({ icon: '$(symbol-interface)' });
+    expect(Object.keys(manifest.contributes.configuration.properties).some(key => /mcp.*transport|transport.*mcp/iu.test(key))).toBe(false);
   });
 });

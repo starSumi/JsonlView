@@ -6,15 +6,24 @@ import type { ColumnSpec, RecordRef, RowProjection, RowSort } from '@shared/type
 import { columnGridTemplate, getColumnText, MAX_COLUMN_WIDTH, MIN_COLUMN_WIDTH } from '@webview/format';
 import { gridCellId, gridCellRowIndex, initialGridCell, pinActiveGridRow, reconcileGridCell, useGridFocus, type GridCell } from '@webview/use-grid-focus';
 import { captureViewportAnchor, GRID_HEADER_HEIGHT, GRID_ROW_HEIGHT, isRowVisible, latestRowIndex,
-  physicalRowKey, resolveViewportAnchor, rowOffset, type ViewportAnchor } from './viewport-anchor';
+  DATASET_GRID_HEADER_HEIGHT, physicalRowKey, resolveViewportAnchor, rowOffset, type ViewportAnchor } from './viewport-anchor';
+import type { DatasetColumnOverviewProps } from '@widgets/insights-panel';
+import { DatasetHeaderMicrochart } from '@widgets/insights-panel/dataset-distribution-cards';
 import { ConversationRow, conversationRowHeight } from './conversation-row';
 import { useRevealDom } from './use-reveal-dom';
 import type { RevealMessage } from './reveal-controller';
+import { recordRefKey, sameRecordRef } from '@webview/record-identity';
+import { waterfallRefKey } from './waterfall-model';
+import { useWaterfallTable, waterfallTableGeometry, type WaterfallTableBinding } from './use-waterfall-table';
 
 const CONVERSATION_COLUMNS: ColumnSpec[] = [
   { id: '__ordinal', label: '#', source: 'system' },
   { id: '__conversation', label: 'Conversation · all records', source: 'profile' },
 ];
+
+function hasPositiveGeometry(element: HTMLElement | null): element is HTMLElement {
+  return element !== null && element.clientWidth > 0 && element.clientHeight > 0;
+}
 
 interface EmptyStateProps {
   icon?: React.ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
@@ -38,6 +47,9 @@ export interface RecordTableProps {
   columns: ColumnSpec[];
   displayMode?: 'table' | 'conversation';
   selectedOrdinal?: string | undefined;
+  selectedRef?: RecordRef | undefined;
+  waterfall?: WaterfallTableBinding | undefined;
+  datasetColumns?: Pick<DatasetColumnOverviewProps, 'distributions' | 'columnCoverage' | 'onSelectCategory'> | undefined;
   loading: boolean;
   emptyTitle?: string | undefined;
   onSelect: (ref: RecordRef) => void;
@@ -71,6 +83,9 @@ export function RecordTable({
   columns: tableColumns,
   displayMode = 'table',
   selectedOrdinal,
+  selectedRef,
+  waterfall,
+  datasetColumns,
   loading,
   emptyTitle,
   onSelect,
@@ -92,31 +107,51 @@ export function RecordTable({
   onRevealRendered,
 }: RecordTableProps): React.JSX.Element {
   const compact = displayMode === 'conversation';
+  const hasDatasetColumns = !compact && tableColumns.some(column => column.source === 'record'
+    && datasetColumns?.distributions?.some(distribution => distribution.columnId === column.id));
+  const headerBaseHeight = hasDatasetColumns ? DATASET_GRID_HEADER_HEIGHT : GRID_HEADER_HEIGHT;
+  const [measuredHeader, setMeasuredHeader] = useState({ base: headerBaseHeight, height: headerBaseHeight });
+  const headerHeight = measuredHeader.base === headerBaseHeight ? measuredHeader.height : headerBaseHeight;
   const columns = compact ? CONVERSATION_COLUMNS : tableColumns;
   const heights = useMemo(() => compact ? rows.map(conversationRowHeight) : undefined, [compact, rows]);
+  const revealIndex = useMemo(() => revealTarget === undefined ? -1
+    : rows.findIndex((row) => row.ref.ordinal === revealTarget.payload.anchorOrdinal
+      && row.ref.generation === revealTarget.generation), [revealTarget, rows]);
   const scrollRef = useRef<HTMLDivElement>(null);
+  const revealOwnerRef = useRef({ revealTarget, rows, sessionId, viewportRevision });
+  if (revealOwnerRef.current.revealTarget !== revealTarget || revealOwnerRef.current.rows !== rows
+    || revealOwnerRef.current.sessionId !== sessionId || revealOwnerRef.current.viewportRevision !== viewportRevision) {
+    revealOwnerRef.current = { revealTarget, rows, sessionId, viewportRevision };
+  }
+  const revealOwner = revealOwnerRef.current;
+  const settledRevealRef = useRef<typeof revealOwner | undefined>(undefined);
+  const [settledReveal, setSettledReveal] = useState<typeof revealOwner | undefined>(undefined);
+  const revealOwnsScroll = !loading && onRevealRendered !== undefined && revealIndex >= 0 && settledReveal !== revealOwner;
   const headerRef = useRef<HTMLDivElement>(null);
   const resizersRef = useRef(new Map<string, HTMLButtonElement>());
   const pointerFocusRef = useRef(false);
   const anchorRef = useRef<ViewportAnchor | undefined>(undefined);
-  const geometryRef = useRef({ displayMode, rows, heights });
-  if (geometryRef.current.displayMode !== displayMode && scrollRef.current) {
+  const geometryRef = useRef({ displayMode, rows, heights, headerHeight });
+  if ((geometryRef.current.displayMode !== displayMode || geometryRef.current.headerHeight !== headerHeight)
+    && hasPositiveGeometry(scrollRef.current)) {
     anchorRef.current = captureViewportAnchor(sessionId, geometryRef.current.rows,
-      scrollRef.current.scrollTop, geometryRef.current.heights);
+      scrollRef.current.scrollTop, geometryRef.current.heights, geometryRef.current.headerHeight);
   }
-  geometryRef.current = { displayMode, rows, heights };
+  geometryRef.current = { displayMode, rows, heights, headerHeight };
   const interactionPausedRef = useRef(false);
   const manualFollowingRef = useRef(false);
   const manualIntentRef = useRef<{ rows: RowProjection[]; sessionId: string; revision: number; scrollTop: number } | undefined>(undefined);
   const manualFrameRef = useRef<number | undefined>(undefined);
   const pointerInteractionRef = useRef(false);
-  const scrollContextRef = useRef({ rows, sessionId, revision: viewportRevision });
-  scrollContextRef.current = { rows, sessionId, revision: viewportRevision };
+  const scrollContextRef = useRef({ rows, sessionId, revision: viewportRevision, revealTarget, revealOwnsScroll, pageScope: waterfall?.scopeKey });
+  scrollContextRef.current = { rows, sessionId, revision: viewportRevision, revealTarget, revealOwnsScroll, pageScope: waterfall?.scopeKey };
   const previousModeRef = useRef({ sessionId, followMode, viewportMode });
   const programmaticScrollRef = useRef<number | undefined>(undefined);
   const reportedTailRef = useRef<string | undefined>(undefined);
   const preservedSelectionRef = useRef<string | undefined>(undefined);
-  const committedViewportRef = useRef({ sessionId, revision: viewportRevision, rows, selectedOrdinal });
+  const committedViewportRef = useRef({ sessionId, revision: viewportRevision, rows, selectedOrdinal,
+    followMode, viewportMode, latestGeneration, latestSeq, displayMode, sortColumnId: sort?.columnId, sortDirection: sort?.direction,
+    heights, headerHeight, revealTarget, pageScope: waterfall?.scopeKey, pauseEligible: !loading });
   const previousMode = previousModeRef.current;
   if (previousMode.sessionId !== sessionId || previousMode.followMode !== followMode
     || previousMode.viewportMode !== viewportMode) {
@@ -134,12 +169,12 @@ export function RecordTable({
     getScrollElement: () => scrollRef.current,
     estimateSize: (index) => heights?.[index] ?? GRID_ROW_HEIGHT,
     overscan: 10,
-    scrollMargin: GRID_HEADER_HEIGHT,
-    scrollPaddingStart: GRID_HEADER_HEIGHT,
+    scrollMargin: headerHeight,
+    scrollPaddingStart: headerHeight,
     getItemKey: (index) => rows[index] ? sessionId + ':' + displayMode + ':' + (heights?.[index] ?? GRID_ROW_HEIGHT) + ':' + physicalRowKey(rows[index]!.ref) : index,
     rangeExtractor: (range) => pinActiveGridRow(defaultRangeExtractor(range), activeIndex, rows.length),
   });
-  const selectedIndex = rows.findIndex((row) => row.ref.ordinal === selectedOrdinal);
+  const selectedIndex = rows.findIndex((row) => selectedRef ? sameRecordRef(row.ref, selectedRef) : row.ref.ordinal === selectedOrdinal);
   const selectedRecordKey = rows[selectedIndex] === undefined ? undefined : [
     sessionId,
     rows[selectedIndex]!.ref.generation,
@@ -157,8 +192,8 @@ export function RecordTable({
     && !interactionPausedRef.current, [followMode, viewportMode]);
   const captureAnchor = useCallback((): ViewportAnchor | undefined => {
     const grid = scrollRef.current;
-    return grid ? captureViewportAnchor(sessionId, rows, grid.scrollTop, heights) : undefined;
-  }, [sessionId, rows, heights]);
+    return hasPositiveGeometry(grid) ? captureViewportAnchor(sessionId, rows, grid.scrollTop, heights, headerHeight) : anchorRef.current;
+  }, [sessionId, rows, heights, headerHeight]);
   const pauseForInteraction = (): void => {
     programmaticScrollRef.current = undefined;
     anchorRef.current = captureAnchor();
@@ -175,16 +210,17 @@ export function RecordTable({
     const grid = scrollRef.current;
     const index = latestRowIndex(rows, latestGeneration, latestSeq, sort);
     const row = rows[index];
-    if (!grid || !row || !isRowVisible(index, grid.scrollTop, grid.clientHeight, heights)) return undefined;
+    if (!hasPositiveGeometry(grid) || !row || !isRowVisible(index, grid.scrollTop, grid.clientHeight, heights, headerHeight)) return undefined;
     const mounted = [...grid.querySelectorAll<HTMLElement>('[data-row-ordinal]')].find((element) =>
       element.dataset.rowOrdinal === row.ref.ordinal && element.dataset.rowGeneration === row.ref.generation);
     if (!mounted) return undefined;
     const viewport = grid.getBoundingClientRect();
     const bounds = mounted.getBoundingClientRect();
-    if (bounds.top < viewport.top + GRID_HEADER_HEIGHT - 1 || bounds.bottom > viewport.bottom + 1) return undefined;
+    if (bounds.top < viewport.top + headerHeight - 1 || bounds.bottom > viewport.bottom + 1) return undefined;
     return row.ref;
-  }, [loading, rows, latestGeneration, latestSeq, sort, heights]);
+  }, [loading, rows, latestGeneration, latestSeq, sort, heights, headerHeight]);
   const reportTail = useCallback((): void => {
+    if (!hasPositiveGeometry(scrollRef.current)) return;
     const ref = visibleTail();
     if (!ref) { reportedTailRef.current = undefined; return; }
     if (!isFollowing()) return;
@@ -223,36 +259,97 @@ export function RecordTable({
     if (manualFrameRef.current !== undefined) cancelAnimationFrame(manualFrameRef.current);
     manualFrameRef.current = undefined;
   }, []);
-  const seekReveal = useCallback((): boolean => {
-    if (revealTarget === undefined || loading) return false;
-    const index = rows.findIndex((row) => row.ref.ordinal === revealTarget.payload.anchorOrdinal
-      && row.ref.generation === revealTarget.generation);
-    if (index < 0) return false;
+  const renderedRevealRef = useRef<RevealMessage | undefined>(undefined);
+  const seekReveal = useCallback((resized = false): boolean => {
+    if (revealOwnerRef.current !== revealOwner || settledRevealRef.current === revealOwner
+      || !revealOwnsScroll || renderedRevealRef.current === revealTarget) return false;
+    const grid = scrollRef.current;
+    if (!hasPositiveGeometry(grid) || grid.clientHeight <= headerHeight) return true;
+    // Center in the data viewport below the sticky header, then clamp at page edges.
+    const revealTop = Math.max(0, Math.min(grid.scrollHeight - grid.clientHeight,
+      rowOffset(revealIndex, heights) + ((heights?.[revealIndex] ?? GRID_ROW_HEIGHT) - (grid.clientHeight - headerHeight)) / 2));
+    if (resized && Math.abs(grid.scrollTop - revealTop) <= 1) return true;
     suppressManualScroll();
-    virtualizer.scrollToIndex(index, { align: 'center' });
+    virtualizer.scrollToOffset(revealTop);
     return true;
-  }, [rows, revealTarget, loading, virtualizer, suppressManualScroll]);
-  useRevealDom(revealTarget, scrollRef, seekReveal, onRevealRendered);
-
+  }, [revealOwner, revealOwnsScroll, revealTarget, revealIndex, heights, headerHeight, virtualizer, suppressManualScroll]);
+  const handleRevealTerminated = useCallback((): void => {
+    const committed = committedViewportRef.current;
+    if (revealOwnerRef.current !== revealOwner || settledRevealRef.current === revealOwner || committed.revealTarget !== revealTarget
+      || committed.rows !== rows || committed.sessionId !== sessionId || committed.revision !== viewportRevision) return;
+    // Fence retained resize/seek callbacks before React commits the ownership handback.
+    settledRevealRef.current = revealOwner;
+    anchorRef.current = captureAnchor();
+    programmaticScrollRef.current = undefined;
+    if (selectedIndex === revealIndex) preservedSelectionRef.current = selectedRecordKey;
+    setSettledReveal(revealOwner);
+  }, [revealOwner, revealTarget, rows, sessionId, viewportRevision, captureAnchor, selectedIndex, revealIndex, selectedRecordKey]);
+  const handleRevealRendered = useCallback((requestId: string, ordinal: string): void => {
+    const committed = committedViewportRef.current;
+    if (revealTarget === undefined || revealOwnerRef.current !== revealOwner || settledRevealRef.current === revealOwner
+      || committed.revealTarget !== revealTarget
+      || committed.rows !== rows || committed.sessionId !== sessionId || committed.revision !== viewportRevision) return;
+    // Resume reading from the viewport that passed the DOM visibility check.
+    renderedRevealRef.current = revealTarget;
+    anchorRef.current = captureAnchor();
+    programmaticScrollRef.current = scrollRef.current?.scrollTop;
+    if (selectedIndex === revealIndex) preservedSelectionRef.current = selectedRecordKey;
+    onRevealRendered?.(requestId, ordinal);
+  }, [revealOwner, revealTarget, rows, sessionId, viewportRevision, captureAnchor, selectedIndex, revealIndex, selectedRecordKey, onRevealRendered]);
   useLayoutEffect(() => {
     const grid = scrollRef.current;
-    if (!grid || loading) return;
     const previous = committedViewportRef.current;
+    if (!grid || loading) {
+      previous.pauseEligible = false;
+      return;
+    }
+    const context = scrollContextRef.current;
     const navigationCommitted = previous.sessionId === sessionId && previous.revision !== viewportRevision;
     const rowsReplaced = previous.rows !== rows;
-    const historicalAnchor = resolveViewportAnchor(anchorRef.current, sessionId, rows, heights);
-    committedViewportRef.current = { sessionId, revision: viewportRevision, rows, selectedOrdinal };
+    const historicalAnchor = resolveViewportAnchor(anchorRef.current, sessionId, rows, heights, headerHeight);
+    if (previous.pauseEligible && previous.sessionId === sessionId && !navigationCommitted && !rowsReplaced
+      && previous.followMode && followMode && previous.viewportMode === 'following' && viewportMode === 'reading'
+      && latestGeneration !== undefined && previous.latestGeneration === latestGeneration && previous.latestSeq === latestSeq
+      && rows.every(row => row.ref.generation === latestGeneration) && previous.pageScope === context.pageScope
+      && previous.displayMode === displayMode && previous.heights === heights && previous.headerHeight === headerHeight
+      && previous.sortColumnId === sort?.columnId && previous.sortDirection === sort?.direction
+      && previous.revealTarget === undefined && context.revealTarget === undefined
+      && !grid.ownerDocument.hidden && hasPositiveGeometry(grid) && grid.getClientRects().length > 0) {
+      const header = headerRef.current;
+      const actualHeight = header?.getBoundingClientRect().height;
+      if (header && header.getClientRects().length > 0 && actualHeight !== undefined && Math.abs(actualHeight - headerHeight) < 0.5
+        && Number.isFinite(grid.clientWidth) && Number.isFinite(grid.scrollHeight) && grid.scrollHeight >= grid.clientHeight
+        && grid.scrollTop <= grid.scrollHeight - grid.clientHeight + 1
+        && waterfallTableGeometry(sessionId, rows, grid.scrollTop, grid.clientHeight, heights, headerHeight)) {
+        // Capture only the viewport; selection, reveal and chart commands retain their existing owners.
+        const anchor = captureAnchor();
+        if (anchor) anchorRef.current = anchor;
+      }
+    }
+    committedViewportRef.current = { sessionId, revision: viewportRevision, rows, selectedOrdinal,
+      followMode, viewportMode, latestGeneration, latestSeq, displayMode, sortColumnId: sort?.columnId, sortDirection: sort?.direction,
+      heights, headerHeight, revealTarget: context.revealTarget, pageScope: context.pageScope, pauseEligible: true };
+    if (renderedRevealRef.current !== revealTarget) renderedRevealRef.current = undefined;
     if (navigationCommitted && !isFollowing()) {
       // An accepted explicit query/page owns its new origin, even if the old
       // physical reading record happens to be present on the new page.
-      anchorRef.current = captureViewportAnchor(sessionId, rows, 0, heights);
+      anchorRef.current = captureViewportAnchor(sessionId, rows, 0, heights, headerHeight);
       manualIntentRef.current = undefined;
-      programmaticScrollRef.current = 0;
       preservedSelectionRef.current = selectedRecordKey;
-      virtualizer.scrollToOffset(0);
+      if (!revealOwnsScroll) {
+        programmaticScrollRef.current = 0;
+        virtualizer.scrollToOffset(0);
+      }
     }
     let frame: number | undefined;
     const maintainViewport = (resized = false): void => {
+      if (revealOwnerRef.current !== revealOwner) return;
+      if (!hasPositiveGeometry(grid)) return;
+      if (revealOwnsScroll && settledRevealRef.current !== revealOwner) {
+        // The bounded DOM observer rechecks geometry before seeking; a resize
+        // must not seek outside that request's remaining observation budget.
+        return;
+      }
       if (resized) {
         manualIntentRef.current = undefined;
         programmaticScrollRef.current = grid.scrollTop;
@@ -261,13 +358,13 @@ export function RecordTable({
         const index = latestRowIndex(rows, latestGeneration, latestSeq, sort);
         if (index < 0) return;
         const top = sort?.direction === 'desc' ? 0
-          : Math.max(0, GRID_HEADER_HEIGHT + rowOffset(rows.length, heights) - grid.clientHeight);
+          : Math.max(0, headerHeight + rowOffset(rows.length, heights) - grid.clientHeight);
         programmaticScrollRef.current = top;
         manualIntentRef.current = undefined;
         virtualizer.scrollToIndex(index, { align: sort?.direction === 'desc' ? 'start' : 'end' });
       } else {
         anchorRef.current ??= captureAnchor();
-        const resolved = resolveViewportAnchor(anchorRef.current, sessionId, rows, heights);
+        const resolved = resolveViewportAnchor(anchorRef.current, sessionId, rows, heights, headerHeight);
         if (resolved) {
           anchorRef.current = resolved.anchor;
           if (!followMode && rowsReplaced && previous.sessionId === sessionId && historicalAnchor
@@ -287,7 +384,7 @@ export function RecordTable({
           if (reposition) {
             virtualizer.scrollToOffset(top);
           }
-          const visible = captureViewportAnchor(sessionId, rows, top, heights);
+          const visible = captureViewportAnchor(sessionId, rows, top, heights, headerHeight);
           if (visible) onViewportAnchor?.(visible.ref);
         }
       }
@@ -303,13 +400,40 @@ export function RecordTable({
       observer?.disconnect();
       if (frame !== undefined) cancelAnimationFrame(frame);
     };
-  }, [sessionId, rows, followMode, viewportRevision, latestGeneration, latestSeq, loading, sort, selectedOrdinal, selectedRecordKey,
-    virtualizer, onViewportAnchor, captureAnchor, reportTail, isFollowing, heights]);
+  }, [sessionId, rows, followMode, viewportMode, viewportRevision, latestGeneration, latestSeq, displayMode, loading, sort, selectedOrdinal, selectedRecordKey,
+    virtualizer, onViewportAnchor, captureAnchor, reportTail, isFollowing, heights, headerHeight, revealTarget, revealOwner, revealOwnsScroll]);
+
+  useRevealDom(revealOwnsScroll ? revealTarget : undefined, scrollRef, seekReveal,
+    onRevealRendered && handleRevealRendered, handleRevealTerminated, revealOwner);
+
+  useWaterfallTable({ binding: waterfall, rows, heights, loading, revealPending: revealOwnsScroll,
+    viewportRevision, grid: scrollRef, header: headerRef, applyIntent: (intent, index, scroll) => {
+      // Mark this full physical selection before the existing passive selection effect.
+      const ref = intent.targetRef;
+      preservedSelectionRef.current = [sessionId, ref.generation, ref.ordinal, ref.byteStart, ref.byteEndExclusive,
+        ref.contentByteLength, ref.delimiterByteLength].join(':');
+      suppressManualScroll(); interactionPausedRef.current = true; manualFollowingRef.current = false;
+      const grid = scrollRef.current;
+      if (!scroll || !grid) return;
+      const target = virtualizer.getOffsetForIndex(index, intent.align);
+      if (!target) return;
+      const top = target[0];
+      anchorRef.current = captureViewportAnchor(sessionId, rows, top, heights, headerHeight);
+      programmaticScrollRef.current = top;
+      virtualizer.scrollToIndex(index, { align: intent.align, behavior: intent.behavior });
+    } });
 
   useLayoutEffect(() => {
     const header = headerRef.current;
     if (!header) return;
+    let live = true;
     const measure = (): void => {
+      if (!live || !hasPositiveGeometry(header)) return;
+      const actualHeight = header.getBoundingClientRect().height;
+      if (Number.isFinite(actualHeight) && actualHeight > 0) {
+        setMeasuredHeader(previous => previous.base === headerBaseHeight && Math.abs(previous.height - actualHeight) < 0.5
+          ? previous : { base: headerBaseHeight, height: actualHeight });
+      }
       const widths: Record<string, number> = {};
       for (const heading of header.querySelectorAll<HTMLElement>('[data-column-id]')) {
         const id = heading.dataset.columnId;
@@ -322,8 +446,8 @@ export function RecordTable({
     observer?.observe(header);
     for (const heading of header.children) observer?.observe(heading);
     measure();
-    return () => observer?.disconnect();
-  }, []);
+    return () => { live = false; observer?.disconnect(); };
+  }, [headerBaseHeight]);
 
   useEffect(() => {
     const onPointerMove = (event: PointerEvent): void => {
@@ -355,7 +479,7 @@ export function RecordTable({
 
   useEffect(() => {
     if (selectedRecordKey === undefined) preservedSelectionRef.current = undefined;
-    if (!followMode && selectedRecordKey !== undefined && selectedIndex >= 0
+    if (!scrollContextRef.current.revealOwnsScroll && !followMode && selectedRecordKey !== undefined && selectedIndex >= 0
       && preservedSelectionRef.current !== selectedRecordKey) {
       preservedSelectionRef.current = undefined;
       programmaticScrollRef.current = undefined;
@@ -445,7 +569,7 @@ export function RecordTable({
   useLayoutEffect(() => {
     const grid = scrollRef.current;
     const cell = activeDescendant ? document.getElementById(activeDescendant) : null;
-    if (!grid || !cell || !grid.contains(cell)) return;
+    if (!hasPositiveGeometry(grid) || !cell || !grid.contains(cell)) return;
     const viewport = grid.getBoundingClientRect();
     const bounds = cell.getBoundingClientRect();
     if (bounds.left < viewport.left || bounds.width > viewport.width) grid.scrollLeft += bounds.left - viewport.left;
@@ -461,7 +585,7 @@ export function RecordTable({
   return (
     // biome-ignore lint/a11y/useSemanticElements: virtualized absolute-positioned CSS grid requires ARIA grid semantics
     <div
-      className={`data-grid-scroll${loading ? ' is-refreshing' : ''}`}
+      className={`data-grid-scroll jv-scroll-grid${loading ? ' is-refreshing' : ''}`}
       ref={scrollRef}
       role="grid"
       aria-label="JSONL records"
@@ -472,7 +596,7 @@ export function RecordTable({
       aria-activedescendant={activeDescendant}
       aria-description="Arrow keys move cell focus. Enter or Space opens a record. Enter on a header enables column resizing."
       tabIndex={0}
-      style={{ overflowAnchor: 'none' }}
+      style={{ overflowAnchor: 'none', '--record-table-min-height': `${2 * headerHeight + GRID_ROW_HEIGHT}px` } as React.CSSProperties}
       onWheelCapture={(event) => {
         if (event.ctrlKey) return;
         const towardTail = sort?.direction === 'desc' ? event.deltaY < 0 : event.deltaY > 0;
@@ -511,7 +635,8 @@ export function RecordTable({
       onKeyDown={handleKeyDown}
       onScroll={() => {
         const grid = scrollRef.current;
-        if (!grid || loading || committedViewportRef.current.rows !== rows) return;
+        if ((revealOwnsScroll && settledRevealRef.current !== revealOwner)
+          || !hasPositiveGeometry(grid) || loading || committedViewportRef.current.rows !== rows) return;
         const expected = programmaticScrollRef.current;
         if (expected !== undefined) {
           reportTail();
@@ -527,7 +652,7 @@ export function RecordTable({
         if (intent) intent.scrollTop = grid.scrollTop;
         if (isFollowing()) {
           const index = latestRowIndex(rows, latestGeneration, latestSeq, sort);
-          if (!isRowVisible(index, grid.scrollTop, grid.clientHeight, heights)) pauseForInteraction();
+          if (!isRowVisible(index, grid.scrollTop, grid.clientHeight, heights, headerHeight)) pauseForInteraction();
         }
         if (!isFollowing()) {
           anchorRef.current = captureAnchor();
@@ -538,11 +663,14 @@ export function RecordTable({
       }}
     >
       {/* biome-ignore lint/a11y/useSemanticElements: virtualized CSS grid header cannot be a native table row */}
-      <div ref={headerRef} className="data-grid-header" role="row" aria-rowindex={1} tabIndex={-1} style={{ gridTemplateColumns: template, height: GRID_HEADER_HEIGHT }}>
+      <div ref={headerRef} className="data-grid-header" role="row" aria-rowindex={1} tabIndex={-1}
+        data-dataset-columns={hasDatasetColumns || undefined} style={{ gridTemplateColumns: template, height: headerBaseHeight }}>
         {columns.map((column, columnIndex) => {
           const minimum = column.id === '__ordinal' ? 64 : MIN_COLUMN_WIDTH;
           const width = measuredWidths[column.id] ?? columnWidths[column.id] ?? column.width ?? 160;
           const currentWidth = Math.max(minimum, width);
+          const distribution = hasDatasetColumns && column.source === 'record'
+            ? datasetColumns?.distributions?.find(candidate => candidate.columnId === column.id) : undefined;
           return (
           // biome-ignore lint/a11y/useSemanticElements: virtualized CSS grid heading cannot be a native table cell
           <div
@@ -588,6 +716,10 @@ export function RecordTable({
           >
             {!compact && column.id !== '__ordinal' ? <GripVertical size={11} className="column-drag-handle" aria-hidden /> : null}
             <span className="data-grid-heading-label">{column.label}</span>
+            {distribution && datasetColumns ? <div className="data-grid-heading-chart">
+              <DatasetHeaderMicrochart column={distribution} coverage={datasetColumns.columnCoverage}
+                onSelectCategory={datasetColumns.onSelectCategory} />
+            </div> : null}
             {/* biome-ignore lint/a11y/useSemanticElements: the column resizer is an interactive separator button */}
             {!compact ? <button
               type="button"
@@ -641,7 +773,10 @@ export function RecordTable({
         {virtualItems.map((item) => {
           const row = rows[item.index];
           if (!row) return null;
-          const selected = row.ref.ordinal === selectedOrdinal;
+          const selected = selectedRef ? sameRecordRef(row.ref, selectedRef) : row.ref.ordinal === selectedOrdinal;
+          const focusKey = waterfall?.scopeKey ? waterfallRefKey(waterfall.scopeKey, row.ref) : undefined;
+          const focusState = !focusKey || !waterfall?.focus ? undefined : waterfall.focus.inside.has(focusKey) ? 'inside'
+            : waterfall.focus.knownOutside.has(focusKey) ? 'outside' : 'unknown';
           return (
             // biome-ignore lint/a11y/useSemanticElements: virtualized absolute-positioned CSS grid row cannot be a native table row
             // biome-ignore lint/a11y/useKeyWithClickEvents: grid keyboard activation is owned by the parent active-descendant model
@@ -654,16 +789,25 @@ export function RecordTable({
               key={`${sessionId}:${physicalRowKey(row.ref)}`}
               data-row-ordinal={row.ref.ordinal}
               data-row-generation={row.ref.generation}
+              data-waterfall-row-index={item.index}
+              data-waterfall-ref={recordRefKey(row.ref)}
+              data-waterfall-focus={focusState}
               onClick={(event) => {
                 // Cell clicks own their active-cell semantics; the row handler
                 // covers the virtual row background/gutter only.
                 if (event.target !== event.currentTarget) return;
                 activateRow(row);
               }}
-              style={{ gridTemplateColumns: template, height: item.size, transform: `translateY(${item.start - GRID_HEADER_HEIGHT}px)` }}
+              style={{ gridTemplateColumns: template, height: item.size, transform: `translateY(${item.start - headerHeight}px)` }}
             >
               {columns.map((column, columnIndex) => {
                 const text = getColumnText(row, column.id);
+                const kind = row.cells.find((item) => item.columnId === column.id)?.kind;
+                const scalarKind = column.id === '__ordinal' || column.id === '__conversation'
+                  ? undefined
+                  : kind === 'string' || kind === 'integer' || kind === 'number' || kind === 'boolean' || kind === 'null'
+                    ? kind
+                    : undefined;
                 const active = activeCell?.kind === 'data' && activeCell.generation === row.ref.generation
                   && activeCell.ordinal === row.ref.ordinal && activeCell.columnId === column.id;
                 return (
@@ -687,7 +831,7 @@ export function RecordTable({
                       ? <span className="parse-dot" data-state={row.ref.parseState} role="img" aria-label={row.ref.parseState} />
                       : null}
                     {column.id === '__conversation' ? <ConversationRow row={row} />
-                      : <span className="cell-text">{text || (column.id === '__ordinal' ? row.ref.ordinal : '')}</span>}
+                      : <span className="cell-text" data-json-kind={scalarKind}>{text || (column.id === '__ordinal' ? row.ref.ordinal : '')}</span>}
                   </div>
                 );
               })}

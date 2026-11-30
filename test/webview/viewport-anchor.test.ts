@@ -67,6 +67,18 @@ describe('physical viewport anchors', () => {
 });
 
 describe('latest row visibility', () => {
+  it('uses the same expanded-header height for physical visibility while retaining the reading record across disclosure changes', () => {
+    const source = rows();
+    const anchor = captureViewportAnchor('doc', source, 37.5, undefined, 30);
+    expect(resolveViewportAnchor(anchor, 'doc', source, undefined, 78)?.scrollTop).toBe(37.5);
+    expect(resolveViewportAnchor(anchor, 'doc', source, undefined, 30)?.scrollTop).toBe(37.5);
+    expect(isRowVisible(0, 0, 108, undefined, 78)).toBe(true);
+    expect(isRowVisible(0, 0, 107, undefined, 78)).toBe(false);
+    expect(isRowVisible(4, 120, 108, undefined, 78)).toBe(true);
+    expect(isRowVisible(4, 150, 108, undefined, 78)).toBe(false);
+    expect(captureViewportAnchor('doc', source, 0, undefined, Number.NaN)).toBeUndefined();
+  });
+
   it('requires the actual newest ordinal and generation, without lossy number conversion', () => {
     const latest = rows(0, 1, 'current');
     latest[0]!.ref.ordinal = '9007199254740993';

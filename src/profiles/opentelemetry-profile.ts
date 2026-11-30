@@ -1,5 +1,6 @@
 import type { AgentRowProjection, FieldPath } from '@shared/types';
 import { summarizeOpenTelemetryRecord } from '@shared/otel-insights';
+import { normalizeOtlpUnixNanoseconds, projectSourceTiming } from './timing-projection';
 import type { AgentProfile, DetectionResult, GenericRecordSample, HydratedRecord, ProjectionContext } from './profile-contract';
 import {
   boundedSummary,
@@ -161,6 +162,12 @@ export class OpenTelemetryProfile implements AgentProfile {
       if (isError) setStringField(projection, 'severity', 'error', status.path);
     }
     addInsightFields(projection, insight, keyPath('status'));
+    const timing = projectSourceTiming({
+      kind: 'interval', basis: 'source-start-end',
+      start: { value: normalizeOtlpUnixNanoseconds(own(value, 'startTimeUnixNano')), path: keyPath('startTimeUnixNano'), unit: 'unix-ns' },
+      end: { value: normalizeOtlpUnixNanoseconds(own(value, 'endTimeUnixNano')), path: keyPath('endTimeUnixNano'), unit: 'unix-ns' },
+    }, 'operation');
+    if (timing !== undefined) projection.timing = timing;
     return projection;
   }
 
@@ -183,6 +190,15 @@ export class OpenTelemetryProfile implements AgentProfile {
     if (eventName) setDerivedField(projection, 'eventName', eventName.value, eventName.path);
     if (severity) setStringField(projection, 'severity', severity.value, severity.path);
     addInsightFields(projection, insight, keyPath('severityText'));
+    const eventTime = normalizeOtlpUnixNanoseconds(own(value, 'timeUnixNano'));
+    // OTLP logs use zero for unknown/missing time. observedTimeUnixNano is a
+    // collection timestamp and cannot stand in for the event's execution time.
+    if (eventTime !== undefined && eventTime !== '0') {
+      const timing = projectSourceTiming({
+        kind: 'point', role: 'event', at: { value: eventTime, path: keyPath('timeUnixNano'), unit: 'unix-ns' },
+      }, 'event');
+      if (timing !== undefined) projection.timing = timing;
+    }
     return projection;
   }
 

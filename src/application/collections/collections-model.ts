@@ -39,7 +39,7 @@ export type CollectionsMutation =
   | { readonly action: 'addEntry'; readonly payload: { readonly collectionId: string; readonly identity: CollectionReferenceIdentity } }
   | { readonly action: 'removeEntry'; readonly payload: { readonly collectionId: string; readonly entryId: string } }
   | { readonly action: 'setAlias'; readonly payload: { readonly entryId: string; readonly displayAlias: string | null } }
-  | { readonly action: 'setLocalArchive'; readonly payload: { readonly entryId: string; readonly archivedAtMs: number | null } }
+  | { readonly action: 'setLocalArchive'; readonly payload: { readonly entryId: string; readonly archived: boolean } | { readonly entryId: string; readonly archivedAtMs: number | null } }
   | { readonly action: 'rebindEntry'; readonly payload: { readonly entryId: string; readonly identity: CollectionReferenceIdentity } };
 export type CollectionsMutationCommand = CollectionsMutation & {
   readonly requestId: string;

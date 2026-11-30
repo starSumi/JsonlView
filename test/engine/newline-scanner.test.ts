@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   createNewlineScanner,
   MAX_NEWLINE_SCAN_BYTES,
@@ -97,22 +97,42 @@ describe('newline scanner', () => {
     expect(scanner.diagnostics().fallbackReason).toContain('unsupported native ABI');
   });
 
-  it('stages native results, validates offsets, and fuses to node after one failure', () => {
+  it('retries initialization after an ordinary native error', () => {
+    const abiVersion = vi.fn()
+      .mockImplementationOnce(() => { throw Object.assign(new Error('transient ABI error'), { code: 'GenericFailure' }); })
+      .mockReturnValue(2);
+    const scanner = createNewlineScanner({ mode: 'native', nativeBinding: validBinding({ abiVersion }) });
+
+    expect(collect(scanner.scan(Buffer.from('a\nb')))).toEqual([1]);
+    expect(scanner.diagnostics()).toMatchObject({ activeMode: 'pending', lastBatchBackend: 'node' });
+    expect(scanner.diagnostics().fallbackReason).toContain('transient ABI error');
+    expect(collect(scanner.scan(Buffer.from('a\nb')))).toEqual([1]);
+    expect(abiVersion).toHaveBeenCalledTimes(2);
+    expect(scanner.diagnostics()).toMatchObject({ activeMode: 'native', lastBatchBackend: 'native' });
+    expect(scanner.diagnostics().fallbackReason).toBeUndefined();
+  });
+
+  it('falls back for invalid offsets without fusing subsequent scans', () => {
     let calls = 0;
     const scanner = createNewlineScanner({
       mode: 'native',
       nativeBinding: validBinding({
         scanLf(_chunk, _start, _limit) {
           calls += 1;
-          return new Uint32Array([2]);
+          return new Uint32Array([calls === 2 ? 2 : 0]);
         },
       }),
     });
 
-    expect(collect(scanner.scan(Buffer.from('a\nb\n')))).toEqual([1, 3]);
     expect(collect(scanner.scan(Buffer.from('\n')))).toEqual([0]);
-    expect(calls).toBe(1);
+    expect(scanner.diagnostics().lastBatchBackend).toBe('native');
+    expect(collect(scanner.scan(Buffer.from('a\nb\n')))).toEqual([1, 3]);
+    expect(scanner.diagnostics()).toMatchObject({ activeMode: 'native', lastBatchBackend: 'node' });
     expect(scanner.diagnostics().fallbackReason).toContain('invalid newline offset');
+    expect(collect(scanner.scan(Buffer.from('\n')))).toEqual([0]);
+    expect(calls).toBe(3);
+    expect(scanner.diagnostics()).toMatchObject({ activeMode: 'native', lastBatchBackend: 'native' });
+    expect(scanner.diagnostics().fallbackReason).toBeUndefined();
   });
 
   it('limits experimental auto mode to win32-x64', () => {
@@ -138,6 +158,7 @@ describe('newline scanner', () => {
     expect(MAX_NEWLINE_SCAN_BYTES).toBe(256 * 1024);
     const scanner = createNewlineScanner({ mode: 'node' });
     expect(scanner.diagnostics().maxScanBytes).toBe(MAX_NEWLINE_SCAN_BYTES);
+    expect(scanner.diagnostics()).not.toHaveProperty('lastBatchBackend');
   });
 
   it.each([
@@ -148,8 +169,10 @@ describe('newline scanner', () => {
     const scan = () => scanner.scan(Buffer.alloc(byteLength, 0x0a));
     if (rejected) {
       expect(scan).toThrow('fixed 262144 byte bound');
+      expect(scanner.diagnostics()).not.toHaveProperty('lastBatchBackend');
     } else {
       expect(scan().count).toBe(byteLength);
+      expect(scanner.diagnostics().lastBatchBackend).toBe('node');
     }
   });
 });

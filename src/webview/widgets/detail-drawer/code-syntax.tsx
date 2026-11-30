@@ -41,7 +41,7 @@ export function HighlightedCode({
         </div>
       ) : null}
       {/* biome-ignore lint/a11y/useSemanticElements: the preformatted code surface needs its explicit accessible name */}
-      <pre className={`content-code${className ? ` ${className}` : ''}`} role="group" aria-label={ariaLabel}>
+      <pre className={`content-code jv-scroll-pane${className ? ` ${className}` : ''}`} role="group" aria-label={ariaLabel}>
         {result.tokens.map((token) => {
           const baseKey = `${token.kind}:${token.text}`;
           const occurrence = tokenKeys.get(baseKey) ?? 0;

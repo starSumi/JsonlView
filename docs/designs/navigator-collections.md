@@ -3,19 +3,25 @@ id: "navigator-collections"
 path: "docs/designs/navigator-collections.md"
 title: "Navigator Collections Overview"
 kind: "design"
-status: "accepted"
+status: "superseded"
 owner: "product"
 tags: ["collections", "navigator", "overview", "persistence"]
-evidence: ["decision:ADR-064", "source-contract:collections-tree-provider", "test-contract:collections-store"]
+evidence: ["decision:ADR-092", "source:src/experimental/session-navigator/collections-metadata-service.ts", "test-contract:collections-store"]
 revisit: "when collection metadata ownership, source-qualified references, intake, or the independent Navigator view boundaries change"
 rollback: "revert the implemented Collections slice while preserving source/provider data and retaining owned collection metadata for recovery"
 x-priority: "P1"
-x-freshness: "current"
+x-freshness: "stale"
 x-review-cadence: "at each collection identity, persistence, intake, or Navigator ownership contract change"
 x-last-reviewed: "2026-11-06"
 x-supersedes: "docs/archive/navigator-collections-20261031/navigator-collections-pre-split.md"
 ---
 # Navigator Collections Overview
+
+> Historical UI design. [ADR-092](../decisions/092-sessions-spa-and-activitybar-lifecycle.md)
+> supersedes native upper/lower Navigator boards and their command surfaces.
+> Collections now lives in the SPA left pane, backed by the headless
+> `CollectionsMetadataService`. Source authority, independent metadata and
+> recovery boundaries continue to apply; the dated UI text below is historical.
 
 ## Accepted implementation boundary (2026-11-06)
 

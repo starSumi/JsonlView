@@ -8,7 +8,18 @@ import {
   QueryExecutionUnsupportedError,
   type QueryExecutionSourceV1,
 } from './contracts/query-execution-port.js';
-import { isQuerySettlementDtoV1, type QueryRequestDtoV1, type QuerySourceIdentityV1 } from './contracts/query-dto.js';
+import { isQuerySettlementDtoV1, type QueryRequestDtoV1, type QuerySettlementDtoV1, type QuerySourceIdentityV1 } from './contracts/query-dto.js';
+import {
+  inspectPortableRawPath,
+  openPortableRawSnapshot,
+  resolvePortableRawBoundary,
+  type PortableRawLocatorContext,
+  type PortableRawObservation,
+  type PortableRawOrdinalLocator,
+  type PortableRawOrdinalObserver,
+} from './portable-raw-ordinal-locator.js';
+
+export type { PortableRawOrdinalLocator } from './portable-raw-ordinal-locator.js';
 
 export const RUST_QUERY_SCHEMA = 'jsonlview.rust-query.v1' as const;
 export const RUST_QUERY_CAPABILITY = 1 << 2;
@@ -73,7 +84,7 @@ export class RustQueryBridge {
 
   /** Host-only authorization check shared by native and portable raw readers. */
   public authorizePath(sourcePath: string): string {
-    const path = normalizePath(sourcePath);
+    const path = canonicalizeForAuthorization(normalizePath(sourcePath));
     this.assertAuthorized(path);
     return path;
   }
@@ -81,7 +92,7 @@ export class RustQueryBridge {
   private assertAuthorized(path: string): void {
     if (this.allowedRoots === undefined || this.allowedRoots.length === 0) return;
     const allowed = this.allowedRoots.some((root) => {
-      const remainder = relative(root, canonicalizeForAuthorization(path));
+      const remainder = relative(root, path);
       return remainder === '' || (!remainder.startsWith('..') && !isAbsolute(remainder));
     });
     if (!allowed) throw new RustQueryAuthorizationError('The source path is outside the authorized roots.');
@@ -99,6 +110,9 @@ export class RustQueryAuthorizationError extends Error {
 export interface McpRustQueryHandlerOptions {
   /** Avoid the synchronous native call path when the host needs cooperative cancellation. */
   readonly preferPortable?: boolean;
+  readonly isSourceAuthorized?: (sourceId: string, sourcePath: string) => boolean;
+  readonly portableRawOrdinalLocator?: PortableRawOrdinalLocator;
+  readonly portableRawOrdinalObserver?: PortableRawOrdinalObserver;
 }
 
 /** Adapt the same Rust data plane to the MCP tool boundary. Source IDs are
@@ -107,9 +121,16 @@ export function createMcpRustQueryHandler(
   bridge: RustQueryBridge,
   sourcePaths: ReadonlyMap<string, string>,
   options: McpRustQueryHandlerOptions = {},
-): (request: { readonly arguments: Readonly<Record<string, unknown>>; readonly signal: AbortSignal }) => Promise<RustQueryResult> {
+): (request: { readonly arguments: Readonly<Record<string, unknown>>; readonly signal: AbortSignal }) => Promise<RustQueryResult & { readonly settlement: QuerySettlementDtoV1 }> {
   let requestSequence = 0;
   const registeredPaths = new Map(sourcePaths);
+  const portableGuards = new WeakMap<RustQueryResult, () => void>();
+  const authorize = (sourceId: string, sourcePath: string): string => {
+    if (sourcePaths.get(sourceId) !== sourcePath || options.isSourceAuthorized?.(sourceId, sourcePath) === false) {
+      throw new RustQueryAuthorizationError('The source is no longer authorized for this session.');
+    }
+    return bridge.authorizePath(sourcePath);
+  };
   const identityFor = (sourceId: string): QuerySourceIdentityV1 => ({
     sourceId,
     documentId: sourceId,
@@ -140,6 +161,7 @@ export function createMcpRustQueryHandler(
           let nativeFailure: unknown;
           if (!options.preferPortable && isNativeAdmission(dto)) {
             try {
+              authorize(identity.sourceId, sourcePath);
               result = bridge.query(nativeRequest);
             } catch (error) {
               if (error instanceof RustQueryAuthorizationError) throw error;
@@ -149,10 +171,18 @@ export function createMcpRustQueryHandler(
             }
           }
           if (result === undefined) {
-            bridge.authorizePath(sourcePath);
+            const locate = options.portableRawOrdinalLocator;
             try {
-              result = await readPortableRustQuery(nativeRequest, signal);
+              const portable = await scanPortableRawQuery(nativeRequest, signal, {
+                sourceId: identity.sourceId,
+                ...(locate === undefined ? {} : { locate }),
+                ...(options.portableRawOrdinalObserver === undefined ? {} : { observe: options.portableRawOrdinalObserver }),
+                authorize: () => authorize(identity.sourceId, sourcePath),
+              });
+              result = portable.result;
+              portableGuards.set(result, portable.verifyPath);
             } catch (fallbackError) {
+              if (fallbackError instanceof RustQueryAuthorizationError || signal.aborted) throw fallbackError;
               // Preserve a native budget diagnostic when the source cannot be
               // opened for the portable retry; this remains an explicit query
               // failure rather than a fabricated raw result.
@@ -206,9 +236,12 @@ export function createMcpRustQueryHandler(
       cancellation: { requestId },
     };
     const execution = await port.execute({ target: 'raw-records', dto, page: {} }, signal);
+    if (signal.aborted) throw new Error('MCP query was cancelled.');
+    authorize(sourceId, sourcePath);
     if (execution.target !== 'raw-records') throw new QueryExecutionUnsupportedError('MCP query resolved to a projected target.');
     if (!isQuerySettlementDtoV1(execution.settlement)) throw new Error('MCP query returned an invalid settlement.');
     const result = execution.result as RustQueryResult;
+    portableGuards.get(result)?.();
     return { ...result, settlement: execution.settlement };
   };
 }
@@ -281,21 +314,44 @@ export async function readPortableRustQuery(
   request: RustQueryRequest,
   signal: AbortSignal,
 ): Promise<RustQueryResult> {
-  const path = resolve(request.sourcePath);
-  const startOrdinal = parseBoundedOrdinal(request.startOrdinal ?? '0');
+  const portable = await scanPortableRawQuery(request, signal);
+  portable.verifyPath();
+  return portable.result;
+}
+
+async function scanPortableRawQuery(
+  request: RustQueryRequest,
+  signal: AbortSignal,
+  locator?: PortableRawLocatorContext,
+): Promise<{ readonly result: RustQueryResult; readonly verifyPath: () => void }> {
+  const startOrdinal = BigInt(parseBoundedOrdinal(request.startOrdinal ?? '0'));
   const limit = boundedInteger(request.limit ?? 100, 1, 500, 'limit');
   const maxBytes = boundedInteger(request.maxBytes ?? 1024 * 1024, 1, 64 * 1024 * 1024, 'maxBytes');
   if (signal.aborted) throw new Error('MCP query was cancelled.');
+  const path = locator?.authorize() ?? resolve(request.sourcePath);
+  const beforeOpen = inspectPortableRawPath(path);
+  if (beforeOpen.ino === 0n || (locator !== undefined && locator.authorize() !== path)) throw new Error('jsonl-query:source-changed');
   const file = await open(path, 'r');
+  let guard: Awaited<ReturnType<typeof openPortableRawSnapshot>>;
+  let observation: PortableRawObservation | undefined;
+  let result: RustQueryResult;
   try {
-    if (signal.aborted) throw new Error('MCP query was cancelled.');
-    const before = await file.stat();
+    guard = await openPortableRawSnapshot(file, path, beforeOpen, locator, signal);
+    const boundary = locator === undefined || startOrdinal === 0n ? undefined : await resolvePortableRawBoundary(
+      file, path, startOrdinal, maxBytes, guard.snapshot, locator, signal,
+    );
+    if (boundary !== undefined) await guard.verify(file);
+    if (locator !== undefined && guard.snapshot.ino !== 0n) {
+      observation = locator.observe?.(locator.sourceId, guard.snapshot);
+    }
     const records: RustQueryRecord[] = [];
     const chunk = Buffer.alloc(PORTABLE_RAW_QUERY_CHUNK_BYTES);
     let pending = Buffer.alloc(0);
-    let pendingStart = 0n;
+    const scanStart = boundary?.byteOffset ?? 0n;
+    let pendingStart = scanStart;
     let scannedBytes = 0n;
-    let ordinal = 0n;
+    let ordinal = boundary?.ordinal ?? 0n;
+    let readLength = chunk.length - Number(scanStart % BigInt(chunk.length));
     let totalRawBytes = 0;
     let nextOrdinal: string | null = null;
     let truncatedReason: string | undefined;
@@ -303,7 +359,7 @@ export async function readPortableRustQuery(
     const decoder = new TextDecoder('utf-8', { fatal: true });
 
     const acceptLine = (line: Buffer, lineStart: bigint, lineEnd: bigint): void => {
-      if (ordinal < BigInt(startOrdinal)) {
+      if (ordinal < startOrdinal) {
         ordinal += 1n;
         return;
       }
@@ -339,24 +395,36 @@ export async function readPortableRustQuery(
 
     while (!done) {
       if (signal.aborted) throw new Error('MCP query was cancelled.');
-      const read = await file.read(chunk, 0, chunk.length, Number(scannedBytes));
+      const position = scanStart + scannedBytes;
+      if (position >= guard.snapshot.size) {
+        if (pending.length > 0) acceptLine(pending, pendingStart, pendingStart + BigInt(pending.length));
+        break;
+      }
+      if (scannedBytes >= BigInt(PORTABLE_RAW_QUERY_MAX_SCAN_BYTES)) throw new Error('jsonl-query:scan-budget-exceeded');
+      if (position > BigInt(Number.MAX_SAFE_INTEGER)) throw new Error('jsonl-query:source-offset-out-of-range');
+      const remainingBudget = BigInt(PORTABLE_RAW_QUERY_MAX_SCAN_BYTES) - scannedBytes;
+      const boundedReadLength = Math.min(readLength, Number(remainingBudget));
+      const read = await file.read(chunk, 0, boundedReadLength, Number(position));
+      readLength = chunk.length;
       if (signal.aborted) throw new Error('MCP query was cancelled.');
       if (read.bytesRead === 0) {
         if (pending.length > 0) {
-          const line = pending[pending.length - 1] === 13 ? pending.subarray(0, -1) : pending;
-          acceptLine(line, pendingStart, pendingStart + BigInt(line.length));
+          acceptLine(pending, pendingStart, pendingStart + BigInt(pending.length));
         }
         break;
       }
       const bytes = chunk.subarray(0, read.bytesRead);
       scannedBytes += BigInt(read.bytesRead);
-      if (scannedBytes > BigInt(PORTABLE_RAW_QUERY_MAX_SCAN_BYTES)) throw new Error('jsonl-query:scan-budget-exceeded');
       pending = pending.length === 0 ? Buffer.from(bytes) : Buffer.concat([pending, bytes]);
       let newline = pending.indexOf(10);
       while (newline >= 0 && !done) {
         const physical = pending.subarray(0, newline);
         const line = physical.length > 0 && physical[physical.length - 1] === 13 ? physical.subarray(0, -1) : physical;
+        const physicalOrdinal = ordinal;
         acceptLine(line, pendingStart, pendingStart + BigInt(line.length));
+        if (ordinal !== physicalOrdinal) {
+          observation?.line(physicalOrdinal, pendingStart, pendingStart + BigInt(newline + 1), newline);
+        }
         pendingStart += BigInt(newline + 1);
         pending = pending.subarray(newline + 1);
         newline = pending.indexOf(10);
@@ -366,13 +434,11 @@ export async function readPortableRustQuery(
       // those complete records have been consumed.
       if (!done && pending.length > maxBytes + 2) throw new Error('jsonl-query:record-exceeds-max-bytes');
     }
-    if (signal.aborted) throw new Error('MCP query was cancelled.');
-    const after = await file.stat();
-    if (before.size !== after.size || before.mtimeMs !== after.mtimeMs) throw new Error('jsonl-query:source-changed');
+    await guard.verify(file);
     const truncated = nextOrdinal !== null;
-    return {
+    result = {
       schema: RUST_QUERY_SCHEMA,
-      snapshot: { sizeBytes: String(before.size), modifiedUnixMillis: String(Math.trunc(before.mtimeMs)) },
+      snapshot: { sizeBytes: String(guard.snapshot.size), modifiedUnixMillis: String(guard.snapshot.mtimeNs / 1_000_000n) },
       records,
       nextOrdinal,
       truncated,
@@ -381,6 +447,10 @@ export async function readPortableRustQuery(
   } finally {
     await file.close();
   }
+  guard.verifyPath();
+  if (signal.aborted) throw new Error('MCP query was cancelled.');
+  observation?.publish();
+  return { result, verifyPath: guard.verifyPath };
 }
 
 function parseBoundedOrdinal(value: string): string {

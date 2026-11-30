@@ -1,4 +1,5 @@
 import { appendFile, mkdtemp, open, rm, truncate, utimes, writeFile } from 'node:fs/promises';
+import { appendFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -12,6 +13,8 @@ import { AdaptiveSegmentIndex, type InternalRecordRef } from '../../src/engine/s
 import { createNewlineScanner } from '../../src/engine/newline-scanner';
 import * as sourceReads from '../../src/engine/snapshot-fingerprint';
 import type { JsonlQueryTiming } from '../../src/engine/jsonl-engine-types';
+import type { SegmentMeta } from '../../src/engine/segment-index-types';
+import { createLocalExactSnapshotIndex } from '../../src/infrastructure/navigator/local-exact-snapshot-index';
 
 const temporaryDirectories: string[] = [];
 const engines: JsonlFileEngine[] = [];
@@ -43,6 +46,7 @@ type PositionalRead = (
 
 interface PositionalReadSpy {
   mock: { calls: Array<[Buffer, number, number, number | bigint | null]> };
+  mockClear(): this;
   mockImplementation(implementation: PositionalRead): this;
   mockRestore(): void;
 }
@@ -53,6 +57,146 @@ function spyOnPositionalReads(engine: JsonlFileEngine): PositionalReadSpy {
 }
 
 describe('JsonlFileEngine indexing and hydration', () => {
+  it('persists and restores exact positions through background indexing with a reopened database', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'jsonl-view-background-index-'));
+    temporaryDirectories.push(root);
+    const storage = join(root, 'cache');
+    const first = (await createLocalExactSnapshotIndex(storage))!;
+    const coldCache = { load: vi.fn(first.load), save: vi.fn(first.save) };
+    const options = { readChunkBytes: 4096, segmentTargetRecords: 64, newlineScanner: 'off' as const };
+    const { engine, path } = await fixture('0\r\n1\n'.repeat(4096) + '2', { ...options, exactSnapshotIndex: coldCache });
+    const coldReads = spyOnPositionalReads(engine);
+    await engine.startBackgroundIndexing().done;
+    expect(engine.getSummary()).toMatchObject({ indexingComplete: true, indexedRecords: '8193' });
+    expect(engine.getDiagnostics().newlineScanner.lastBatchBackend).toBe('node');
+    expect(coldCache.save).toHaveBeenCalledTimes(1);
+    const coldReadCount = coldReads.mock.calls.length;
+    coldReads.mockRestore();
+    await engine.dispose();
+
+    const second = (await createLocalExactSnapshotIndex(storage))!;
+    const warmCache = { load: vi.fn(second.load), save: vi.fn(second.save) };
+    const reopened = await JsonlFileEngine.open(path, { ...options, exactSnapshotIndex: warmCache });
+    engines.push(reopened);
+    expect(warmCache.load).not.toHaveBeenCalled();
+    const warmReads = spyOnPositionalReads(reopened);
+    await reopened.startBackgroundIndexing().done;
+    expect(reopened.getSummary()).toMatchObject({ indexingComplete: true, indexedRecords: '8193' });
+    expect(reopened.getDiagnostics().newlineScanner).not.toHaveProperty('lastBatchBackend');
+    expect(warmCache.load.mock.results[0]?.value).toEqual(coldCache.save.mock.calls[0]?.[1]);
+    expect(warmCache.save).not.toHaveBeenCalled();
+    expect(coldReadCount).toBeGreaterThanOrEqual(5);
+    expect(warmReads.mock.calls).toHaveLength(1);
+    warmReads.mockRestore();
+  });
+
+  it('reuses exact snapshot positions across engine instances but cold scans after edits', async () => {
+    const stored = new Map<string, readonly SegmentMeta[]>();
+    const cache = {
+      load: vi.fn((key: string) => stored.get(key)),
+      save: vi.fn((key: string, directory: readonly SegmentMeta[]) => stored.set(key, directory)),
+    };
+    const options = { exactSnapshotIndex: cache, segmentTargetRecords: 2 };
+    const { engine, path } = await fixture('0\r\n1\n2\n3', options);
+    expect((await engine.finishIndexing()).indexedRecords).toBe('4');
+    expect(cache.save).toHaveBeenCalledTimes(1);
+    await engine.dispose();
+
+    const reopened = await JsonlFileEngine.open(path, options);
+    engines.push(reopened);
+    expect(reopened.getSummary()).toMatchObject({ indexingComplete: false, indexedRecords: '0' });
+    expect(cache.load).toHaveBeenCalledTimes(1);
+    const reads = spyOnPositionalReads(reopened);
+    expect(await reopened.finishIndexing()).toMatchObject({ indexingComplete: true, indexedRecords: '4' });
+    expect(reads.mock.calls).toHaveLength(1);
+    expect(cache.load).toHaveBeenCalledTimes(2);
+    expect(cache.save).toHaveBeenCalledTimes(1);
+    reads.mockRestore();
+    await reopened.dispose();
+
+    const otherPolicy = await JsonlFileEngine.open(path, { ...options, segmentTargetRecords: 3 });
+    engines.push(otherPolicy);
+    expect(otherPolicy.getSummary().indexingComplete).toBe(false);
+    await otherPolicy.dispose();
+
+    await writeFile(path, '0\r\n1 2\n3');
+    const changed = await JsonlFileEngine.open(path, options);
+    engines.push(changed);
+    expect(changed.getSummary()).toMatchObject({ indexingComplete: false, indexedRecords: '0' });
+    expect((await changed.finishIndexing()).indexedRecords).toBe('3');
+    expect(cache.save).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not access the cache during open, first-page hydration, or progressive indexing', async () => {
+    const cache = { load: vi.fn(), save: vi.fn() };
+    const { engine } = await fixture('0\n1\n' + '2'.repeat(512 * 1024) + '\n', { exactSnapshotIndex: cache, readChunkBytes: 4096 });
+    const reads = spyOnPositionalReads(engine);
+    expect((await engine.getRows({ limit: 1, direction: 'forward', columns: [] })).rows).toHaveLength(1);
+    expect(reads.mock.calls.reduce((total, [, , length]) => total + length, 0)).toBeLessThan(64 * 1024);
+    expect(await engine.indexMore({ maxBytes: 1024 })).toMatchObject({ indexingComplete: false });
+    expect(cache.load).not.toHaveBeenCalled();
+    expect(cache.save).not.toHaveBeenCalled();
+    reads.mockRestore();
+    expect(await engine.finishIndexing()).toMatchObject({ indexingComplete: true, indexedRecords: '3' });
+    expect(cache.load).not.toHaveBeenCalled();
+    expect(cache.save).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    [{ id: 0, firstOrdinal: 0n, byteStart: 0n, physicalEndExclusive: 7n, recordCount: 2 }],
+    [
+      { id: 0, firstOrdinal: 0n, byteStart: 0n, physicalEndExclusive: 2n, recordCount: 1 },
+      { id: 1, firstOrdinal: 1n, byteStart: 2n, physicalEndExclusive: 7n, recordCount: 2 },
+    ],
+  ].map((directory) => ({ directory })))('rejects cache positions inconsistent with source bytes ($directory.length segments)', async ({ directory }) => {
+    const save = vi.fn();
+    const { engine } = await fixture('10\r\n\n20', { exactSnapshotIndex: { load: () => directory, save } });
+    expect(engine.getSummary()).toMatchObject({ indexingComplete: false, indexedRecords: '0' });
+    expect((await engine.finishIndexing()).indexedRecords).toBe('3');
+    expect(save).toHaveBeenCalledWith(expect.any(String), [
+      { id: 0, firstOrdinal: 0n, byteStart: 0n, physicalEndExclusive: 7n, recordCount: 3 },
+    ]);
+  });
+
+  it('keeps cache failures and mid-load source changes out of the index', async () => {
+    const save = vi.fn<(key: string, directory: readonly SegmentMeta[]) => void>(() => { throw new Error('unwritable'); });
+    const { engine, path } = await fixture('0\n1\n', {
+      exactSnapshotIndex: { load: () => undefined, save },
+    });
+    expect((await engine.finishIndexing()).indexedRecords).toBe('2');
+    expect(save).toHaveBeenCalledTimes(1);
+    const directory = save.mock.calls[0]?.[1];
+    expect(directory).toBeDefined();
+    const cold = await JsonlFileEngine.open(path, {
+      exactSnapshotIndex: { load: () => [], save },
+    });
+    engines.push(cold);
+    expect(cold.getSummary().indexingComplete).toBe(false);
+    const busy = await JsonlFileEngine.open(path, {
+      exactSnapshotIndex: { load: () => { throw new Error('busy'); }, save },
+    });
+    engines.push(busy);
+    expect(busy.getSummary().indexingComplete).toBe(false);
+    const racing = await JsonlFileEngine.open(path, {
+      exactSnapshotIndex: { load: () => { appendFileSync(path, '2\n'); return directory; }, save },
+    });
+    engines.push(racing);
+    expect(racing.getSummary().indexingComplete).toBe(false);
+    expect((await cold.finishIndexing()).indexedRecords).toBe('2');
+    expect((await busy.finishIndexing()).indexedRecords).toBe('2');
+    expect((await racing.finishIndexing()).indexedRecords).toBe('2');
+    expect(save).toHaveBeenCalledTimes(2);
+  });
+
+  it('does not invoke exact snapshot storage beyond the inline digest budget', async () => {
+    const cache = { load: vi.fn(() => undefined), save: vi.fn() };
+    const { engine } = await fixture(new Uint8Array(8 * 1024 * 1024 + 1), { exactSnapshotIndex: cache });
+    await engine.indexMore({ maxBytes: 1024 });
+    expect(cache.load).not.toHaveBeenCalled();
+    expect(cache.save).not.toHaveBeenCalled();
+    expect(engine.getSummary()).toMatchObject({ indexingComplete: false, indexedBytes: '1024' });
+  });
+
   it('validates observed source metadata with zero content reads before and after an append', async () => {
     const { engine, path } = await fixture('{"value":"' + 'x'.repeat(2 * 1024 * 1024) + '"}\n');
     const reads = spyOnPositionalReads(engine);
@@ -103,6 +247,47 @@ describe('JsonlFileEngine indexing and hydration', () => {
       byteEndExclusive: (hugeStart + 17n).toString(),
       contentByteLength: '17',
     });
+  });
+
+  it('rehydrates a completed segment directory without scanning the preceding records', async () => {
+    const contents = '0\r\n1\n' + '2'.repeat(20) + '\r\n3';
+    const { path } = await fixture(contents);
+    const handle = await open(path, 'r');
+    const read = vi.spyOn(handle, 'read') as unknown as PositionalReadSpy;
+    const options = {
+      readChunkBytes: 4, segmentTargetBytes: 128, segmentTargetRecords: 2,
+      exactCacheSegments: 1, maxRecordBytes: 8,
+      newlineScanner: createNewlineScanner({ mode: 'node' }),
+      validateSnapshot: async () => undefined,
+    };
+    const cold = new AdaptiveSegmentIndex(handle, BigInt(Buffer.byteLength(contents)), options);
+    const warm = new AdaptiveSegmentIndex(handle, BigInt(Buffer.byteLength(contents)), options);
+    const guard = () => undefined;
+    try {
+      await cold.indexMore(4, guard);
+      expect(cold.exportCompleteDirectory()).toBeUndefined();
+      await cold.finish(guard);
+      const directory = cold.exportCompleteDirectory();
+      if (directory === undefined) throw new Error('Expected a complete directory');
+      const [first, second] = directory;
+      if (first === undefined || second === undefined) throw new Error('Expected two test segments');
+      expect(warm.restoreCompleteDirectory([first, { ...second, byteStart: second.byteStart + 1n }])).toBe(false);
+      expect(warm.restoreCompleteDirectory([first])).toBe(false);
+      expect(warm.diagnostics()).toMatchObject({ indexedBytes: '0', indexedRecords: '0', complete: false });
+      const expected = await Promise.all([cold.getRecord(2n, guard), cold.getRecord(3n, guard)]);
+      read.mockClear();
+      expect(warm.restoreCompleteDirectory(directory)).toBe(true);
+      expect(read).not.toHaveBeenCalled();
+      expect(warm.totalRecords).toBe(4n);
+      expect(warm.restoreCompleteDirectory(directory)).toBe(false);
+      expect(await warm.getRecord(2n, guard)).toEqual(expected[0]);
+      expect(await warm.getRecord(3n, guard)).toEqual(expected[1]);
+      expect(read.mock.calls.length).toBeGreaterThan(0);
+      expect(read.mock.calls.every(([, , , position]) => typeof position === 'bigint' && position >= second.byteStart)).toBe(true);
+    } finally {
+      read.mockRestore();
+      await handle.close();
+    }
   });
 
   it('does not commit staged offsets when the async snapshot validation fails', async () => {
@@ -206,6 +391,50 @@ describe('JsonlFileEngine indexing and hydration', () => {
       kinds: { integer: '3' },
       confidence: 'complete',
     });
+  });
+
+  it('keeps capped schema field presence, kinds and null counts accurate across bounded observations', async () => {
+    const { engine } = await fixture('{"x":1}\n{"x":null}\n{"x":"s"}\n{}\n', { schemaMaxFields: 2 });
+    await engine.getRows({ limit: 1, scanBudget: { maxExaminedRecords: 1 } });
+    const partial = await engine.getSchema();
+    expect(partial.complete).toBe(false);
+    expect(partial.fields.find((field) => field.displayPath === '$.x')?.confidence).toBe('sampled');
+
+    await engine.getRows({ limit: 10 });
+    await engine.getRows({ limit: 10 });
+    const schema = await engine.getSchema();
+    expect(schema.complete).toBe(true);
+    expect(schema.totalFields).toBe(2);
+    expect(schema.fields.find((field) => field.displayPath === '$.x')).toMatchObject({
+      seenRecords: '3', validRecordsObserved: '4', missingRecords: '1',
+      kinds: { integer: '1', null: '1', string: '1' }, nullRecords: '1',
+      firstSeenOrdinal: '0', lastSeenOrdinal: '2', confidence: 'complete',
+    });
+  });
+
+  it('updates tracked nested paths after the field cap without expanding discovery depth or arrays', async () => {
+    const values = [
+      { a: [{ x: 1 }, { hidden: 1 }], ignored: true },
+      { other: true, a: [{ x: null, extra: 1 }, { hidden: 2 }] },
+      { a: [{ x: 's' }] },
+      { a: [] },
+      { a: null },
+    ];
+    const { engine } = await fixture(values.map((value) => JSON.stringify(value)).join('\n'), {
+      schemaMaxFields: 4, schemaMaxDepth: 3, schemaMaxArrayEntries: 1,
+    });
+    await engine.getRows({ limit: 10 });
+    const schema = await engine.getSchema();
+    expect(schema.fields.map((field) => field.displayPath)).toEqual(['$', '$.a', '$.a[0]', '$.a[0].x']);
+    expect(schema.fields.find((field) => field.displayPath === '$.a[0].x')).toMatchObject({
+      seenRecords: '3', missingRecords: '2', nullRecords: '1',
+      kinds: { integer: '1', null: '1', string: '1' },
+    });
+    const { engine: shallow } = await fixture(JSON.stringify(values[0]), {
+      schemaMaxFields: 20, schemaMaxDepth: 1, schemaMaxArrayEntries: 1,
+    });
+    await shallow.getRows({ limit: 10 });
+    expect((await shallow.getSchema()).fields.map((field) => field.displayPath)).toEqual(['$', '$.a', '$.ignored']);
   });
 
   it('reports opt-in phase timings without changing rows or allowing observer failures to escape', async () => {
@@ -717,6 +946,83 @@ describe('JsonlFileEngine indexing and hydration', () => {
     expect(next.hasBefore).toBe(true);
   });
 
+  it('does not retain empty problem results across bounded continuations or count repeated observations twice', async () => {
+    const { engine } = await fixture('{"ok":true}\n'.repeat(200));
+    const retainedProblems = () => (engine as unknown as { problemCache?: unknown }).problemCache;
+    const request = { limit: 10, scanBudget: { maxExaminedRecords: 100 } };
+    const first = await engine.getProblems(request);
+    expect(first.items).toEqual([]);
+    expect(first.scan).toMatchObject({ examinedRecords: '100', examinedBytes: '1100', cursorOrdinal: '99' });
+    expect(first.hasAfter).toBe(true);
+    expect(retainedProblems()).toBeUndefined();
+    const next = await engine.getProblems({ ...request, anchorOrdinal: first.anchorOrdinal });
+    expect(next.items).toEqual([]);
+    expect(next.scan).toMatchObject({ examinedRecords: '100', cursorOrdinal: '199' });
+    expect(next.hasAfter).toBe(false);
+    expect(retainedProblems()).toBeUndefined();
+    expect(engine.getDiagnostics().observedSchemaRecords).toBe('200');
+    await engine.getProblems(request);
+    expect(retainedProblems()).toBeUndefined();
+    expect(engine.getDiagnostics().observedSchemaRecords).toBe('200');
+    expect((await engine.getSchema()).fields.find((field) => field.displayPath === '$.ok')).toMatchObject({
+      seenRecords: '200', missingRecords: '0', kinds: { boolean: '200' },
+    });
+  });
+
+  it('returns actual diagnostics through bounded mixed scans and revisits without retaining an ordinal cache', async () => {
+    const { engine, path } = await fixture('{"ok":0}\n{bad}\n{"ok":2}\n\n{"ok":4}\n');
+    const retainedProblems = () => (engine as unknown as { problemCache?: unknown }).problemCache;
+    const request = { limit: 10, scanBudget: { maxExaminedRecords: 3 } };
+    const first = await engine.getProblems(request);
+    expect(first.items.map((problem) => problem.code)).toEqual(['INVALID_JSON']);
+    expect(first.scan).toMatchObject({ examinedRecords: '3', cursorOrdinal: '2' });
+    expect(retainedProblems()).toBeUndefined();
+    const next = await engine.getProblems({ ...request, anchorOrdinal: first.anchorOrdinal });
+    expect(next.items.map((problem) => problem.code)).toEqual(['BLANK_RECORD']);
+    expect(next.scan).toMatchObject({ examinedRecords: '2', cursorOrdinal: '4' });
+    expect(retainedProblems()).toBeUndefined();
+    const repeated = await engine.getProblems(request);
+    expect(repeated.items).toEqual(first.items);
+    expect(retainedProblems()).toBeUndefined();
+    expect(engine.getDiagnostics().observedSchemaRecords).toBe('5');
+    expect(repeated.observedProblemRecords).toBe('2');
+
+    await truncate(path, 0);
+    await expect(engine.getProblems(request)).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    expect(retainedProblems()).toBeUndefined();
+  });
+
+  it.each([
+    { reason: 'record_limit', budget: { maxExaminedRecords: 80 } },
+    { reason: 'byte_limit', budget: { maxExaminedBytes: 400n } },
+  ])('keeps malformed-heavy Problems pages bounded by $reason across segment eviction and revisits', async ({ reason, budget }) => {
+    const { engine } = await fixture('{bad}\n'.repeat(200), {
+      segmentTargetRecords: 4, exactCacheSegments: 1, readChunkBytes: 64,
+    });
+    const request = { limit: 200, scanBudget: budget };
+    const ordinals: string[] = [];
+    let anchorOrdinal: string | undefined;
+    for (const [index, count] of [80, 80, 40].entries()) {
+      const page = await engine.getProblems({ ...request, ...(anchorOrdinal === undefined ? {} : { anchorOrdinal }) });
+      expect(page.items).toHaveLength(count);
+      expect(page.items.every((problem) => problem.code === 'INVALID_JSON')).toBe(true);
+      ordinals.push(...page.items.map((problem) => problem.ref!.ordinal));
+      expect(page.scan.examinedRecords).toBe(String(count));
+      expect(page.scan.examinedBytes).toBe(String(count * 5));
+      expect(page.scan.cursorOrdinal).toBe(index < 2 ? String((index + 1) * 80 - 1) : '199');
+      expect(page.scan.truncatedReason).toBe(index < 2 ? reason : undefined);
+      expect(page.hasAfter).toBe(index < 2);
+      expect(page.observedProblemRecords).toBe(String(Math.min((index + 1) * 80, 200)));
+      expect((engine as unknown as { problemCache?: unknown }).problemCache).toBeUndefined();
+      anchorOrdinal = page.anchorOrdinal;
+    }
+    expect(ordinals).toEqual(Array.from({ length: 200 }, (_, ordinal) => String(ordinal)));
+    const repeated = await engine.getProblems(request);
+    expect(repeated.items.map((problem) => problem.ref!.ordinal)).toEqual(ordinals.slice(0, 80));
+    expect(repeated.observedProblemRecords).toBe('200');
+    expect(engine.getDiagnostics()).toMatchObject({ observedSchemaRecords: '200', exactCachedSegments: 1 });
+  });
+
   it('does not probe beyond a backward scan budget and exposes a physical continuation', async () => {
     const { engine } = await fixture('{"ok":0}\n\n{bad}\n{"ok":3}\n');
 
@@ -1016,6 +1322,115 @@ describe('JsonlFileEngine querying and pagination', () => {
     expect(second.hasBefore).toBe(true);
     expect(second.hasAfter).toBe(false);
   });
+
+  for (const direction of ['asc', 'desc'] as const) {
+    it.each([
+      { name: 'records', budget: { maxExaminedRecords: 1 } },
+      { name: 'bytes', budget: { maxExaminedBytes: 7n } },
+    ])(`continues unfiltered ordinal ${direction} pages at the actual next offset under $name limits`, async ({ name, budget }) => {
+      const { engine } = await fixture('{"x":0}\n{"x":1}\n{"x":2}\n');
+      const request = { limit: 3, sort: { columnId: '__ordinal', direction }, scanBudget: budget };
+      const ordinals: string[] = [];
+      let offset = '0';
+      for (let index = 0; index < 3; index += 1) {
+        const page = await engine.getRows({ ...request, sortOffset: offset });
+        ordinals.push(...page.rows.map((row) => row.ref.ordinal));
+        expect(page.sortOffset).toBe(offset);
+        expect(page.scan).toMatchObject({
+          examinedRecords: '1', examinedBytes: '7', cursorOrdinal: direction === 'asc' ? String(index) : String(2 - index),
+        });
+        expect(page.hasAfter).toBe(index < 2);
+        if (index < 2) {
+          expect(page.scan?.truncatedReason).toBe(name === 'records' ? 'record_limit' : 'byte_limit');
+          expect(page.sortNextOffset).toBe(String(index + 1));
+          offset = page.sortNextOffset!;
+        } else {
+          expect(page.scan?.truncatedReason).toBeUndefined();
+        }
+      }
+      expect(ordinals).toEqual(direction === 'asc' ? ['0', '1', '2'] : ['2', '1', '0']);
+    });
+
+    it(`returns no false continuation when an ordinal ${direction} byte budget cannot fit the next record`, async () => {
+      const { engine } = await fixture('{"x":0}\n{"x":1}\n{"x":2}\n');
+      const page = await engine.getRows({
+        limit: 3, sort: { columnId: '__ordinal', direction }, sortOffset: '1', scanBudget: { maxExaminedBytes: 1n },
+      });
+      expect(page.rows).toEqual([]);
+      expect(page.sortOffset).toBe('1');
+      expect(page.scan).toMatchObject({ examinedRecords: '0', examinedBytes: '0', truncatedReason: 'byte_limit' });
+      expect(page.scan?.cursorOrdinal).toBeUndefined();
+      expect(page.sortNextOffset).toBeUndefined();
+      expect(page.hasAfter).toBe(false);
+    });
+
+    it(`enforces an ordinal ${direction} deadline after hydration and resumes without skipping rows`, async () => {
+      const { engine } = await fixture('{"x":0}\n{"x":1}\n{"x":2}\n');
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      const sort = { columnId: '__ordinal', direction };
+      try {
+        const first = await engine.getRows({
+          limit: 3, sort, scanBudget: { deadlineEpochMs: 2_000 },
+          onHydrated: () => clock.mockReturnValue(2_000),
+        });
+        expect(first.rows.map((row) => row.ref.ordinal)).toEqual([direction === 'asc' ? '0' : '2']);
+        expect(first.scan).toMatchObject({ examinedRecords: '1', examinedBytes: '7', truncatedReason: 'time_limit' });
+        expect(first.hasAfter).toBe(true);
+        expect(first.sortNextOffset).toBe('1');
+        clock.mockReturnValue(1_000);
+        const next = await engine.getRows({ limit: 3, sort, sortOffset: first.sortNextOffset!, scanBudget: { deadlineEpochMs: 2_000 } });
+        expect(next.rows.map((row) => row.ref.ordinal)).toEqual(direction === 'asc' ? ['1', '2'] : ['1', '0']);
+        expect(next.hasAfter).toBe(false);
+        expect(next.scan?.truncatedReason).toBeUndefined();
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
+    it(`applies an ordinal ${direction} deadline to cold indexing and allows a fresh retry`, async () => {
+      const { engine } = await fixture('{"x":0}\n{"x":1}\n{"x":2}\n', { readChunkBytes: 4, newlineScanner: 'off' });
+      const handle = (engine as unknown as { handle: Awaited<ReturnType<typeof open>> }).handle;
+      const originalRead = handle.read.bind(handle) as PositionalRead;
+      const reads = spyOnPositionalReads(engine);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      reads.mockImplementation(async (buffer, offset, length, position) => {
+        const result = await originalRead(buffer, offset, length, position);
+        clock.mockReturnValue(2_000);
+        return result;
+      });
+      const request = { limit: 3, sort: { columnId: '__ordinal', direction }, scanBudget: { deadlineEpochMs: 2_000 } };
+      try {
+        const page = await engine.getRows(request);
+        expect(page.rows).toEqual([]);
+        expect(page.scan).toMatchObject({ examinedRecords: '0', examinedBytes: '0', truncatedReason: 'time_limit' });
+        expect(page.totalRecords).toBeUndefined();
+        expect(page.hasAfter).toBe(false);
+        expect(page.sortNextOffset).toBeUndefined();
+        expect(engine.getDiagnostics()).toMatchObject({ complete: false, indexedBytes: '0' });
+      } finally {
+        reads.mockRestore();
+        clock.mockRestore();
+      }
+      const retry = await engine.getRows({ ...request, scanBudget: { deadlineEpochMs: Date.now() + 60_000 } });
+      expect(retry.rows.map((row) => row.ref.ordinal)).toEqual(direction === 'asc' ? ['0', '1', '2'] : ['2', '1', '0']);
+      expect(retry.totalRecords).toBe('3');
+      expect(retry.scan?.truncatedReason).toBeUndefined();
+    });
+
+    it(`stops an expired ordinal ${direction} request before cold index reads and preserves cancellation errors`, async () => {
+      const { engine } = await fixture('{"x":0}\n{"x":1}\n', { readChunkBytes: 4, newlineScanner: 'off' });
+      const reads = spyOnPositionalReads(engine);
+      const request = { limit: 3, sort: { columnId: '__ordinal', direction }, scanBudget: { deadlineEpochMs: Date.now() - 1 } };
+      const page = await engine.getRows(request);
+      expect(page.scan?.truncatedReason).toBe('time_limit');
+      expect(page.scan?.examinedRecords).toBe('0');
+      expect(reads.mock.calls).toHaveLength(0);
+      reads.mockRestore();
+      const controller = new AbortController();
+      controller.abort();
+      await expect(engine.getRows({ ...request, signal: controller.signal })).rejects.toMatchObject({ code: 'ABORTED' });
+    });
+  }
 
   it('allows physical ordinal pages beyond the retained field-sort window', async () => {
     const source = Array.from({ length: 2_050 }, (_, ordinal) => JSON.stringify({ ordinal })).join('\n');
@@ -1566,14 +1981,13 @@ describe('JsonlFileEngine refresh classification and lifecycle', () => {
     await expect(engine.getDetail(original)).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
   });
 
-  it('keeps an unverified append readable while recovery waits for a stable baseline', async () => {
+  it('refuses to hydrate an unverified append while keeping recovery available', async () => {
     const { engine, path } = await fixture('{"value":true}\n'.repeat(600_000));
     expect(engine.canValidateOriginalSnapshot).toBe(false);
     await appendFile(path, '{"value":false}\n');
 
     expect(await engine.classifyRefresh()).toMatchObject({ kind: 'unknown' });
-    const page = await engine.getRows({ limit: 1 });
-    expect(page.rows[0]?.genericSummary).toBe('{"value":true}');
+    await expect(engine.getRows({ limit: 1 })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
     expect(engine.getDiagnostics().open).toBe(true);
   }, 15_000);
 

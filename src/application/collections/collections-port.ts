@@ -4,6 +4,8 @@ import type { CollectionEntryReference, CollectionReferenceIdentity, Collections
 export interface CollectionsPort {
   listCollections(request?: CollectionsPageRequest): CollectionsPage<UserCollection>;
   listEntries(collectionId: string, request?: CollectionsPageRequest): CollectionsPage<CollectionEntryReference>;
+  getCollection(collectionId: string): UserCollection | undefined;
+  getEntry(collectionId: string, entryId: string): CollectionEntryReference | undefined;
   /** Returns archived session identities from active collection memberships among the supplied page candidates. */
   listArchivedSessionReferences(identities: readonly CollectionReferenceIdentity[]): readonly CollectionReferenceIdentity[];
   createCollection(displayName: string, expectedRevision: string): UserCollection;
@@ -13,6 +15,8 @@ export interface CollectionsPort {
   removeEntry(collectionId: string, entryId: string, expectedRevision: string): boolean;
   /** Reject known invalid/stale input before accepting a durable pending command. */
   validateMutation(command: CollectionsMutationCommand): void;
+  /** Acknowledge a matching receipt without reapplying currentness guards. */
+  mutationReceipt(command: CollectionsMutationCommand): CollectionsMutationReceipt | undefined;
   /** Shared durable acceptance journal; transactions are separate from metadata effects. */
   listPendingMutations(): readonly CollectionsMutationCommand[];
   acceptPendingMutation(command: CollectionsMutationCommand): void;

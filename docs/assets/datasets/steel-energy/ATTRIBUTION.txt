@@ -1,0 +1,26 @@
+Steel Industry Energy Consumption — reviewed numeric JSONL excerpt
+
+Sathishkumar V E, Changsun Shin, and Yongyun Cho (2021).
+Steel Industry Energy Consumption [Dataset]. UCI Machine Learning Repository.
+DOI: https://doi.org/10.24432/C52G8C
+Catalog: https://archive.ics.uci.edu/dataset/851/steel+industry+energy+consumption
+License: Creative Commons Attribution 4.0 International (CC BY 4.0).
+License terms: https://creativecommons.org/licenses/by/4.0/legalcode
+
+Source asset:
+https://archive.ics.uci.edu/static/public/851/steel+industry+energy+consumption.zip
+CSV member: Steel_industry_data.csv
+
+Modifications: select CSV data records 1–672, excluding the header, in original
+source order. Write six measured fields as finite JSON numbers and NSM as a
+JSON integer using the original validated numeric lexemes. Keep date and the
+three category fields as unchanged strings. Add _source containing UCI dataset
+ID 851, the full CSV SHA-256, and the original 1-based data-record number.
+Write compact UTF-8 JSONL without BOM, with LF line endings. No sorting,
+imputation, timestamp repair, timezone assignment or unit conversion was applied.
+The CO2(tCO2) header and catalog ppm unit conflict; physical units are unresolved.
+The original authors do not endorse this demonstration.
+
+The excerpt remains available under CC BY 4.0 with this attribution and change
+notice. source.json records exact source and specimen hashes. Full CSV, ZIP and
+catalog content are not redistributed in this asset directory.

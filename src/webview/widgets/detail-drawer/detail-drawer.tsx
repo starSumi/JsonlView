@@ -1,6 +1,8 @@
 import type React from 'react';
 import { Activity, useEffect, useMemo, useRef, useState } from 'react';
-import { Braces, Code2, Database, FileText, GitBranch, LoaderCircle, X } from 'lucide-react';
+import { createPortal } from 'react-dom';
+import type { StudioInspectorPresentation } from '@features/studio-reader/presentation';
+import { Braces, ChevronLeft, ChevronRight, Code2, Database, FileText, GitBranch, Info, LoaderCircle, X } from 'lucide-react';
 import type { RecordDetail, RecordRef } from '@shared/types';
 import { AUTOMATIC_FULL_RECORD_LIMIT_BYTES } from '@webview/full-record-intent';
 import { formatBytes } from '@webview/format';
@@ -18,8 +20,10 @@ import { useManualTabs } from '@webview/shared/hooks/use-manual-tabs';
 import { useModalFocus } from '@webview/shared/hooks/use-modal-focus';
 
 interface DetailDrawerProps {
+  studioInspector?: StudioInspectorPresentation | undefined;
   id?: string;
   modal?: boolean;
+  focusScope?: React.RefObject<string> | undefined;
   detail?: RecordDetail | undefined;
   selectedRef?: RecordRef | undefined;
   loading: boolean;
@@ -27,6 +31,10 @@ interface DetailDrawerProps {
   blockedOrdinal?: string | undefined;
   activeTab: DetailTab;
   onTabChange: (tab: DetailTab) => void;
+  canNavigatePrevious?: boolean;
+  canNavigateNext?: boolean;
+  onNavigatePrevious?: () => void;
+  onNavigateNext?: () => void;
   onRequestFull: () => void;
   onOpenRecordText?: (() => void) | undefined;
   lineage?: RecordLineageProjection | undefined;
@@ -89,7 +97,7 @@ export function shouldPreserveDetailTabState(detail: RecordDetail | undefined): 
   return BigInt(detail.ref.contentByteLength) <= BigInt(DETAIL_ACTIVITY_RECORD_BUDGET_BYTES);
 }
 
-export function DetailDrawer({ id = 'record-detail', modal = false, detail, selectedRef, loading, readBlocked = false, blockedOrdinal, activeTab, onTabChange, onRequestFull, onOpenRecordText, lineage, lineageUnavailableReason, onSelectLineageRecord, lineageControls, lineageNotice, onInteraction, onClose }: DetailDrawerProps): React.JSX.Element {
+export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, detail, selectedRef, loading, readBlocked = false, blockedOrdinal, activeTab, onTabChange, canNavigatePrevious = false, canNavigateNext = false, onNavigatePrevious, onNavigateNext, onRequestFull, onOpenRecordText, lineage, lineageUnavailableReason, onSelectLineageRecord, lineageControls, lineageNotice, onInteraction, onClose, studioInspector }: DetailDrawerProps): React.JSX.Element {
   "use memo";
   const drawerRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
@@ -118,9 +126,12 @@ export function DetailDrawer({ id = 'record-detail', modal = false, detail, sele
     });
     onTabChange(tab);
   };
-  const tabs = useManualTabs({ ids: detailTabs.map((tab) => tab.id), activeId: activeTab,
-    onActivate: activateTab, idPrefix: `${id}-views` });
-  useModalFocus({ modal, dialogRef: drawerRef, initialFocusRef: titleRef, onClose });
+  const tabs = useManualTabs<DetailTab | 'session'>({ ids: [...detailTabs.map(tab => tab.id), ...(studioInspector ? ['session' as const] : [])],
+    activeId: studioInspector?.sessionSelected ? 'session' : activeTab, onActivate: tab => {
+      if (tab === 'session') studioInspector?.selectSession();
+      else { activateTab(tab); studioInspector?.selectRecord(); }
+    }, idPrefix: `${id}-views` });
+  useModalFocus({ modal, dialogRef: drawerRef, initialFocusRef: titleRef, onClose, restoreNonModalFocus: !studioInspector, focusScope });
   // A late response can cross the host boundary after selection changes. The
   // reducer rejects it, but keep the drawer fail-closed if a caller races the
   // state update: never render one record under another record's header.
@@ -192,27 +203,44 @@ export function DetailDrawer({ id = 'record-detail', modal = false, detail, sele
     );
   };
 
+  const tabStrip = <nav {...tabs.tabListProps} className="detail-tabs jv-scroll-hover" aria-label="Detail views">
+    {detailTabs.map(({ id: tabId, label, icon: Icon }) => <button type="button"
+      className={!studioInspector?.sessionSelected && activeTab === tabId ? 'is-active' : ''}
+      {...tabs.getTabProps(tabId)} key={tabId}><Icon size={14} aria-hidden />{label}</button>)}
+    {studioInspector ? <button type="button" className={studioInspector.sessionSelected ? 'is-active' : ''}
+      title="Session info" {...tabs.getTabProps('session')}><Info size={14} aria-hidden />Session info</button> : null}
+  </nav>;
+  const Surface = studioInspector ? 'div' : 'aside';
   return (
     <>
     {modal ? <div className="detail-backdrop" aria-hidden="true" /> : null}
-    <aside ref={drawerRef} id={id} className={`detail-drawer${modal ? ' is-modal' : ''}`}
+    {studioInspector?.tabsHost ? createPortal(tabStrip, studioInspector.tabsHost) : null}
+    <Surface ref={node => { drawerRef.current = node; }} id={id} className={`detail-drawer${modal ? ' is-modal' : ''}`}
       {...drawerA11y} tabIndex={-1} onPointerDownCapture={onInteraction}
       onWheelCapture={onInteraction} onKeyDownCapture={onInteraction}>
       <header className="detail-header">
         <div>
-          <div ref={titleRef} id={`${id}-title`} className="detail-title" tabIndex={-1}>Record {activeRef ? `#${activeRef.ordinal}` : blockedOrdinal ? `#${blockedOrdinal}` : ''}</div>
+          <div ref={titleRef} id={`${id}-title`} className="detail-title" tabIndex={-1}>{activeRef || blockedOrdinal ? `Record #${activeRef?.ordinal ?? blockedOrdinal}` : 'Select a record'}</div>
           <div className="detail-subtitle">
-            {visibleDetail ? `${formatBytes(visibleDetail.ref.contentByteLength)} · ${visibleDetail.ref.parseState}` : blockedOrdinal ? 'Source changed' : 'Loading'}
+            {visibleDetail ? `${formatBytes(visibleDetail.ref.contentByteLength)} · ${visibleDetail.ref.parseState}` : blockedOrdinal ? 'Source changed' : loading ? 'Loading' : 'Select a row to inspect its physical record'}
           </div>
         </div>
         <div className="detail-header-actions">
+          <button type="button" className="icon-button detail-row-navigation" title="Previous row detail"
+            aria-label="Previous row detail" disabled={!canNavigatePrevious} onClick={onNavigatePrevious}>
+            <ChevronLeft size={16} aria-hidden />
+          </button>
+          <button type="button" className="icon-button detail-row-navigation" title="Next row detail"
+            aria-label="Next row detail" disabled={!canNavigateNext} onClick={onNavigateNext}>
+            <ChevronRight size={16} aria-hidden />
+          </button>
           {visibleDetail && onOpenRecordText ? <button type="button" className="icon-button"
             title="Open record as read-only text (up to 1 MiB)" aria-label="Open record as read-only text"
             disabled={readBlocked || loading} onClick={onOpenRecordText}><FileText size={16} aria-hidden /></button> : null}
           {visibleDetail ? <CopyButton text={visibleDetail.rawPreview} label={readBlocked ? 'Copy cached snapshot preview (source changed)' : visibleDetail.rawComplete ? 'Copy record JSON' : 'Copy source preview'} /> : null}
-          <button type="button" className="icon-button" title="Close detail" aria-label="Close detail" onClick={onClose}>
+          {!studioInspector ? <button type="button" className="icon-button" title="Close detail" aria-label="Close detail" onClick={onClose}>
             <X size={16} aria-hidden />
-          </button>
+          </button> : null}
         </div>
       </header>
       {lineageNotice ? <div className="lineage-drawer-notice" role="status">{lineageNotice}</div> : null}
@@ -223,20 +251,8 @@ export function DetailDrawer({ id = 'record-detail', modal = false, detail, sele
           Source changed. Showing cached detail from generation {visibleDetail.ref.generation}, not the current file. Copy uses this old snapshot; select Rebuild to refresh.
         </div>
       ) : null}
-      {visibleDetail || !blockedOrdinal ? <nav {...tabs.tabListProps} className="detail-tabs" aria-label="Detail views">
-        {detailTabs.map(({ id, label, icon: Icon }) => (
-          <button
-            type="button"
-            className={activeTab === id ? 'is-active' : ''}
-            {...tabs.getTabProps(id)}
-            key={id}
-          >
-            <Icon size={14} aria-hidden />
-            {label}
-          </button>
-        ))}
-      </nav> : null}
-      <div key={presentationKey} className="detail-content" data-record-ref={activeRef ? recordKey : undefined}>
+      {!studioInspector && (visibleDetail || !blockedOrdinal) ? tabStrip : null}
+      <div key={presentationKey} className="detail-content jv-scroll-pane" data-record-ref={activeRef ? recordKey : undefined}>
         {blockedOrdinal && !visibleDetail ? (
           <div className="detail-unavailable" role="status">
             <strong>Record #{blockedOrdinal} unavailable</strong>
@@ -266,7 +282,7 @@ export function DetailDrawer({ id = 'record-detail', modal = false, detail, sele
           </section>
         ) : null}
       </div>
-    </aside>
+    </Surface>
     </>
   );
 }

@@ -24,15 +24,25 @@
     "CHANGELOG.md",
     "package.nls.json",
     "images/jsonlview-icon.png",
+    "images/agent-sessions-activitybar.svg",
     "LICENSE.txt",
     "THIRD-PARTY-NOTICES.txt",
     "docs/format-and-profile-boundaries.md",
-    "docs/assets/claude-diff.png",
     "docs/assets/codex-timeline-exec.png",
-    "docs/assets/paste-jsonl-source.png",
-    "docs/assets/pi-system-prompt.png",
-    "docs/assets/rollout-event-insights.png",
-    "docs/assets/session-navigator-opt-in.png",
+    "docs/assets/showcase-agent-sessions.png",
+    "docs/assets/showcase-claude-causal-rail.png",
+    "docs/assets/showcase-claude-diff.png",
+    "docs/assets/showcase-codex-insights.png",
+    "docs/assets/showcase-codex-timeline.png",
+    "docs/assets/showcase-dataset-conversation.png",
+    "docs/assets/showcase-dataset-table.png",
+    "docs/assets/showcase-diagnostic-handoff.png",
+    "docs/assets/showcase-import-source.png",
+    "docs/assets/showcase-kimi-record-details.png",
+    "docs/assets/showcase-mcp-access.png",
+    "docs/assets/showcase-operations-overview.png",
+    "docs/assets/showcase-pi-event-table.png",
+    "docs/assets/showcase-query-studio.png",
     "third_party/licenses"
   ],
   "type": "module",
@@ -82,20 +92,25 @@
     }
   },
   "contributes": {
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "jsonlViewSessionNavigator", "title": "JsonlView", "icon": "images/agent-sessions-activitybar.svg" }
+      ]
+    },
+    "views": {
+      "jsonlViewSessionNavigator": [
+        { "id": "jsonlView.sessionsEntry", "name": "Agent Sessions", "icon": "images/agent-sessions-activitybar.svg", "visibility": "visible" }
+      ]
+    },
+    "viewsWelcome": [
+      { "view": "jsonlView.sessionsEntry", "contents": "Browse agent sessions in JsonlView.\n[Open Agent Sessions Workbench](command:jsonlView.sessionNavigator.openSessionsWorkbench)" }
+    ],
     "commands": [
-      { "command": "jsonlView.sessionNavigator.collections.create", "title": "JsonlView: New Collection", "icon": "$(new-folder)" },
-      { "command": "jsonlView.sessionNavigator.collections.rename", "title": "Rename Collection" },
-      { "command": "jsonlView.sessionNavigator.collections.delete", "title": "Delete Collection" },
-      { "command": "jsonlView.sessionNavigator.collections.fileInto", "title": "Add Reference to Collection…" },
-      { "command": "jsonlView.sessionNavigator.collections.addReference", "title": "Add Existing Reference…", "icon": "$(add)" },
-      { "command": "jsonlView.sessionNavigator.openImportCanvas", "title": "Import", "icon": "$(cloud-download)" },
-      { "command": "jsonlView.sessionNavigator.collections.unfile", "title": "Remove Reference from Collection" },
-      { "command": "jsonlView.sessionNavigator.collections.open", "title": "Open Reference in JsonlView" },
-      { "command": "jsonlView.sessionNavigator.collections.alias", "title": "Rename Reference Alias…" },
-      { "command": "jsonlView.sessionNavigator.collections.archive", "title": "Set Local Archive Intent" },
-      { "command": "jsonlView.sessionNavigator.collections.restore", "title": "Clear Local Archive Intent" },
-      { "command": "jsonlView.sessionNavigator.collections.rebind", "title": "Rebind Reference…" },
-      { "command": "jsonlView.sessionNavigator.collections.refresh", "title": "JsonlView: Refresh Collections", "icon": "$(refresh)" },
+      { "command": "jsonlView.mcp.grantSessionSource", "title": "JsonlView: Grant MCP Session Access…", "icon": "$(shield)", "enablement": "isWorkspaceTrusted" },
+      { "command": "jsonlView.mcp.revokeSessionSources", "title": "JsonlView: Revoke MCP Session Access", "icon": "$(circle-slash)" },
+      { "command": "jsonlView.mcp.inspectSessionCatalog", "title": "JsonlView: Inspect Granted MCP Sessions…", "icon": "$(search)", "enablement": "isWorkspaceTrusted" },
+      { "command": "jsonlView.mcp.showOperations", "title": "JsonlView: Show MCP Operations", "icon": "$(pulse)" },
+      { "command": "jsonlView.mcp.refreshOperations", "title": "JsonlView: Refresh MCP Operations", "icon": "$(refresh)" },
       {
         "command": "jsonlView.open",
         "title": "JsonlView: Open as Data Studio",
@@ -150,239 +165,161 @@
         "icon": "$(comment-discussion)"
       },
       {
-        "command": "jsonlView.sessionNavigator.enable",
-        "title": "JsonlView: Enable Session Navigator",
-        "icon": "$(activate-breakpoints)"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.disable",
-        "title": "JsonlView: Disable Session Navigator",
-        "icon": "$(circle-slash)"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.settings",
-        "title": "JsonlView: Session Navigator Settings",
-        "icon": "$(settings-gear)"
-      },
-      {
         "command": "jsonlView.sessionNavigator.mcpCapability",
         "title": "JsonlView: Inspect MCP Navigation Capability",
         "icon": "$(symbol-interface)"
-      },
-      {
-        "command": "jsonlView.previews.open",
-        "title": "Open Temporary Preview",
-        "icon": "$(go-to-file)"
-      },
-      {
-        "command": "jsonlView.previews.saveAs",
-        "title": "Save Preview As…",
-        "icon": "$(save-as)"
-      },
-      {
-        "command": "jsonlView.previews.openSavedCopy",
-        "title": "Open Saved Preview Copy"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.addSource",
-        "title": "JsonlView: Add Source",
-        "icon": "$(add)"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.authorizeAgent",
-        "title": "JsonlView: Connect Local Agent"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.source.files",
-        "title": "JsonlView: Add JSONL Files"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.source.folder",
-        "title": "JsonlView: Add Local Folder"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.source.paste",
-        "title": "JsonlView: Paste JSONL Source"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.source.authorizeDetected",
-        "title": "JsonlView: Authorize Detected Agent"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.sort",
-        "title": "JsonlView: Sort Sessions",
-        "icon": "$(sort-precedence)"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.removeSource",
-        "title": "JsonlView: Remove Agent Source",
-        "icon": "$(trash)"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.loadMore",
-        "title": "JsonlView: Load More Sessions",
-        "icon": "$(fold-down)"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.refresh",
-        "title": "JsonlView: Refresh Session Navigator",
-        "icon": "$(refresh)"
       },
       {
         "command": "jsonlView.sessionNavigator.open",
         "title": "JsonlView: Open Agent Sessions"
       },
       {
+        "command": "jsonlView.sessionNavigator.openSessionsWorkbench",
+        "title": "JsonlView: Open Agent Sessions Workbench",
+        "icon": "$(list-tree)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.collections.create",
+        "title": "JsonlView: Open Agent Sessions (deprecated: collections.create)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.openImportCanvas",
+        "title": "JsonlView: Open Agent Sessions (deprecated: openImportCanvas)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.collections.refresh",
+        "title": "JsonlView: Open Agent Sessions (deprecated: collections.refresh)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.enable",
+        "title": "JsonlView: Open Agent Sessions (deprecated: enable)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.settings",
+        "title": "JsonlView: Open Agent Sessions (deprecated: settings)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.addSource",
+        "title": "JsonlView: Open Agent Sessions (deprecated: addSource)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.authorizeAgent",
+        "title": "JsonlView: Open Agent Sessions (deprecated: authorizeAgent)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.source.files",
+        "title": "JsonlView: Open Agent Sessions (deprecated: source.files)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.source.folder",
+        "title": "JsonlView: Open Agent Sessions (deprecated: source.folder)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.source.paste",
+        "title": "JsonlView: Open Agent Sessions (deprecated: source.paste)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.source.authorizeDetected",
+        "title": "JsonlView: Open Agent Sessions (deprecated: source.authorizeDetected)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.sort",
+        "title": "JsonlView: Open Agent Sessions (deprecated: sort)"
+      },
+      {
+        "command": "jsonlView.sessionNavigator.refresh",
+        "title": "JsonlView: Open Agent Sessions (deprecated: refresh)"
+      },
+      {
         "command": "jsonlView.sessionNavigator.sortActivity",
-        "title": "JsonlView: Sort Sessions by Recent Activity"
+        "title": "JsonlView: Open Agent Sessions (deprecated: sortActivity)"
       },
       {
         "command": "jsonlView.sessionNavigator.sortCreated",
-        "title": "JsonlView: Sort Sessions by Created Time"
+        "title": "JsonlView: Open Agent Sessions (deprecated: sortCreated)"
       },
       {
         "command": "jsonlView.sessionNavigator.sortTitle",
-        "title": "JsonlView: Sort Sessions by Title"
+        "title": "JsonlView: Open Agent Sessions (deprecated: sortTitle)"
       },
       {
         "command": "jsonlView.sessionNavigator.addSourceFromClipboard",
-        "title": "JsonlView: Paste JSONL Source"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.openEntity",
-        "title": "Open in JsonlView"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.openEntityWith",
-        "title": "Open With JsonlView Data Studio"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.revealInFileExplorer",
-        "title": "Reveal in File Explorer"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.openInIntegratedTerminal",
-        "title": "Open in Integrated Terminal"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.copyPath",
-        "title": "Copy Path"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.copyRelativePath",
-        "title": "Copy Relative Path"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.openTimeline",
-        "title": "Open Timeline"
-      },
-      {
-        "command": "jsonlView.sessionNavigator.copySessionId",
-        "title": "Copy Session ID"
-      }
-    ],
-    "viewsContainers": {
-      "activitybar": [
-        {
-          "id": "jsonlViewSessionNavigator",
-          "title": "Agent Sessions",
-          "icon": "$(list-tree)"
-        }
-      ]
-    },
-    "views": {
-      "jsonlViewSessionNavigator": [
-        {
-          "id": "jsonlView.sourceDrop",
-          "name": "Collections"
-        },
-        {
-          "id": "jsonlView.sessionNavigator",
-          "name": "Agent Sessions"
-        }
-      ]
-    },
-    "viewsWelcome": [
-      {
-        "view": "jsonlView.sessionNavigator",
-        "when": "!config.jsonlView.sessionNavigator.enabled",
-        "contents": "Session Navigator is built in. Enable it to browse local Agent sources. Source authorization is separate.\n[Enable Session Navigator](command:jsonlView.sessionNavigator.enable)\n[Open Settings](command:jsonlView.sessionNavigator.settings)"
+        "title": "JsonlView: Open Agent Sessions (deprecated: addSourceFromClipboard)"
       }
     ],
     "menus": {
       "commandPalette": [
-        { "command": "jsonlView.sessionNavigator.collections.rename", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.delete", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.fileInto", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.addReference", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.openImportCanvas", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.unfile", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.open", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.alias", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.archive", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.restore", "when": "false" },
-        { "command": "jsonlView.sessionNavigator.collections.rebind", "when": "false" },
         {
           "command": "jsonlView.sendLastDiagnosticViaAcp",
           "when": "isWorkspaceTrusted"
-        }
-      ],
-      "view/title": [
-        { "command": "jsonlView.sessionNavigator.openImportCanvas", "when": "view == jsonlView.sourceDrop", "group": "navigation@1" },
-        { "command": "jsonlView.exportRawSource", "when": "view == jsonlView.sourceDrop", "group": "export@1" },
-        { "command": "jsonlView.exportRawRecords", "when": "view == jsonlView.sourceDrop", "group": "export@2" },
-        { "command": "jsonlView.recoverRawExport", "when": "view == jsonlView.sourceDrop", "group": "export@3" },
-        { "command": "jsonlView.sessionNavigator.collections.create", "when": "view == jsonlView.sourceDrop", "group": "collections@1" },
-        { "command": "jsonlView.sessionNavigator.collections.refresh", "when": "view == jsonlView.sourceDrop", "group": "collections@2" },
-        {
-          "command": "jsonlView.sessionNavigator.refresh",
-          "when": "view == jsonlView.sessionNavigator && config.jsonlView.sessionNavigator.enabled",
-          "group": "navigation@1"
         },
         {
-          "command": "jsonlView.sessionNavigator.addSource",
-          "when": "view == jsonlView.sessionNavigator && config.jsonlView.sessionNavigator.enabled",
-          "group": "navigation@2"
+          "command": "jsonlView.sessionNavigator.collections.create",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.openImportCanvas",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.collections.refresh",
+          "when": "false"
         },
         {
           "command": "jsonlView.sessionNavigator.enable",
-          "when": "view == jsonlView.sessionNavigator && !config.jsonlView.sessionNavigator.enabled",
-          "group": "settings@1"
+          "when": "false"
         },
         {
-          "command": "jsonlView.sessionNavigator.disable",
-          "when": "view == jsonlView.sessionNavigator && config.jsonlView.sessionNavigator.enabled",
-          "group": "settings@2"
+          "command": "jsonlView.sessionNavigator.settings",
+          "when": "false"
         },
         {
-          "command": "jsonlView.sessionNavigator.sort",
-          "when": "view == jsonlView.sessionNavigator",
-          "group": "navigation@3"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.sortActivity",
-          "when": "view == jsonlView.sessionNavigator",
-          "group": "sort@1"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.sortCreated",
-          "when": "view == jsonlView.sessionNavigator",
-          "group": "sort@2"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.sortTitle",
-          "when": "view == jsonlView.sessionNavigator",
-          "group": "sort@3"
+          "command": "jsonlView.sessionNavigator.addSource",
+          "when": "false"
         },
         {
           "command": "jsonlView.sessionNavigator.authorizeAgent",
-          "when": "view == jsonlView.sessionNavigator",
-          "group": "sources@1"
+          "when": "false"
         },
         {
-          "command": "jsonlView.diagnoseWebview",
-          "when": "view == jsonlView.sessionNavigator",
-          "group": "help@1"
+          "command": "jsonlView.sessionNavigator.source.files",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.source.folder",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.source.paste",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.source.authorizeDetected",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.sort",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.refresh",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.sortActivity",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.sortCreated",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.sortTitle",
+          "when": "false"
+        },
+        {
+          "command": "jsonlView.sessionNavigator.addSourceFromClipboard",
+          "when": "false"
         }
       ],
       "explorer/context": [
@@ -393,107 +330,11 @@
         }
       ],
       "editor/title": [
+        { "command": "jsonlView.sessionNavigator.openSessionsWorkbench", "when": "activeCustomEditorId == jsonlView.editor", "group": "navigation@1" },
         { "command": "jsonlView.exportRawSource", "when": "activeCustomEditorId == jsonlView.editor", "group": "export@1" },
         { "command": "jsonlView.exportRawRecords", "when": "activeCustomEditorId == jsonlView.editor", "group": "export@2" }
       ],
-      "view/item/context": [
-        { "command": "jsonlView.sessionNavigator.collections.addReference", "when": "view == jsonlView.sourceDrop && viewItem == jsonlView.collection", "group": "inline@1" },
-        { "command": "jsonlView.sessionNavigator.collections.rename", "when": "view == jsonlView.sourceDrop && viewItem == jsonlView.collection", "group": "collections@1" },
-        { "command": "jsonlView.sessionNavigator.collections.delete", "when": "view == jsonlView.sourceDrop && viewItem == jsonlView.collection", "group": "collections@2" },
-        { "command": "jsonlView.sessionNavigator.collections.open", "when": "view == jsonlView.sourceDrop && viewItem =~ /^jsonlView\\.collection\\.entry\\.(?:session|file|source)(?:\\.archived)?$/", "group": "navigation@1" },
-        { "command": "jsonlView.sessionNavigator.collections.fileInto", "when": "view == jsonlView.sourceDrop && viewItem =~ /^jsonlView\\.collection\\.entry\\./", "group": "collections@1" },
-        { "command": "jsonlView.sessionNavigator.collections.unfile", "when": "view == jsonlView.sourceDrop && viewItem =~ /^jsonlView\\.collection\\.entry\\./", "group": "collections@2" },
-        { "command": "jsonlView.sessionNavigator.collections.alias", "when": "view == jsonlView.sourceDrop && viewItem =~ /^jsonlView\\.collection\\.entry\\.(?:session|file|source)/", "group": "collections@3" },
-        { "command": "jsonlView.sessionNavigator.collections.archive", "when": "view == jsonlView.sourceDrop && viewItem == jsonlView.collection.entry.session", "group": "collections@4" },
-        { "command": "jsonlView.sessionNavigator.collections.restore", "when": "view == jsonlView.sourceDrop && viewItem =~ /^jsonlView\\.collection\\.entry\\.(?:session|unavailable)\\.archived$/", "group": "collections@4" },
-        { "command": "jsonlView.sessionNavigator.collections.rebind", "when": "view == jsonlView.sourceDrop && viewItem =~ /^jsonlView\\.collection\\.entry\\./", "group": "collections@5" },
-        { "command": "jsonlView.sessionNavigator.collections.fileInto", "when": "view == jsonlView.sessionNavigator && viewItem =~ /^jsonlView\\.sessionNavigator\\.(?:entity|source(?:\\.partial)?)$/", "group": "collections@1" },
-        {
-          "command": "jsonlView.previews.open",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.preview.temporary",
-          "group": "navigation@1"
-        },
-        {
-          "command": "jsonlView.previews.saveAs",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.preview.temporary",
-          "group": "inline@1"
-        },
-        {
-          "command": "jsonlView.previews.openSavedCopy",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.preview.savedCopy",
-          "group": "open@1"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.loadMore",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.source.partial",
-          "group": "inline@0"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.removeSource",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.source",
-          "group": "inline@1"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.revealInFileExplorer",
-          "when": "view == jsonlView.sessionNavigator && viewItem =~ /^jsonlView\\.sessionNavigator\\.source(?:\\.partial)?$/",
-          "group": "navigation@3"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.openInIntegratedTerminal",
-          "when": "view == jsonlView.sessionNavigator && viewItem =~ /^jsonlView\\.sessionNavigator\\.source(?:\\.partial)?$/",
-          "group": "navigation@4"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.copyPath",
-          "when": "view == jsonlView.sessionNavigator && viewItem =~ /^jsonlView\\.sessionNavigator\\.source(?:\\.partial)?$/",
-          "group": "copy@1"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.copyRelativePath",
-          "when": "view == jsonlView.sessionNavigator && viewItem =~ /^jsonlView\\.sessionNavigator\\.source(?:\\.partial)?$/",
-          "group": "copy@2"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.openEntity",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "navigation@1"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.openEntityWith",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "navigation@2"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.revealInFileExplorer",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "navigation@3"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.openInIntegratedTerminal",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "navigation@4"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.copyPath",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "copy@1"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.copyRelativePath",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "copy@2"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.copySessionId",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "copy@3"
-        },
-        {
-          "command": "jsonlView.sessionNavigator.openTimeline",
-          "when": "view == jsonlView.sessionNavigator && viewItem == jsonlView.sessionNavigator.entity",
-          "group": "timeline@1"
-        }
-      ]
+      "view/item/context": []
     },
     "customEditors": [
       {
@@ -513,6 +354,13 @@
     "configuration": {
       "title": "JsonlView",
       "properties": {
+        "jsonlView.executionPolicy": {
+          "type": "string",
+          "enum": ["production", "diagnostic", "benchmark"],
+          "default": "production",
+          "scope": "machine",
+          "description": "Select the execution policy for this extension host. Diagnostic OTLP requires separate machine authorization. Explicit production and benchmark disable OTLP. When this setting is unset, existing machine OTLP opt-ins are honored."
+        },
         "jsonlView.telemetry.otlp.enabled": {
           "type": "boolean",
           "default": false,
@@ -633,7 +481,7 @@
         "jsonlView.sessionNavigator.enabled": {
           "type": "boolean",
           "default": false,
-          "description": "Opt in to the read-only Agent Session Navigator. Standard Codex, Claude, and pi roots plus explicitly configured generic agent homes are detected; custom roots remain explicit."
+          "description": "Opt in to the read-only Agent Session Navigator. Standard Codex, Claude Code, Pi, and Kimi Code roots plus explicitly configured generic agent homes are detected; custom roots remain explicit. Discovery does not grant read access."
         },
         "jsonlView.sessionNavigator.hideArchivedCollectionSessions": {
           "type": "boolean",

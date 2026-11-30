@@ -28,7 +28,7 @@ export function profileColumns(profileId: string): readonly ColumnSpec[] {
     source: 'profile',
     width,
   });
-  if (profileId === 'generic') return [];
+  if (profileId === 'generic' || profileId === 'dataset') return [];
   if (profileId === 'opentelemetry') {
     return [
       column('eventKind', 'Signal', 88),

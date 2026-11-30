@@ -7,6 +7,8 @@ use memchr::memchr;
 use napi::bindgen_prelude::{Error, Status};
 use napi_derive::napi;
 
+use crate::ffi_boundary::{BoundaryStatus, boundary_error, guard};
+
 const DEFAULT_QUERY_LIMIT: u32 = 100;
 const MAX_QUERY_LIMIT: u32 = 4096;
 const DEFAULT_QUERY_BYTES: u32 = 1024 * 1024;
@@ -69,8 +71,8 @@ impl QueryError {
         }
     }
 
-    fn into_napi_error(self) -> Error {
-        Error::new(self.status(), format!("jsonl-query:{}", self.code()))
+    fn into_napi_error(self) -> Error<BoundaryStatus> {
+        boundary_error(self.status(), format!("jsonl-query:{}", self.code()))
     }
 }
 
@@ -97,31 +99,33 @@ struct QueryPage {
     truncation_reason: Option<&'static str>,
 }
 
-#[napi(js_name = "queryRecords")]
+#[napi(js_name = "queryRecords", catch_unwind)]
 pub fn query_records(
     source_path: String,
     start_ordinal: Option<String>,
     limit: Option<u32>,
     max_bytes: Option<u32>,
-) -> napi::Result<String> {
-    query_file(
-        &source_path,
-        start_ordinal.as_deref().unwrap_or("0"),
-        limit.unwrap_or(DEFAULT_QUERY_LIMIT),
-        max_bytes.unwrap_or(DEFAULT_QUERY_BYTES),
-    )
-    .map_err(QueryError::into_napi_error)
+) -> napi::Result<String, BoundaryStatus> {
+    guard(|| {
+        query_file(
+            &source_path,
+            start_ordinal.as_deref().unwrap_or("0"),
+            limit.unwrap_or(DEFAULT_QUERY_LIMIT),
+            max_bytes.unwrap_or(DEFAULT_QUERY_BYTES),
+        )
+        .map_err(QueryError::into_napi_error)
+    })
 }
 
 /// Compatibility alias for callers that use the query operation name rather
 /// than the record-page name. Both methods share the same bounded contract.
-#[napi(js_name = "queryJsonl")]
+#[napi(js_name = "queryJsonl", catch_unwind)]
 pub fn query_jsonl(
     source_path: String,
     start_ordinal: Option<String>,
     limit: Option<u32>,
     max_bytes: Option<u32>,
-) -> napi::Result<String> {
+) -> napi::Result<String, BoundaryStatus> {
     query_records(source_path, start_ordinal, limit, max_bytes)
 }
 
@@ -300,7 +304,9 @@ fn read_line_bounded<R: BufRead>(
 }
 
 fn content_length(line: &[u8]) -> usize {
-    let without_lf = line.strip_suffix(b"\n").unwrap_or(line);
+    let Some(without_lf) = line.strip_suffix(b"\n") else {
+        return line.len();
+    };
     without_lf
         .strip_suffix(b"\r")
         .map_or(without_lf.len(), |value| value.len())
@@ -444,6 +450,76 @@ mod tests {
         assert_eq!(page.records[1].raw, "last");
         assert!(!page.truncated);
         assert_eq!(page.next_ordinal, None);
+    }
+
+    #[test]
+    fn preserves_raw_eof_bytes_and_only_removes_lf_or_crlf_delimiters() {
+        let cases: &[(&[u8], &[&str])] = &[
+            (b"{\"a\":1}\n", &["{\"a\":1}"]),
+            (b"{\"a\":1}\r\n", &["{\"a\":1}"]),
+            (b"{\"a\":1}\r", &["{\"a\":1}\r"]),
+            (b"{\"a\":1}", &["{\"a\":1}"]),
+            (b"", &[]),
+            (b"\n", &[""]),
+            (b"\r\n", &[""]),
+            (b"\r", &["\r"]),
+            (b"\r\r\n", &["\r"]),
+            (
+                "\n{\"é\":\"雪\"}\r\n \t{\"a\":1}\r\r".as_bytes(),
+                &["", "{\"é\":\"雪\"}", " \t{\"a\":1}\r\r"],
+            ),
+        ];
+        for &(input, expected) in cases {
+            let page = query_reader(
+                BufReader::with_capacity(8, Cursor::new(input)),
+                snapshot(),
+                0,
+                100,
+                1024,
+            )
+            .expect("raw physical records");
+            assert_eq!(page.records.len(), expected.len(), "{input:?}");
+            let mut start = 0;
+            for (ordinal, (record, raw)) in page.records.iter().zip(expected).enumerate() {
+                assert_eq!(record.ordinal, ordinal as u64);
+                assert_eq!(record.start_byte, start as u64);
+                assert_eq!(record.end_byte, (start + raw.len()) as u64);
+                assert_eq!(record.raw, *raw);
+                assert_eq!(&input[start..start + raw.len()], raw.as_bytes());
+                start += raw.len();
+                if input.get(start..start + 2) == Some(b"\r\n") {
+                    start += 2;
+                } else if input.get(start) == Some(&b'\n') {
+                    start += 1;
+                }
+            }
+            assert_eq!(start, input.len());
+            assert!(!page.truncated);
+            assert_eq!(page.next_ordinal, None);
+        }
+    }
+
+    #[test]
+    fn charges_eof_carriage_return_to_byte_budget_and_preserves_continuation() {
+        let input = b"{}\r\n{\"a\":1}\r";
+        let first = query_reader(Cursor::new(input), snapshot(), 0, 1, 100).expect("first page");
+        assert_eq!(first.next_ordinal, Some(1));
+        assert_eq!(first.truncation_reason, Some("page-limit"));
+        let bounded = query_reader(Cursor::new(input), snapshot(), 0, 100, 9)
+            .expect("page before EOF record");
+        assert_eq!(bounded.records.len(), 1);
+        assert_eq!(bounded.next_ordinal, Some(1));
+        assert_eq!(bounded.truncation_reason, Some("max-bytes"));
+        assert_eq!(
+            query_reader(Cursor::new(input), snapshot(), 1, 1, 7),
+            Err(QueryError::RecordExceedsByteBudget)
+        );
+        let last = query_reader(Cursor::new(input), snapshot(), 1, 1, 8).expect("EOF record");
+        assert_eq!(last.records[0].start_byte, 4);
+        assert_eq!(last.records[0].end_byte, 12);
+        assert_eq!(last.records[0].raw, "{\"a\":1}\r");
+        assert!(!last.truncated);
+        assert_eq!(last.next_ordinal, None);
     }
 
     #[test]

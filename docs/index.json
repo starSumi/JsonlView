@@ -38,8 +38,8 @@
       "revisit": "when source refresh or follow semantics change",
       "rollback": "supersede ADR-002 and restore prior lifecycle behavior",
       "summary": "ADR-002: Generations And Follow Handoff",
-      "bytes": 7525,
-      "sha256": "a85b54acb80f71e5f11bba222d92835f91d750b77850c294bcc7e5c6deb5e496"
+      "bytes": 9238,
+      "sha256": "d59166468c46f11252be383a425ba1f3351674cfe98338e5747ec2d87641807e"
     },
     {
       "id": "003-native-acceleration",
@@ -361,8 +361,8 @@
       "revisit": "when query or keyboard ownership changes",
       "rollback": "restore the prior interaction owner",
       "summary": "ADR-019: Webview Query Ownership and Keyboard Interaction",
-      "bytes": 4906,
-      "sha256": "9a9699d983a5b3ca0ba4eaf833a9a0ea44d52379d89bba8e7772734c9e576905"
+      "bytes": 6973,
+      "sha256": "aad5210a3e8ddefca3744e58a9095001eabf2706f0927114927e13ac9c338f7a"
     },
     {
       "id": "020-read-only-indexing-status-strip",
@@ -670,8 +670,8 @@
       "revisit": "before widening signals, dimensions, transport, or destination policy",
       "rollback": "remove the OTLP settings, composite sink integration, and SDK dependencies; retain local query diagnostics",
       "summary": "ADR-034: Opt-In OTLP Observability Boundary",
-      "bytes": 19613,
-      "sha256": "88a8bea012b95850f644e51ae91c862095ebba01502a5a8db61c3dc075af7c93"
+      "bytes": 19982,
+      "sha256": "99b8d9c01e78b66bd0be3101b52f1931512557eb32cf3f229927fd00cf32a8c9"
     },
     {
       "id": "035-architecture-decomposition-and-toolchain-ownership",
@@ -922,8 +922,8 @@
       "revisit": "when runtime bundles, build inputs or epoch semantics change",
       "rollback": "revert identity distribution while retaining request correlation",
       "summary": "ADR-047: Execution Identity and Request Correlation",
-      "bytes": 9268,
-      "sha256": "182777993ff5184635edded223c4c3cc888a3d3a1ad59d3a684cb543739ac77e"
+      "bytes": 9843,
+      "sha256": "3905f9e9cdfb2cffa211b7b022567607b4bf3faab4098f4b81e10d49ef0a9ab0"
     },
     {
       "id": "048-bounded-conversation-and-dataset-scenes",
@@ -942,8 +942,8 @@
       "revisit": "when projection budgets or dataset observation semantics change",
       "rollback": "disable the optional projections and retain the physical record table",
       "summary": "ADR-048: Bounded Conversation and Dataset Scenes",
-      "bytes": 7301,
-      "sha256": "2436569e9d0f6d3a0cbabba7068a2740966b82582c04fe5b850bca651fab4e2b"
+      "bytes": 13399,
+      "sha256": "a288ae299c35fe5da63f6bea66115a01816e2a8d83e1ab083d4456aeeb64a0cb"
     },
     {
       "id": "049-shared-protocol-wire-registry",
@@ -1263,7 +1263,7 @@
       "path": "docs/decisions/064-independent-collections-board.md",
       "title": "Independent Collections Metadata Board",
       "kind": "decision",
-      "status": "accepted",
+      "status": "superseded",
       "owner": "product",
       "tags": [
         "collections",
@@ -1272,14 +1272,14 @@
         "native-ui"
       ],
       "evidence": [
-        "source:src/experimental/session-navigator/collections-tree-provider.ts",
-        "source:test/experimental/collections-store.test.ts"
+        "source:src/experimental/session-navigator/collections-metadata-service.ts",
+        "test:test/experimental/collections-store.test.ts"
       ],
       "revisit": "when adding a collection reference kind or changing native view/source authorization boundaries",
       "rollback": "revert the scoped feature while retaining collection metadata and all source/provider data",
       "summary": "ADR-064: Independent Collections Metadata Board",
-      "bytes": 9438,
-      "sha256": "ebeedd8b0b38c0a1232db93bd1805e33bad52008e714655bc3e4641b150190db"
+      "bytes": 9919,
+      "sha256": "a5b8d5b08c1c7d3504d4c710b2b73501a1c9764fd4d91badf62194f6a57ea57c"
     },
     {
       "id": "065-opportunistic-session-work-and-read-diagnostics",
@@ -1320,8 +1320,8 @@
       "revisit": "when a supported producer format changes or cold continuation and storage workloads justify a persistent index",
       "rollback": "disable trajectory tool and resource registration, preserve the physical query tool, and revert the additive scanner and contracts together",
       "summary": "ADR-066: Bounded Trajectory Query Contract",
-      "bytes": 8587,
-      "sha256": "adb08ff843357fdd37efeee293bbb42da5397a24607492d1b3f9744902e825cd"
+      "bytes": 9044,
+      "sha256": "91b9b56ab4e59e71eb21461ca346254955cd8a3a974208a41ebe64ff316d4a63"
     },
     {
       "id": "067-correlated-internal-reveal",
@@ -1341,8 +1341,8 @@
       "revisit": "when reveal gains an external bridge, concurrent viewers, or an observed virtualizer incompatibility",
       "rollback": "revert the correlated reveal protocol, handoff, and UI consumers together; no persistent migration exists",
       "summary": "ADR-067: Correlated internal reveal and DOM confirmation",
-      "bytes": 5333,
-      "sha256": "8c9d3336201d2aeec1ed4fd309f9c80819ce813310fcf2b4acd86ea9921fd3a7"
+      "bytes": 5924,
+      "sha256": "67d9415bbd6c67a3d8f4f3e4cff34e7d684633a9cccede32ecd197f5d8cc3b44"
     },
     {
       "id": "068-bounded-read-only-record-text",
@@ -1768,8 +1768,211 @@
       "revisit": "when changing Save As follow-up actions, exact-file authorization, or Collection reference semantics",
       "rollback": "remove the post-save listener and filing flow while retaining the verified Save As action and saved-copy availability",
       "summary": "ADR-087: Save As and Collection Onboarding",
-      "bytes": 5185,
-      "sha256": "f52a107afcb4806bd52dbb5d30f56b138a72fec2d0daa23e71d5dfbbe39f3479"
+      "bytes": 6696,
+      "sha256": "0d4816bf2e469c6be60eada92b5d6e6db0a3d522d9014c0df4bab549cd8970bf"
+    },
+    {
+      "id": "088-v3-studio-host-and-material-boundaries",
+      "path": "docs/decisions/088-v3-studio-host-and-material-boundaries.md",
+      "title": "V3 Studio Host and Material Boundaries",
+      "kind": "decision",
+      "status": "proposed",
+      "owner": "product",
+      "tags": [
+        "architecture",
+        "app-shell",
+        "host",
+        "history",
+        "recovery"
+      ],
+      "evidence": [
+        "source:src/application/ports/session.ts",
+        "source:src/extension/document-controller.ts",
+        "source:src/webview/protocol-client.ts",
+        "source:src/infrastructure/navigator/collections-store.ts"
+      ],
+      "revisit": "before first-slice implementation and before Studio wire, durable writes, store migration or standalone delivery",
+      "rollback": "leave existing runtime in place; preserve all source files, saved copies, grants, journals and recovery data",
+      "summary": "ADR-088: V3 Studio Host and Material Boundaries",
+      "bytes": 6539,
+      "sha256": "494bf47fe6dede818f9ef9eb95a46d717b6c8a1c927113154186658e7eb1e72c"
+    },
+    {
+      "id": "089-material-history-storage-and-recovery",
+      "path": "docs/decisions/089-material-history-storage-and-recovery.md",
+      "title": "Material History Storage and Recovery",
+      "kind": "decision",
+      "status": "accepted",
+      "owner": "product",
+      "tags": [
+        "history",
+        "storage",
+        "recovery",
+        "save-as"
+      ],
+      "evidence": [
+        "source:src/extension/materials/native-service.ts",
+        "source:src/extension/materials/lock-capability-probe.ts",
+        "test:test/extension/materials/native-service.test.ts",
+        "test:test/extension/materials/sqlite-store.test.ts",
+        "test:test/extension/materials/lock-capability-probe.test.ts"
+      ],
+      "revisit": "before exposing material deletion, cleanup, continuation, migration, or broader filesystem support",
+      "rollback": "disable new material writes while preserving the database, blobs, unresolved operations, source references, saved destinations, and Collections state",
+      "summary": "ADR-089: Material History Storage and Recovery",
+      "bytes": 28814,
+      "sha256": "3fa9068a14eb13cf66618195257fd08d8facccec15aaccf8482cf0123d89edcc"
+    },
+    {
+      "id": "090-fixed-session-and-detail-rails",
+      "path": "docs/decisions/090-fixed-session-and-detail-rails.md",
+      "title": "Fixed Session and Detail Rails",
+      "kind": "decision",
+      "status": "accepted",
+      "owner": "product",
+      "tags": [
+        "app-shell",
+        "detail",
+        "host",
+        "protocol",
+        "sessions"
+      ],
+      "evidence": [
+        "source:src/extension/extension.ts",
+        "source:src/webview/App.tsx",
+        "test:test/extension/editor-startup.test.ts",
+        "test:test/shared/transport.test.ts",
+        "test:test/webview/app-column-projection.test.tsx"
+      ],
+      "revisit": "if VS Code custom editor tab identity or view-container visibility semantics change",
+      "rollback": "remove the additive open-intent route and restore prior header controls while preserving the existing V3 drawer and NAVIGATOR_VISIBILITY contract",
+      "summary": "ADR-090: Fixed Session and Detail Rails",
+      "bytes": 4196,
+      "sha256": "b793f97d5f235b594ddf6285720e58dd6dd7e83cb4ed382b32c385a217940c06"
+    },
+    {
+      "id": "091-session-catalog-and-mcp-operations",
+      "path": "docs/decisions/091-session-catalog-and-mcp-operations.md",
+      "title": "Bounded Session Catalog and MCP Operations",
+      "kind": "decision",
+      "status": "accepted",
+      "owner": "product",
+      "tags": [
+        "mcp",
+        "authorization",
+        "session-catalog",
+        "operations",
+        "native"
+      ],
+      "evidence": [
+        "source:packages/mcp-server/src/session-catalog",
+        "source:src/extension/mcp/register-session-tools.ts",
+        "source:native/jsonl-core/src/metadata_path_lease.rs",
+        "test/infrastructure/session-catalog",
+        "test/extension/mcp/session-tools-adapter.test.ts",
+        "test/extension/mcp/register-session-tools.test.ts",
+        "packages/mcp-server/test/session-stdio.test.mjs"
+      ],
+      "revisit": "when qualifying another OS/filesystem, active WAL storage, provider schema, or an external Host-owned MCP transport",
+      "rollback": "remove session tool registrations, commands and Ops view; stop the owners to revoke grants and cursors; retain legacy file tools and provider files",
+      "summary": "ADR-091: Bounded Session Catalog and MCP Operations",
+      "bytes": 11391,
+      "sha256": "0f158ce4bc34ee4ec6fa72437965b7357875d54b127eaf60ddc915ce668f641b"
+    },
+    {
+      "id": "092-sessions-spa-and-activitybar-lifecycle",
+      "path": "docs/decisions/092-sessions-spa-and-activitybar-lifecycle.md",
+      "title": "Sessions SPA and Activity Bar Lifecycle",
+      "kind": "decision",
+      "status": "accepted",
+      "owner": "product",
+      "tags": [
+        "sessions",
+        "webview",
+        "host-lifecycle",
+        "authorization",
+        "compatibility"
+      ],
+      "evidence": [
+        "source:package.json",
+        "source:config/release-targets.json",
+        "source:src/extension/extension.ts",
+        "source:src/extension/views/sessions-workbench-provider.ts",
+        "source:src/experimental/session-navigator/embedded-sessions.ts",
+        "source:src/experimental/session-navigator/session-navigator-service.ts",
+        "source:src/shared/contracts/studio-sessions.ts",
+        "test:test/experimental/embedded-sessions.test.ts",
+        "test:test/experimental/session-navigator-lifecycle.test.ts",
+        "test:test/experimental/session-navigator-manifest.test.ts",
+        "test:test/extension/views/sessions-workbench-provider.test.ts",
+        "test:test/extension/editor-startup.test.ts"
+      ],
+      "revisit": "when VS Code changes custom-editor tab identity or view visibility lifecycle, or Host acceptance shows the route or consumer lifecycle is ambiguous",
+      "rollback": "revert the direct-entry amendment explicitly if needed, preserving command IDs, source grants, settings, metadata and the read-only catalog owner",
+      "summary": "ADR-092: Sessions SPA and Activity Bar Lifecycle",
+      "bytes": 49771,
+      "sha256": "b906c4e52f4f8540d5f6ba62467a85f4e4d1772889031bd1d89e80fa55e5a4a7"
+    },
+    {
+      "id": "093-persistent-studio-reader-attachments",
+      "path": "docs/decisions/093-persistent-studio-reader-attachments.md",
+      "title": "Persistent Studio and Reader Attachments",
+      "kind": "decision",
+      "status": "accepted",
+      "owner": "product",
+      "tags": [
+        "sessions",
+        "studio",
+        "reader",
+        "host-lifecycle",
+        "authorization",
+        "compatibility"
+      ],
+      "evidence": [
+        "source:src/extension/extension.ts",
+        "source:src/extension/views/sessions-workbench-provider.ts",
+        "source:src/extension/views/studio-reader-attachments.ts",
+        "source:src/experimental/session-navigator/session-navigator-service.ts",
+        "source:src/shared/contracts/studio-reader.ts",
+        "source:src/webview/features/studio-reader/runtime.ts",
+        "test:test/extension/views/sessions-workbench-provider.test.ts",
+        "test:test/experimental/session-navigator-lifecycle.test.ts",
+        "test:test/shared/studio-reader.test.ts",
+        "test:test/webview/studio-reader-runtime.test.ts"
+      ],
+      "revisit": "when Studio ownership, attachment bounds, visibility recovery or explicit operation targets change",
+      "rollback": "revert the persistent Studio integration to the preceding C14 native/embedded reader behavior without migrating files, source grants, settings or metadata",
+      "summary": "ADR-093: Persistent Studio and Reader Attachments",
+      "bytes": 28009,
+      "sha256": "27d0ddaf7ce769e732f923081d3343329d79b8f02cf7b6501db72fda3772d656"
+    },
+    {
+      "id": "094-bounded-query-and-operations-workbenches",
+      "path": "docs/decisions/094-bounded-query-and-operations-workbenches.md",
+      "title": "Bounded Query and Operations Workbenches",
+      "kind": "decision",
+      "status": "accepted",
+      "owner": "product",
+      "tags": [
+        "query",
+        "operations",
+        "webview",
+        "host-lifecycle",
+        "authorization"
+      ],
+      "evidence": [
+        "source:src/webview/features/record-query",
+        "source:src/webview/features/operations-console",
+        "source:src/extension/operations-configuration.ts",
+        "test:test/webview/query-workbench-integration.test.ts",
+        "test:test/webview/operations-configuration-lifecycle.test.ts",
+        "test:test/extension/document-controller.test.ts"
+      ],
+      "revisit": "when adding query syntax, a configuration key, an executable Operations action or a different reader lifetime",
+      "rollback": "revert workbench, bridge and composition together; retain literal search, MCP Operations, source files and settings",
+      "summary": "ADR-094: Bounded Query and Operations Workbenches",
+      "bytes": 4974,
+      "sha256": "0a271ac5177bf0784bb25c4636899c57576b068b29e0a3a8d3d1655feaba15d2"
     },
     {
       "id": "2026-11-09-agent-integration-adapters",
@@ -1812,6 +2015,56 @@
       "sha256": "12004c5312ad2953f737390439b39579cb0602ed361ef56e2673252b9ed0ab15"
     },
     {
+      "id": "app-shell-acceptance",
+      "path": "docs/designs/app-shell-acceptance.md",
+      "title": "AppShell v0.3.0 Acceptance Checklist",
+      "kind": "design",
+      "status": "proposed",
+      "owner": "product",
+      "tags": [
+        "acceptance",
+        "accessibility",
+        "app-shell",
+        "history",
+        "intake",
+        "validation"
+      ],
+      "evidence": [
+        "design-receipt:appshell-prototype-1-attempt-3"
+      ],
+      "revisit": "after contract review and for every changed installation candidate",
+      "rollback": "restore the prior shell candidate while retaining user files, source grants and recoverable history data",
+      "x-priority": "P1",
+      "summary": "AppShell v0.3.0 验收清单",
+      "bytes": 10975,
+      "sha256": "dfc3745f9bd0c8fdc58711f38b93d377df7cc6da562ceaf71e9bdcc468d39c81"
+    },
+    {
+      "id": "app-shell-milestone",
+      "path": "docs/designs/app-shell-milestone.md",
+      "title": "AppShell v0.3.0 Milestone Plan",
+      "kind": "design",
+      "status": "proposed",
+      "owner": "product",
+      "tags": [
+        "accessibility",
+        "app-shell",
+        "history",
+        "intake",
+        "navigator",
+        "webview"
+      ],
+      "evidence": [
+        "design-receipt:appshell-prototype-1-attempt-3"
+      ],
+      "revisit": "before implementation and whenever intake identity, persistence or source authorization changes",
+      "rollback": "restore the prior shell and command composition while preserving originals, saved copies and recoverable material metadata",
+      "x-priority": "P1",
+      "summary": "AppShell v0.3.0 Milestone Plan",
+      "bytes": 19439,
+      "sha256": "24fd72b11b887982d2bdd354f136385d41815a5d5af4828d2da7128eacbf528e"
+    },
+    {
       "id": "architecture-v2-roadmap",
       "path": "docs/architecture-v2-roadmap.md",
       "title": "JsonlView V2 Architecture Roadmap",
@@ -1830,8 +2083,8 @@
       "revisit": "when a V2 capability passes its stage gate or a plane boundary changes",
       "rollback": "disable the capability and retain the portable read-only path",
       "summary": "JsonlView V2 Architecture Roadmap",
-      "bytes": 4907,
-      "sha256": "007b0d534c7ed5c89e3979dfa098c78b775e3d1690ade3e531e23cd6dd9a50f4"
+      "bytes": 6385,
+      "sha256": "40238165ff3e751b5c828ea63bdcd7ad69d03d9725f2c48b7c9adbc059ca9375"
     },
     {
       "id": "continuous-improvement",
@@ -1851,6 +2104,25 @@
       "summary": "Continuous improvement loop",
       "bytes": 5884,
       "sha256": "15403d83d5c5854a59d640731dc76ec0e82b4bbfc254dfd619adc558f716b81d"
+    },
+    {
+      "id": "dataset-intake",
+      "path": "docs/dataset-intake.md",
+      "title": "Dataset Intake Tools",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "datasets",
+        "jsonl",
+        "provenance"
+      ],
+      "evidence": [],
+      "revisit": "when intake formats or source authority change",
+      "rollback": "remove the README link and checkout tools, then regenerate docs/index.json",
+      "summary": "Dataset Intake Tools",
+      "bytes": 3523,
+      "sha256": "039b7af01e7d2cf457eae36997725873828a0768d78ec9f990321044ee2a748c"
     },
     {
       "id": "dataset-observations",
@@ -1888,8 +2160,8 @@
       "revisit": "when the decision record topology changes",
       "rollback": "restore the previous decision index",
       "summary": "JsonlView Decisions",
-      "bytes": 12891,
-      "sha256": "5ddcc9559c2cc31d1a90ca5c8e49ef44a83642e33811d2d3f60aab59e22384b7"
+      "bytes": 14477,
+      "sha256": "3e5847d321b32b8bf6c9dd9680bb99f7d72d542cbd0f3b01df79f602d6a4883c"
     },
     {
       "id": "docs-index",
@@ -1907,8 +2179,27 @@
       "revisit": "when the documentation topology changes",
       "rollback": "remove this catalog entry in a reviewed metadata migration",
       "summary": "Product Documentation",
-      "bytes": 6115,
-      "sha256": "067a23fee85dd4366d5bdba252601cee7315d5f8a3e30c25b2577d0de9b1df0d"
+      "bytes": 7499,
+      "sha256": "9bc8fd369d92b2dbe85d0c659bcaa9bc31558a435094b9f244fa2f77729cb576"
+    },
+    {
+      "id": "faq",
+      "path": "docs/troubleshooting/faq.md",
+      "title": "Frequently Asked Questions",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "faq",
+        "troubleshooting",
+        "common-questions"
+      ],
+      "evidence": [],
+      "revisit": "when new common questions emerge from user feedback",
+      "rollback": "archive outdated questions as features change",
+      "summary": "Frequently Asked Questions",
+      "bytes": 5029,
+      "sha256": "8128649d386a6544c36f878712d7d4cd23d729e3b85cc6b0c6051c7e489fc0a9"
     },
     {
       "id": "format-and-profile-boundaries",
@@ -1928,6 +2219,26 @@
       "summary": "Format and profile boundaries",
       "bytes": 13384,
       "sha256": "0beba73c379f280b751d6451402de2a58ce697ae37e4cb5ee78b19f1fae39da0"
+    },
+    {
+      "id": "import-source",
+      "path": "docs/features/import-source.md",
+      "title": "Import Source Guide",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "features",
+        "import",
+        "source-entry",
+        "workflow"
+      ],
+      "evidence": [],
+      "revisit": "when the import workflow or authorization flow changes",
+      "rollback": "archive if the Import Source interface is replaced",
+      "summary": "Import Source Guide",
+      "bytes": 4219,
+      "sha256": "597acab8d4031e22cccb3626d626a11f7894f425d791b55b250e304598a11842"
     },
     {
       "id": "kimi-format-profile",
@@ -1965,8 +2276,8 @@
       "revisit": "when the marketplace publication contract changes",
       "rollback": "stop promotion and use the prior release runbook",
       "summary": "Visual Studio Marketplace publication",
-      "bytes": 6033,
-      "sha256": "8a50809b4fdc9cce1cd0c5b60bbb9cf8b1abb3909fb03b37c682b49b0be8a56d"
+      "bytes": 6346,
+      "sha256": "24c700ec91a48f0d3ff92a50dbaeff659a080a7945b0aebeaa0b07d5c8aaf04a"
     },
     {
       "id": "mcp-local-plan",
@@ -2034,7 +2345,7 @@
       "path": "docs/designs/navigator-collections.md",
       "title": "Navigator Collections Overview",
       "kind": "design",
-      "status": "accepted",
+      "status": "superseded",
       "owner": "product",
       "tags": [
         "collections",
@@ -2043,20 +2354,20 @@
         "persistence"
       ],
       "evidence": [
-        "decision:ADR-064",
-        "source-contract:collections-tree-provider",
+        "decision:ADR-092",
+        "source:src/experimental/session-navigator/collections-metadata-service.ts",
         "test-contract:collections-store"
       ],
       "revisit": "when collection metadata ownership, source-qualified references, intake, or the independent Navigator view boundaries change",
       "rollback": "revert the implemented Collections slice while preserving source/provider data and retaining owned collection metadata for recovery",
       "x-priority": "P1",
-      "x-freshness": "current",
+      "x-freshness": "stale",
       "x-review-cadence": "at each collection identity, persistence, intake, or Navigator ownership contract change",
       "x-last-reviewed": "2026-11-06",
       "x-supersedes": "docs/archive/navigator-collections-20261031/navigator-collections-pre-split.md",
       "summary": "Navigator Collections Overview",
-      "bytes": 8124,
-      "sha256": "727235f66ad1ae8ae77542f28726f0459295b2323763d8e605e169b20808003a"
+      "bytes": 8552,
+      "sha256": "6fe16c33bf67de686423a619cde65d55e54b35a53e0d21e8c85d4a408938d07a"
     },
     {
       "id": "navigator-collections-20261031-index",
@@ -2089,7 +2400,7 @@
       "path": "docs/designs/navigator-collections-actions.md",
       "title": "Navigator Collections VS Code Actions and Context Menus",
       "kind": "design",
-      "status": "proposed",
+      "status": "superseded",
       "owner": "product",
       "tags": [
         "actions",
@@ -2106,12 +2417,12 @@
       "revisit": "before implementation and when provider identity or persistence contracts change",
       "rollback": "withdraw the proposal and retain the source-preserving metadata boundary",
       "x-priority": "P1",
-      "x-freshness": "current",
+      "x-freshness": "stale",
       "x-review-cadence": "before implementation and at each contract change",
       "x-last-reviewed": "2026-11-10",
-      "summary": "Current implementation boundary (2026-11-10)",
-      "bytes": 19540,
-      "sha256": "a2b6b95216471cbfe49c548b6402c608a1b0cdebb14e94ff6bfa45b26412119b"
+      "summary": "> Historical design. [ADR-092](../decisions/092-sessions-spa-and-activitybar-lifecycle.md) > supersedes the native TreeView, title/context-menu and intake placement > decisions below. The SPA left pane is the sole business UI; its direct-entry > amendment retires the native Ac...",
+      "bytes": 19726,
+      "sha256": "134b030e471b31fb6f35a60e6a1153fc5b23ca81e6b9efdab24b53da8977aae5"
     },
     {
       "id": "navigator-collections-contracts",
@@ -2281,8 +2592,8 @@
       "revisit": "when a public distribution target changes",
       "rollback": "revert the runbook change and retain the old gate",
       "summary": "Promotion Runbook",
-      "bytes": 7722,
-      "sha256": "bfbf7cf764806220f5f1d03fba2942197a1cd3500c7b44bd4e326bf5eddd7083"
+      "bytes": 14039,
+      "sha256": "7e8d4739b0aaa5433963de952e6c9ee748369a2163616ece838f7170909233d8"
     },
     {
       "id": "query-studio-and-navigator",
@@ -2302,8 +2613,27 @@
       "revisit": "when a queued interaction or native Navigator composition is accepted",
       "rollback": "restore the previous header composition and retain physical sources",
       "summary": "Query Studio and Navigator interaction contract",
-      "bytes": 16773,
-      "sha256": "89c7751ec5b86a51b123a332f1fe89e983f29740e5cf1f5f7ce21a5ba0b2226d"
+      "bytes": 18394,
+      "sha256": "02d9a1e93561972ac9191306bde98bfcb57d97ca59286f58ea283c3f9630cc0c"
+    },
+    {
+      "id": "quick-start",
+      "path": "docs/getting-started/quick-start.md",
+      "title": "Quick Start Guide",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "tutorial",
+        "getting-started",
+        "quick-start"
+      ],
+      "evidence": [],
+      "revisit": "when the core user workflow changes",
+      "rollback": "archive this guide if the workflow is superseded",
+      "summary": "Quick Start Guide",
+      "bytes": 3431,
+      "sha256": "74e175e71aa9e7ac82c713a4c7dbd6321d298ed99a71c1013cdbef45247fdac7"
     },
     {
       "id": "rust-engineering-rules",
@@ -2347,6 +2677,124 @@
       "sha256": "a3c95a60fa2285882bf29774858ba6fe659e52398758245d5df986a9c60e86c6"
     },
     {
+      "id": "settings-reference",
+      "path": "docs/configuration/settings-reference.md",
+      "title": "Configuration Settings Reference",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "configuration",
+        "settings",
+        "reference"
+      ],
+      "evidence": [],
+      "revisit": "when new settings are added or defaults change",
+      "rollback": "update this reference when settings are deprecated",
+      "summary": "Configuration Settings Reference",
+      "bytes": 7619,
+      "sha256": "5d014fd787cfaab3c2f25e4c2c092911935844b2a10bdd887121a2b7940a8376"
+    },
+    {
+      "id": "showcase",
+      "path": "docs/showcase.md",
+      "title": "JsonlView Showcase",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "showcase",
+        "workflows",
+        "agent-sessions",
+        "operational-data",
+        "datasets",
+        "evidence"
+      ],
+      "evidence": [],
+      "revisit": "when reviewed real-data captures or the demonstrated product revision change",
+      "rollback": "remove the showcase links and document, then regenerate docs/index.json",
+      "summary": "JsonlView Showcase",
+      "bytes": 14298,
+      "sha256": "f7c47da0dba91d238c5807fb479301ee49b392e8248dc92be1acbb053984cfed"
+    },
+    {
+      "id": "showcase-steel-energy",
+      "path": "docs/showcase-steel-energy.md",
+      "title": "Steel Energy Dataset Use Case",
+      "kind": "guide",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "showcase",
+        "datasets",
+        "generic-dataset",
+        "energy",
+        "provenance"
+      ],
+      "evidence": [],
+      "revisit": "when combined runtime qualification or a current-host capture is reviewed",
+      "rollback": "remove the steel guide, links and reviewed asset directory, then regenerate docs/index.json",
+      "summary": "Steel Energy Dataset Use Case",
+      "bytes": 6873,
+      "sha256": "3898a10f442b490badf0057956557097a69da29a6198f6702bb68260a892e15d"
+    },
+    {
+      "id": "studio-chrome-inspector-plan",
+      "path": "docs/designs/studio-chrome-inspector-plan.md",
+      "title": "Single Studio Chrome and Inspector Implementation Plan",
+      "kind": "design",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "studio",
+        "app-shell",
+        "inspector",
+        "reader",
+        "accessibility"
+      ],
+      "evidence": [
+        "source:src/webview/sessions-workbench.tsx",
+        "source:src/webview/App.tsx",
+        "source:src/webview/features/studio-reader/StudioReader.tsx",
+        "source:src/extension/views/studio-reader-attachments.ts",
+        "decision:093-persistent-studio-reader-attachments"
+      ],
+      "revisit": "when presentation placement needs document data or changes attachment lifetime",
+      "rollback": "revert this presentation integration and its tests together; preserve source files, grants, metadata and native document routing",
+      "summary": "Single Studio Chrome and Inspector Implementation Plan",
+      "bytes": 14824,
+      "sha256": "2c0a413fbe71fd067568c36150568d75da3a7e34d996a6e63751ce63ef40dc3e"
+    },
+    {
+      "id": "studio-workspace-tabs",
+      "path": "docs/designs/studio-workspace-tabs.md",
+      "title": "Studio Resource Workspaces",
+      "kind": "design",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "app-shell",
+        "sessions",
+        "collections",
+        "previews",
+        "navigation",
+        "accessibility"
+      ],
+      "evidence": [
+        "source:src/webview/features/app-shell",
+        "source:src/webview/sessions-workbench.tsx",
+        "source:src/shared/contracts/studio-resource-origin.ts",
+        "test:test/webview/studio-resource-return.test.ts",
+        "test:test/webview/app-shell.dom-smoke.mjs",
+        "decision:092-sessions-spa-and-activitybar-lifecycle"
+      ],
+      "revisit": "when resource pagination, editor reconstruction or workspace ownership changes",
+      "rollback": "revert resource workspace composition and locator replay together; preserve metadata, source grants, original files and existing native open owners",
+      "summary": "Studio Resource Workspaces",
+      "bytes": 8663,
+      "sha256": "b2fe0d4ad3bc7462a8d011a1bf6791f4b87ca0802255c5d75f32c29afd294317"
+    },
+    {
       "id": "theme-adaptation",
       "path": "docs/designs/theme-adaptation.md",
       "title": "Theme Adaptation Design",
@@ -2364,8 +2812,8 @@
       "revisit": "when host-theme ownership or interaction tokens change",
       "rollback": "restore the accepted design baseline",
       "summary": "Theme Adaptation Design",
-      "bytes": 25677,
-      "sha256": "0cd89bdca6634cb889e68127b8085f885474bb9c9585b37c9b91541f3a6f80a3"
+      "bytes": 34165,
+      "sha256": "9430dfd7ced3bf7a4e9964b9f133e45756cebd3bc174f650314f9551ccc547aa"
     },
     {
       "id": "threat-model",
@@ -2385,6 +2833,59 @@
       "summary": "Security Threat Model",
       "bytes": 4117,
       "sha256": "56e0a1b71d86a39adec3abe0f13de9415bb0c6cdf62beac731dd35303583bf3f"
+    },
+    {
+      "id": "v3-unified-studio",
+      "path": "docs/designs/v3-unified-studio.md",
+      "title": "V3 Unified Studio and Host Boundaries",
+      "kind": "design",
+      "status": "proposed",
+      "owner": "product",
+      "tags": [
+        "app-shell",
+        "architecture",
+        "history",
+        "host",
+        "intake",
+        "webview"
+      ],
+      "evidence": [
+        "source:src/application/ports/session.ts",
+        "source:src/extension/document-controller.ts",
+        "source:src/webview/protocol-client.ts",
+        "source:src/experimental/session-navigator/session-previews.ts"
+      ],
+      "revisit": "before either first slice starts, and before enabling storage, Studio control or standalone Web",
+      "rollback": "retain existing runtime and restore prior composition; preserve originals, copies, grants and recoverable metadata",
+      "summary": "V3 Unified Studio and Host Boundaries",
+      "bytes": 42243,
+      "sha256": "9acb2e31838facf36c59c53807dbd0e77e0bba1e3e1f3401be9338cdbe00faad"
+    },
+    {
+      "id": "v31-studio-mcp",
+      "path": "docs/designs/v31-studio-mcp.md",
+      "title": "V3.1 Studio MCP Actions and Observation",
+      "kind": "design",
+      "status": "active",
+      "owner": "product",
+      "tags": [
+        "app-shell",
+        "mcp",
+        "authorization",
+        "operations",
+        "accessibility"
+      ],
+      "evidence": [
+        "source:src/webview/features/app-shell",
+        "source:src/extension/mcp/register-session-tools.ts",
+        "source:src/extension/document-controller.ts",
+        "decision:091-session-catalog-and-mcp-operations"
+      ],
+      "revisit": "when adding an MCP transport, changing the primary Studio surface or qualifying another runtime platform",
+      "rollback": "remove the additive Studio MCP bridge and actions; stop the Host owner to revoke grants; retain reader, materials, Navigator and provider files",
+      "summary": "V3.1 Studio MCP Actions and Observation",
+      "bytes": 4207,
+      "sha256": "94011ee7290ce23c40da28f939aa1a4eb5724f790aaa88344e1ede090eb036bb"
     }
   ]
 }

@@ -3,7 +3,7 @@ import type { RowProjectionPlan } from './contracts/query';
 export { isRowProjectionPlan } from './contracts/query';
 
 export function legacyRowProjectionPlan(profileId?: string): RowProjectionPlan {
-  return { conversation: true, dataset: profileId === undefined || profileId === 'generic' };
+  return { conversation: true, dataset: profileId === undefined || profileId === 'generic' || profileId === 'dataset' };
 }
 
 export function resolveRowProjectionPlan(

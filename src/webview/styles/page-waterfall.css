@@ -1,0 +1,92 @@
+.page-waterfall {
+  display: flex;
+  flex-direction: column;
+  flex: 0 1 auto;
+  min-width: 0;
+  min-height: 25px;
+  max-height: 50%;
+  overflow: hidden;
+  margin: 0;
+  padding: 0;
+  color: var(--vscode-foreground);
+  background: var(--vscode-editor-background);
+  border-bottom: 1px solid var(--vscode-panel-border, var(--vscode-widget-border, transparent));
+  font-size: 11px;
+}
+
+.waterfall-heading { display: flex; flex: 0 0 auto; align-items: center; min-width: 0; gap: 8px; }
+.waterfall-expand { display: inline-flex; align-items: center; gap: 4px; min-height: 24px; padding: 0 4px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.waterfall-scope-note, .waterfall-coverage, .waterfall-notes, .waterfall-axis { color: var(--vscode-descriptionForeground); }
+.waterfall-scope-note { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.waterfall-preference-notice { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--vscode-descriptionForeground); }
+.waterfall-preference-notice:empty { display: none; }
+.waterfall-body { min-width: 0; min-height: 0; overflow: auto; padding: 2px 8px 6px; }
+.waterfall-toolbar, .waterfall-cursor-controls, .waterfall-range-controls, .waterfall-unlocated { display: flex; align-items: center; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.waterfall-cursor-controls, .waterfall-range-controls, .waterfall-unlocated { margin: 0; padding: 0; border: 0; }
+.waterfall-toolbar { justify-content: space-between; gap: 6px; }
+.page-waterfall button, .page-waterfall select { max-width: 100%; min-height: 24px; font: inherit; }
+.page-waterfall button { border: 1px solid var(--vscode-button-border, var(--vscode-widget-border, transparent)); border-radius: 3px; color: var(--vscode-button-secondaryForeground, var(--vscode-foreground)); background: var(--vscode-button-secondaryBackground, var(--vscode-editor-background)); cursor: pointer; }
+.page-waterfall button:hover:enabled { background: var(--vscode-button-secondaryHoverBackground, var(--vscode-list-hoverBackground)); }
+.page-waterfall button:disabled, .page-waterfall select:disabled { color: var(--vscode-disabledForeground); cursor: default; }
+.page-waterfall :focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.page-waterfall select { min-width: 0; border: 1px solid var(--vscode-dropdown-border, var(--vscode-widget-border, transparent)); color: var(--vscode-dropdown-foreground, var(--vscode-foreground)); background: var(--vscode-dropdown-background, var(--vscode-editor-background)); }
+.waterfall-modes { display: flex; flex-wrap: wrap; gap: 3px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.waterfall-modes label { display: inline-flex; align-items: center; gap: 3px; min-height: 24px; padding: 0 3px; }
+.waterfall-modes input { margin: 0; accent-color: var(--vscode-focusBorder); }
+.waterfall-range-editor { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; flex-basis: 100%; padding: 4px 0; }
+.waterfall-range-editor label { display: flex; align-items: center; gap: 4px; }
+.waterfall-range-editor input { width: 110px; accent-color: var(--vscode-focusBorder); }
+.waterfall-coverage { margin: 4px 0; font-variant-numeric: tabular-nums; }
+.waterfall-plot-layout { display: grid; grid-template-columns: 80px minmax(0, 1fr); min-width: 0; }
+.waterfall-lanes { display: grid; grid-template-rows: repeat(3, 48px); min-width: 0; }
+.waterfall-lanes span { display: flex; align-items: center; padding-right: 4px; overflow-wrap: anywhere; }
+.waterfall-lanes [data-lane="input"] { color: var(--vscode-charts-blue, var(--vscode-foreground)); }
+.waterfall-lanes [data-lane="model"] { color: var(--vscode-charts-purple, var(--vscode-foreground)); }
+.waterfall-lanes [data-lane="tools"] { color: var(--vscode-charts-green, var(--vscode-foreground)); }
+.waterfall-plot { height: 144px; min-width: 0; }
+.waterfall-svg { display: block; width: 100%; height: 144px; overflow: hidden; touch-action: pan-y; user-select: none; }
+.waterfall-grid { fill: none; stroke: var(--vscode-panel-border, var(--vscode-descriptionForeground)); stroke-width: 1; pointer-events: none; }
+.waterfall-brush { fill: var(--vscode-editor-selectionBackground); stroke: var(--vscode-focusBorder); stroke-width: 1; pointer-events: none; }
+.waterfall-span { --waterfall-color: var(--vscode-charts-blue, var(--vscode-foreground)); }
+.waterfall-span[data-lane="model"] { --waterfall-color: var(--vscode-charts-purple, var(--vscode-foreground)); }
+.waterfall-span[data-lane="tools"] { --waterfall-color: var(--vscode-charts-green, var(--vscode-foreground)); }
+.waterfall-glyph { fill: var(--waterfall-color); stroke: var(--waterfall-color); stroke-width: 1; vector-effect: non-scaling-stroke; }
+.waterfall-span[data-glyph="point"] .waterfall-glyph { fill: var(--vscode-editor-background); }
+.waterfall-span[data-overflow="true"] .waterfall-glyph { stroke-dasharray: 2 2; }
+.waterfall-span[data-focus="outside"] .waterfall-glyph { fill: var(--vscode-editor-background); stroke-dasharray: 3 2; }
+.waterfall-span[data-visible="true"] .waterfall-glyph { stroke-width: 2; }
+.waterfall-span[data-cursor="true"] .waterfall-glyph { stroke: var(--vscode-focusBorder); stroke-width: 2; stroke-dasharray: 2 1; }
+.waterfall-span[data-selected="true"] .waterfall-glyph { stroke: var(--vscode-list-activeSelectionBackground, var(--vscode-focusBorder)); stroke-width: 3; stroke-dasharray: none; }
+.waterfall-error-mark { fill: none; stroke: var(--vscode-errorForeground); stroke-width: 2; vector-effect: non-scaling-stroke; }
+.waterfall-phase-ttft { fill: var(--vscode-charts-yellow, var(--vscode-foreground)); pointer-events: none; }
+.waterfall-phase-decoding { fill: var(--waterfall-color); pointer-events: none; }
+.waterfall-axis { display: flex; justify-content: space-between; gap: 8px; padding: 2px 0 4px; font-variant-numeric: tabular-nums; }
+.waterfall-cursor-controls > label, .waterfall-unlocated > label { flex: 1 1 140px; min-width: 0; max-width: 340px; }
+.waterfall-cursor-controls select, .waterfall-unlocated select { width: 100%; }
+.waterfall-cursor-description { flex-basis: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--vscode-descriptionForeground); }
+.waterfall-unlocated { margin-top: 4px; border-left: 2px dashed var(--vscode-descriptionForeground); padding-left: 5px; }
+.waterfall-notes { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; }
+.waterfall-issues { max-height: 100px; overflow: auto; margin: 4px 0; padding-left: 20px; }
+.waterfall-status, .waterfall-size-status { margin: 4px 0; color: var(--vscode-descriptionForeground); }
+.waterfall-size-status { padding: 4px; }
+
+.page-waterfall.is-collapsed { height: 20px; min-height: 20px; max-height: 20px; margin: 0; padding: 0; border: 0; border-radius: 0; }
+.page-waterfall.is-collapsed .waterfall-heading { height: 20px; min-height: 20px; margin: 0; padding: 0; gap: 0; }
+.page-waterfall.is-collapsed .waterfall-expand { height: 20px; min-height: 20px; max-height: 20px; margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; font-size: 10px; }
+
+@media (forced-colors: active) {
+  .page-waterfall { border-color: CanvasText; }
+  .page-waterfall :focus-visible { outline: 2px solid Highlight; }
+  .waterfall-glyph { fill: CanvasText; stroke: CanvasText; }
+  .waterfall-span[data-glyph="point"] .waterfall-glyph, .waterfall-span[data-focus="outside"] .waterfall-glyph { fill: Canvas; }
+  .waterfall-span[data-selected="true"] .waterfall-glyph, .waterfall-span[data-cursor="true"] .waterfall-glyph { stroke: Highlight; }
+  .waterfall-brush { fill: none; stroke: Highlight; }
+  .waterfall-phase-ttft { fill: Canvas; stroke: CanvasText; }
+  .waterfall-phase-decoding { fill: CanvasText; }
+  .waterfall-error-mark { stroke: LinkText; stroke-dasharray: 1 1; }
+  .waterfall-unlocated { border-color: CanvasText; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .page-waterfall *, .page-waterfall *::before, .page-waterfall *::after { animation: none; transition: none; scroll-behavior: auto; }
+}

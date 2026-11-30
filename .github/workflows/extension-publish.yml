@@ -4,14 +4,24 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "Registry target to publish after the shared candidate passes"
+        description: "Prepare, commission, or publish the reviewed CI candidate"
         required: true
-        default: both
+        default: prepare
         type: choice
         options:
+          - prepare
+          - commission
           - open-vsx
           - marketplace
-          - both
+      release_approval:
+        description: "Reviewed compact JSON envelope containing both plans and their join"
+        type: string
+      release_approval_sha256:
+        description: "Independently reviewed SHA-256 of the exact UTF-8 approval envelope"
+        type: string
+      commission_run_id:
+        description: "Successful commission run for this exact approval; required for publication"
+        type: string
 
 permissions:
   contents: read
@@ -24,7 +34,7 @@ concurrency:
 
 jobs:
   package:
-    if: github.ref == 'refs/heads/main'
+    if: github.ref == 'refs/heads/main' && inputs.target == 'prepare'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -66,6 +76,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          node --test test/scripts/release-delivery-proof.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm check:contract
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm typecheck
@@ -149,17 +161,44 @@ jobs:
           $npmName | Set-Content -NoNewline (Join-Path $env:JSONLVIEW_EXTENSION_REPORT_DIR 'npm-name.txt')
 
       - name: Retain non-secret release evidence and exact artifacts
-        if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: jsonlview-extension-release-${{ github.run_number }}
+          name: jsonlview-extension-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/jsonlview-extension-release/
           if-no-files-found: error
           retention-days: 30
 
+  commission:
+    if: github.ref == 'refs/heads/main' && inputs.target == 'commission'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+      - name: Verify the approved candidate without registry access
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_APPROVAL: ${{ inputs.release_approval }}
+          RELEASE_APPROVAL_SHA: ${{ inputs.release_approval_sha256 }}
+        run: node scripts/release-delivery-proof.mjs commission "$RUNNER_TEMP/jsonlview-commission" "$RUNNER_TEMP/commission-proof.json"
+      - name: Retain the successful commissioning receipt
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: jsonlview-release-commission-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/commission-proof.json
+          if-no-files-found: error
+          retention-days: 30
+
   publish-open-vsx:
-    needs: package
-    if: github.ref == 'refs/heads/main' && (inputs.target == 'open-vsx' || inputs.target == 'both')
+    if: github.ref == 'refs/heads/main' && inputs.target == 'open-vsx'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment: extension-publish
@@ -168,15 +207,25 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - name: Download the reviewed candidate
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      - name: Check out the reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          name: jsonlview-extension-release-${{ github.run_number }}
-          path: jsonlview-extension-release
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.15.0
+      - name: Download and verify the approved CI archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMISSION_RUN_ID: ${{ inputs.commission_run_id }}
+          RELEASE_APPROVAL: ${{ inputs.release_approval }}
+          RELEASE_APPROVAL_SHA: ${{ inputs.release_approval_sha256 }}
+        run: |
+          set -euo pipefail
+          proof="$(node scripts/release-delivery-proof.mjs download-commissioned jsonlview-extension-release)"
+          printf '%s\n' "$proof" > jsonlview-extension-release/delivery-proof.json
       - name: Publish exact VSIX with Open VSX trusted publishing
         run: npx --yes ovsx@1.2.0 publish jsonlview-extension-release/open-vsx.vsix --trusted-publishing --no-dependencies
       - name: Read back exact Open VSX artifact bytes
@@ -293,8 +342,7 @@ jobs:
           retention-days: 30
 
   publish-marketplace:
-    needs: package
-    if: github.ref == 'refs/heads/main' && (inputs.target == 'marketplace' || inputs.target == 'both')
+    if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     environment: extension-publish
@@ -308,11 +356,8 @@ jobs:
           ref: ${{ github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Download the reviewed candidate
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: jsonlview-extension-release-${{ github.run_number }}
-          path: jsonlview-extension-release
+      - name: Set the external Marketplace candidate directory
+        run: echo "MARKETPLACE_CANDIDATE_DIR=$RUNNER_TEMP/jsonlview-extension-release" >> "$GITHUB_ENV"
       - name: Set up pnpm
         uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
@@ -324,20 +369,31 @@ jobs:
           cache: pnpm
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
+      - name: Download and verify the approved CI archives
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMISSION_RUN_ID: ${{ inputs.commission_run_id }}
+          RELEASE_APPROVAL: ${{ inputs.release_approval }}
+          RELEASE_APPROVAL_SHA: ${{ inputs.release_approval_sha256 }}
+        run: |
+          set -euo pipefail
+          proof="$(node scripts/release-delivery-proof.mjs download-commissioned "$MARKETPLACE_CANDIDATE_DIR")"
+          printf '%s\n' "$proof" > "$MARKETPLACE_CANDIDATE_DIR/delivery-proof.json"
       - name: Publish through the Marketplace adapter
         id: marketplace_publish
         continue-on-error: true
         env:
           VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: pnpm marketplace:publish -- --publish --vsix jsonlview-extension-release/marketplace.vsix --provenance jsonlview-extension-release/provenance.json --preflight jsonlview-extension-release/preflight-marketplace.json --confirm-target "Sumi-Sophia/jsonlview-data-studio@$(cat jsonlview-extension-release/version.txt)" --out jsonlview-extension-release/marketplace-publish.json
+        run: pnpm marketplace:publish -- --publish --vsix "$MARKETPLACE_CANDIDATE_DIR/marketplace.vsix" --provenance "$MARKETPLACE_CANDIDATE_DIR/marketplace-manifest.json" --preflight "$MARKETPLACE_CANDIDATE_DIR/preflight-marketplace.json" --confirm-target "Sumi-Sophia/jsonlview-data-studio@$(cat "$MARKETPLACE_CANDIDATE_DIR/version.txt")" --out "$MARKETPLACE_CANDIDATE_DIR/marketplace-publish.json"
       - name: Verify Marketplace artifact bytes after publication
         run: |
           set -euo pipefail
-          node --input-type=module -e 'const report=JSON.parse(require("fs").readFileSync("jsonlview-extension-release/marketplace-publish.json", "utf8")); if (!["version-visible-unverified", "already-present"].includes(report.status)) { throw new Error("Marketplace publication did not reach a publish/readback state: " + report.status); }'
-          version="$(cat jsonlview-extension-release/version.txt)"
-          EXPECTED_VERSION="$version" CANDIDATE=jsonlview-extension-release/marketplace.vsix node --input-type=module <<'NODE'
+          node scripts/release-delivery-proof.mjs marketplace "$MARKETPLACE_CANDIDATE_DIR/marketplace-publish.json"
+          version="$(cat "$MARKETPLACE_CANDIDATE_DIR/version.txt")"
+          EXPECTED_VERSION="$version" CANDIDATE="$MARKETPLACE_CANDIDATE_DIR/marketplace.vsix" node --input-type=module <<'NODE'
           import { createHash } from 'node:crypto';
           import { readFile, writeFile } from 'node:fs/promises';
+          import { join } from 'node:path';
           const expected = process.env.EXPECTED_VERSION;
           const candidatePath = process.env.CANDIDATE;
           const candidate = await readFile(candidatePath);
@@ -349,7 +405,7 @@ jobs:
           const publishedSha = createHash('sha256').update(published).digest('hex');
           if (candidateSha !== publishedSha) throw new Error('Marketplace artifact digest mismatch: candidate ' + candidateSha + ', registry ' + publishedSha);
           const report = { ok: true, target: 'Sumi-Sophia.jsonlview-data-studio', version: expected, bytes: published.length, sha256: publishedSha, source: url };
-          await writeFile('jsonlview-extension-release/marketplace-artifact-readback.json', JSON.stringify(report, null, 2) + '\n');
+          await writeFile(join(process.env.MARKETPLACE_CANDIDATE_DIR, 'marketplace-artifact-readback.json'), JSON.stringify(report, null, 2) + '\n');
           console.log(JSON.stringify(report));
           NODE
       - name: Retain Marketplace publication evidence
@@ -357,6 +413,6 @@ jobs:
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
           name: jsonlview-marketplace-publication-${{ github.run_number }}
-          path: jsonlview-extension-release/
+          path: ${{ runner.temp }}/jsonlview-extension-release/
           if-no-files-found: error
           retention-days: 30

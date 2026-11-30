@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { artifactDirectory } from './artifact-directory.mjs';
+import { verifyIsolatedReload } from './isolated-reload-evidence.mjs';
 import { isApprovedPublicLicense } from './license-policy.mjs';
+import { assertOutsideTree } from './path-boundary.mjs';
 import { getExtensionTarget, getReleaseTargets } from './release-targets.mjs';
 import { computeVsixPairSha256 } from './verify-vsix-targets.mjs';
+
+export { buildPromotionJoin } from './promotion-join-contract.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const SHA256 = /^[0-9a-f]{64}$/i;
@@ -24,7 +29,7 @@ if (isMainModule()) await main();
  * target-specific pending plan. A separate operator or protected CI job owns
  * publication and must append independent readback evidence.
  */
-export function buildPromotionPlan({ preflight, local, vsix, npm, localReloaded = false, createdAt = new Date().toISOString() }) {
+export function buildPromotionPlan({ preflight, local, vsix, npm, reloadReceipt, localReloaded = false, createdAt = new Date().toISOString() }) {
   const blockers = [];
   const canonicalNpmName = getReleaseTargets().npm.name;
   const preflightChecks = isRecord(preflight?.checks) ? preflight.checks : {};
@@ -202,6 +207,8 @@ export function buildPromotionPlan({ preflight, local, vsix, npm, localReloaded 
 
   const localInstalled = local?.vscode?.status === 'installed';
   const manifestReloaded = local?.vscode?.activeWindowReloaded === true;
+  const isolatedReload = reloadReceipt === undefined ? undefined : verifyIsolatedReload(reloadReceipt, preflightChecks.vsixCandidate, vsix);
+  if (isolatedReload?.status === 'rejected') blockers.push(`isolated VS Code reload receipt rejected (${isolatedReload.reason})`);
   if (!localInstalled) blockers.push('local VSIX sync is not verified as installed');
   if (!localReloaded && !manifestReloaded) blockers.push('active VS Code window has not been reloaded/read back');
 
@@ -238,6 +245,7 @@ export function buildPromotionPlan({ preflight, local, vsix, npm, localReloaded 
         status: localStatus,
         evidence: redactLocalEvidence(local),
         reloadEvidence: manifestReloaded ? 'manifest' : localReloaded ? 'operator-asserted' : 'missing',
+        ...(isolatedReload === undefined ? {} : { isolatedReload }),
         readbackRequired: true,
       },
       github: extensionTargetKey === 'open-vsx'
@@ -257,67 +265,6 @@ export function buildPromotionPlan({ preflight, local, vsix, npm, localReloaded 
 }
 
 /** Join both target-specific plans before any public promotion can begin. */
-export function buildPromotionJoin({ openVsx, marketplace, createdAt = new Date().toISOString() }) {
-  const blockers = [];
-  for (const [key, plan] of [['open-vsx', openVsx], ['marketplace', marketplace]]) {
-    if (plan?.schemaVersion !== 2 || plan?.operation !== 'promotion-plan') blockers.push(`${key} input is not a version 2 promotion plan`);
-    if (plan?.readyForPromotion !== true) blockers.push(`${key} promotion plan is not green`);
-    if (plan?.candidate?.extensionTarget !== key) blockers.push(`${key} promotion plan targets ${String(plan?.candidate?.extensionTarget)}`);
-  }
-  const openPair = stringOrUndefined(openVsx?.candidate?.vsixPairSha256);
-  const marketplacePair = stringOrUndefined(marketplace?.candidate?.vsixPairSha256);
-  if (openPair === undefined || marketplacePair === undefined
-    || !SHA256.test(openPair) || !SHA256.test(marketplacePair)) {
-    blockers.push('promotion plans are missing valid paired-VSIX fingerprints');
-  } else if (openPair.toLowerCase() !== marketplacePair.toLowerCase()) {
-    blockers.push('promotion plans were produced from different VSIX pairs');
-  }
-  for (const [label, openValue, marketplaceValue] of [
-    ['source commit', openVsx?.source?.gitSha, marketplace?.source?.gitSha],
-    ['source status', openVsx?.source?.statusSha256, marketplace?.source?.statusSha256],
-    ['source diff', openVsx?.source?.diffSha256, marketplace?.source?.diffSha256],
-    ['version', openVsx?.candidate?.version, marketplace?.candidate?.version],
-    ['npm name', openVsx?.candidate?.npmName, marketplace?.candidate?.npmName],
-    ['npm tarball', openVsx?.candidate?.npmTarballSha256, marketplace?.candidate?.npmTarballSha256],
-  ]) {
-    if (typeof openValue !== 'string' || typeof marketplaceValue !== 'string'
-      || openValue.toLowerCase() !== marketplaceValue.toLowerCase()) {
-      blockers.push(`promotion plans have different ${label} evidence`);
-    }
-  }
-  return {
-    schemaVersion: 1,
-    operation: 'promotion-join',
-    createdAt,
-    readyForPromotion: blockers.length === 0,
-    blockers,
-    pairSha256: openPair?.toLowerCase() ?? marketplacePair?.toLowerCase() ?? null,
-    source: {
-      gitSha: stringOrUndefined(openVsx?.source?.gitSha) ?? null,
-      statusSha256: validDigestOrNull(openVsx?.source?.statusSha256),
-      diffSha256: validDigestOrNull(openVsx?.source?.diffSha256),
-    },
-    candidate: {
-      version: stringOrUndefined(openVsx?.candidate?.version) ?? null,
-      npmName: stringOrUndefined(openVsx?.candidate?.npmName) ?? null,
-      npmTarballSha256: validDigestOrNull(openVsx?.candidate?.npmTarballSha256),
-    },
-    targets: {
-      openVsx: summarizeJoinedPlan(openVsx),
-      marketplace: summarizeJoinedPlan(marketplace),
-    },
-  };
-}
-
-function summarizeJoinedPlan(plan) {
-  return {
-    extensionTarget: plan?.candidate?.extensionTarget ?? null,
-    version: plan?.candidate?.version ?? null,
-    vsixSha256: validDigestOrNull(plan?.candidate?.vsixSha256),
-    pairSha256: validDigestOrNull(plan?.candidate?.vsixPairSha256),
-  };
-}
-
 function targetStatusObject(status, action) {
   return {
     status,
@@ -428,16 +375,17 @@ function isRecord(value) {
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
-  const [preflight, local, vsix, npm] = await Promise.all([
+  const [preflight, local, vsix, npm, reloadReceipt] = await Promise.all([
     readJson(options.preflight, 'preflight report'),
     readJson(options.localManifest, 'local sync manifest'),
     readJson(options.vsixManifest, 'VSIX manifest'),
     readJson(options.npmManifest, 'npm manifest'),
+    options.reloadReceipt === undefined ? undefined : readReloadReceipt(options.reloadReceipt),
   ]);
-  const plan = buildPromotionPlan({ preflight, local, vsix, npm, localReloaded: options.localReloaded });
+  const plan = buildPromotionPlan({ preflight, local, vsix, npm, reloadReceipt, localReloaded: options.localReloaded });
   const stamp = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14);
   const output = resolve(options.out ?? artifactDirectory('promotion', `promotion-${plan.candidate.version ?? 'unknown'}-${stamp}.json`));
-  await assertOutsideCheckout(output, 'promotion plan output');
+  await assertOutsideTree(root, output, 'promotion plan output');
   await assertOutputReady(output, options.replace);
   await mkdir(dirname(output), { recursive: true });
   await writeAtomic(output, plan);
@@ -453,6 +401,7 @@ export function parseArgs(args) {
     localManifest: undefined,
     vsixManifest: undefined,
     npmManifest: undefined,
+    reloadReceipt: undefined,
     out: undefined,
     localReloaded: false,
     replace: false,
@@ -473,6 +422,7 @@ export function parseArgs(args) {
     else if (key === '--local-manifest') parsed.localManifest = value;
     else if (key === '--vsix-manifest') parsed.vsixManifest = value;
     else if (key === '--npm-manifest') parsed.npmManifest = value;
+    else if (key === '--reload-receipt' && parsed.reloadReceipt === undefined) parsed.reloadReceipt = value;
     else if (key === '--out') parsed.out = value;
     else throw new Error(`unknown argument: ${key}`);
     index += 1;
@@ -486,6 +436,14 @@ export function parseArgs(args) {
     if (value === undefined) throw new Error(`${key} is required`);
   }
   return parsed;
+}
+
+async function readReloadReceipt(path) {
+  const details = await lstat(path);
+  if (!details.isFile() || details.size > 64 * 1024) throw new Error('isolated reload receipt must be a bounded regular file');
+  const bytes = await readFile(path);
+  if (bytes.length > 64 * 1024) throw new Error('isolated reload receipt exceeds 64 KiB');
+  return { receipt: JSON.parse(bytes.toString('utf8')), sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
 async function readJson(path, label) {
@@ -504,26 +462,6 @@ async function writeAtomic(path, value) {
     await rename(temporary, path);
   } finally {
     await rm(temporary, { force: true }).catch(() => undefined);
-  }
-}
-
-async function assertOutsideCheckout(path, label) {
-  const resolved = resolve(path);
-  const relativePath = relative(root, resolved);
-  if (relativePath === '' || (!isAbsolute(relativePath) && !relativePath.startsWith('..'))) {
-    throw new Error(`${label} must be outside the product checkout: ${path}`);
-  }
-  let cursor = resolved;
-  while (true) {
-    try {
-      const details = await lstat(cursor);
-      if (details.isSymbolicLink()) throw new Error(`${label} cannot pass through a symbolic-link ancestor: ${cursor}`);
-    } catch (error) {
-      if (error?.code !== 'ENOENT') throw error;
-    }
-    const parent = dirname(cursor);
-    if (parent === cursor) break;
-    cursor = parent;
   }
 }
 

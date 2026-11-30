@@ -1,7 +1,11 @@
 export * from './mcp-read-only-server.js';
 export * from './mcp-server-config.js';
-export * from './mcp-server-runtime.js';
+export { createMcpServer, DEFAULT_MCP_SERVER_LIMITS, isSourceId, type CreateMcpServerOptions, type McpServerSource } from './mcp-server-runtime.js';
+export type { McpClaudeProfileSourceGrant, McpProfileSourceGrant } from './mcp-profile-read.js';
+export { MCP_READ_PROFILE_IDS, type McpReadProfileId } from './profiles/mcp-visible-text.js';
 export * from './mcp-stdio-transport.js';
 export * from './mcp-trajectory-tools.js';
-
-
+export * from './mcp-session-tools.js';
+export * from './mcp-session-grants.js';
+export { createMetadataPathLeaseFactory, type AcquireMetadataPathLease, type MetadataPathLease } from './session-catalog/infrastructure/metadata-path-lease.js';
+export * from './contracts/session-catalog.js';

@@ -10,9 +10,15 @@ import type {
   RowScanBudget,
   RowSort,
 } from '@shared/types';
-import type { SegmentIndexDiagnostics } from './segment-index-types';
+import type { SegmentIndexDiagnostics, SegmentMeta } from './segment-index-types';
+
+export interface ExactSnapshotIndexCache {
+  load(key: string): readonly SegmentMeta[] | undefined;
+  save(key: string, directory: readonly SegmentMeta[]): void;
+}
 
 export interface JsonlEngineOptions {
+  expectedFileIdentity?: { readonly device: string; readonly inode: string; readonly minimumSizeBytes: string };
   documentId?: string;
   generation?: string;
   epoch?: number;
@@ -34,6 +40,7 @@ export interface JsonlEngineOptions {
   schemaMaxArrayEntries?: number;
   schemaMaxExamples?: number;
   newlineScanner?: NativeNewlineScannerSetting;
+  exactSnapshotIndex?: ExactSnapshotIndexCache;
 }
 
 export type NativeNewlineScannerSetting = 'off' | 'auto' | 'on';

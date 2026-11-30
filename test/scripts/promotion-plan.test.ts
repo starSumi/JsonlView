@@ -1,6 +1,13 @@
-import { readFile } from 'node:fs/promises';
+import { spawnSync } from 'node:child_process';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 
+// @ts-expect-error JavaScript release helper intentionally does not emit declarations.
+import { bundleInventoryDigest, DISTRIBUTION_FILES } from '../../scripts/bundle-integrity.mjs';
 // @ts-expect-error JavaScript CLI module intentionally does not emit declarations.
 import { buildPromotionJoin, buildPromotionPlan, parseArgs } from '../../scripts/promotion-plan.mjs';
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
@@ -36,6 +43,61 @@ function fixtures() {
 }
 
 describe('promotion plan', () => {
+  function isolatedFixture() {
+    const input = fixtures();
+    const build = { extensionId: 'Sumi-Sophia.build-id', extensionVersion: '0.1.10', buildMode: 'production',
+      sourceState: 'clean', sourceRevision: source.gitSha, manifestSha256: '1'.repeat(64) };
+    const files = (DISTRIBUTION_FILES as string[]).map(path => ({ path, bytes: 1, sha256: '2'.repeat(64) }));
+    const bundle = { files, sha256: bundleInventoryDigest(files) };
+    const runtimeIdentity = { extensionId: input.local.candidate.extensionId, extensionVersion: '0.1.10', extensionMode: 'production' };
+    const receipt = {
+      schema: 'jsonlview.isolated-vsix-reload.v2', profileScope: 'isolated-production-vsix', synthetic: true,
+      activeWindowReloaded: true, syntheticFixturesUnchanged: true, cleanupPassed: true,
+      host: { executableSha256: '3'.repeat(64), commit: '4'.repeat(40), version: '1.143.1' },
+      candidate: { vsixSha256: input.vsix.artifact.sha256, manifestSha256: build.manifestSha256, buildExtensionId: build.extensionId,
+        installed: { extensionId: runtimeIdentity.extensionId, version: runtimeIdentity.extensionVersion,
+          bundles: Object.fromEntries(files.map(({ path, sha256 }) => [`dist/${path}`, sha256])) } },
+      window: { commandId: 'workbench.action.reloadWindow', targetBefore: 'window', targetAfter: 'window',
+        beforeEpoch: 1000, requestedAt: 2000, afterEpoch: 3000 },
+      activation: { before: { time: new Date(1500).toISOString(), executionIdentity: { ...build }, runtimeIdentity: { ...runtimeIdentity } },
+        after: { time: new Date(3500).toISOString(), executionIdentity: { ...build }, runtimeIdentity: { ...runtimeIdentity } } },
+    };
+    input.local.vscode.activeWindowReloaded = false;
+    return {
+      ...input,
+      preflight: { ...input.preflight, checks: { ...input.preflight.checks,
+        vsixCandidate: { ...input.preflight.checks.vsixCandidate, bundleSha256: bundle.sha256 } } },
+      vsix: { ...input.vsix, source: { ...source, executionIdentity: build }, bundle },
+      reloadReceipt: { receipt, sha256: '5'.repeat(64) },
+    };
+  }
+
+  it('records an isolated reload for paired build and runtime IDs without upgrading the active-window gate', () => {
+    const plan = buildPromotionPlan(isolatedFixture());
+    expect(plan.targets.localVsCode.isolatedReload).toEqual({ status: 'verified', schema: 'jsonlview.isolated-vsix-reload.v2',
+      profileScope: 'isolated-production-vsix', sha256: '5'.repeat(64) });
+    expect(plan.targets.localVsCode.reloadEvidence).toBe('missing');
+    expect(plan.readyForPromotion).toBe(false);
+  });
+
+  it.each([
+    ['archive', (receipt) => { receipt.candidate.vsixSha256 = '6'.repeat(64); }],
+    ['manifest', (receipt) => { receipt.candidate.manifestSha256 = '6'.repeat(64); }],
+    ['bundle', (receipt) => { receipt.candidate.installed.bundles['dist/webview.js'] = '6'.repeat(64); }],
+    ['scope', (receipt) => { receipt.profileScope = 'active-window'; }],
+    ['window', (receipt) => { receipt.window.targetAfter = 'different-window'; }],
+    ['epoch', (receipt) => { receipt.window.afterEpoch = 1000; }],
+    ['activation', (receipt) => { receipt.activation.after.time = receipt.activation.before.time; }],
+    ['mode', (receipt) => { receipt.activation.after.runtimeIdentity.extensionMode = 'development'; }],
+  ] satisfies Array<[string, (receipt: ReturnType<typeof isolatedFixture>['reloadReceipt']['receipt']) => void]>)('rejects mismatched isolated reload %s', (_name, modify) => {
+    const input = isolatedFixture();
+    modify(input.reloadReceipt.receipt);
+    input.local.vscode.activeWindowReloaded = true;
+    const plan = buildPromotionPlan(input);
+    expect(plan.targets.localVsCode.isolatedReload.status).toBe('rejected');
+    expect(plan.readyForPromotion).toBe(false);
+  });
+
   it('joins one clean candidate set and leaves every public target pending authorization', () => {
     const plan = buildPromotionPlan(fixtures());
     expect(plan.readyForPromotion).toBe(true);
@@ -181,5 +243,47 @@ describe('promotion plan', () => {
     const source = await readFile(new URL('../../scripts/promotion-plan.mjs', import.meta.url), 'utf8');
     expect(source).not.toMatch(/\b(?:execFile|spawn|fetch)\b/);
     expect(source).not.toMatch(/(?:npm\s+publish|git\s+push|ovsx\s+publish|vsce\s+publish)/i);
+  });
+});
+
+describe.each([
+  { command: 'plan', reportFlags: ['--preflight', '--local-manifest', '--vsix-manifest', '--npm-manifest'] },
+  { command: 'join', reportFlags: ['--open-vsx', '--marketplace'] },
+])('promotion $command output boundary', ({ command, reportFlags }) => {
+  it('rejects a nonexistent checkout directory beginning with two dots before writing, but allows a new external output', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'jsonlview-promotion-output-'));
+    const report = join(scratch, 'input.json');
+    const externalOutput = join(scratch, 'reports', 'output.json');
+    try {
+      await writeFile(report, '{}');
+      const script = fileURLToPath(new URL(`../../scripts/promotion-${command}.mjs`, import.meta.url));
+      const checkout = dirname(dirname(script));
+      const internalDirectory = join(checkout, `..${basename(scratch)}`);
+      const run = (output: string) => spawnSync(process.execPath, [
+        '--permission', '--allow-fs-read=*', `--allow-fs-write=${scratch}`,
+        script, ...reportFlags.flatMap((flag) => [flag, report]), '--out', output,
+      ], { encoding: 'utf8', timeout: 10_000 });
+
+      expect(existsSync(internalDirectory)).toBe(false);
+      const rejected = run(join(internalDirectory, 'output.json'));
+      expect(rejected.stdout).toBe('');
+      expect(rejected.stderr).toContain(`promotion ${command} output must be outside the product checkout`);
+      expect(existsSync(internalDirectory)).toBe(false);
+
+      expect(existsSync(dirname(externalOutput))).toBe(false);
+      const allowed = run(externalOutput);
+      expect(allowed.stderr).toBe('');
+      expect(allowed.status).toBe(1);
+      expect(JSON.parse(await readFile(externalOutput, 'utf8'))).toMatchObject({
+        operation: `promotion-${command}`, readyForPromotion: false,
+      });
+    } finally {
+      await rm(report, { force: true });
+      if (existsSync(dirname(externalOutput))) {
+        await rm(externalOutput, { force: true });
+        await rmdir(dirname(externalOutput));
+      }
+      await rmdir(scratch);
+    }
   });
 });

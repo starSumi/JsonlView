@@ -1,8 +1,9 @@
-import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { appendFile, mkdir, mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { JsonlFileEngine } from '../../../src/engine';
+import * as newlineScanner from '../../../src/engine/newline-scanner';
 import { isDatasetRuntimeProvenance } from '../../../src/shared/transport/dataset-provenance';
 import {
   IntegratedJsonlSession,
@@ -54,6 +55,77 @@ async function openFixture(
   sessions.push(session);
   return { path, session };
 }
+
+describe('initial snapshot rebaseline', () => {
+  it('recovers same-file drift exactly once across concurrent requests', async () => {
+    const { path, session } = await openFixture([{ value: 'old' }], { deferProfileDetection: true });
+    const before = session.getSummary().snapshot;
+    const signal = new AbortController().signal;
+    await writeFile(path, JSON.stringify({ value: 'finished' }));
+
+    await expect(session.getRows({ limit: 10 }, signal)).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    const recovered = await Promise.allSettled([
+      session.rebaselineSnapshot(before, signal, () => true),
+      session.rebaselineSnapshot(before, signal, () => true),
+    ]);
+    expect(recovered.filter((result) => result.status === 'fulfilled' && result.value !== undefined)).toHaveLength(1);
+    const current = session.getSummary().snapshot;
+    expect(current).toMatchObject({ epoch: 1 });
+    expect(current.generation).not.toBe(before.generation);
+    await expect(session.getRows({ limit: 10 }, signal)).resolves.toMatchObject({ rows: [expect.any(Object)] });
+    expect(session.rebaselineSnapshot(current, signal, () => true)).toBeUndefined();
+  });
+
+  it.each(['truncate', 'replace'])('does not silently adopt a %s', async (kind) => {
+    const { path, session } = await openFixture([{ value: 'original' }], { deferProfileDetection: true });
+    const before = session.getSummary().snapshot;
+    if (kind === 'replace') await rename(path, `${path}.original`);
+    await writeFile(path, kind === 'truncate' ? '{}' : JSON.stringify({ value: 'replacement' }));
+
+    await expect(session.rebaselineSnapshot(before, new AbortController().signal, () => true)).rejects.toBeDefined();
+    expect(session.getSummary().snapshot).toEqual(before);
+  });
+
+  it('does not publish a candidate when authorization is revoked during staging', async () => {
+    const { path, session } = await openFixture([{ value: 'old' }], { deferProfileDetection: true });
+    const before = session.getSummary().snapshot;
+    await writeFile(path, JSON.stringify({ value: 'finished' }));
+    let authorized = true;
+    const realOpen = JsonlFileEngine.open.bind(JsonlFileEngine);
+    vi.spyOn(JsonlFileEngine, 'open').mockImplementationOnce(async (...args) => {
+      const engine = await realOpen(...args);
+      authorized = false;
+      return engine;
+    });
+
+    await expect(session.rebaselineSnapshot(before, new AbortController().signal, () => authorized))
+      .rejects.toMatchObject({ code: 'ABORTED' });
+    expect(session.getSummary().snapshot).toEqual(before);
+  });
+});
+
+it('projects the last batch backend without scanning or forwarding diagnostics', async () => {
+  const createScanner = newlineScanner.createNewlineScanner;
+  const scanner = createScanner({ mode: 'node' });
+  const beforeScan = scanner.diagnostics();
+  const scan = vi.spyOn(scanner, 'scan');
+  const diagnostics = vi.spyOn(scanner, 'diagnostics');
+  vi.spyOn(newlineScanner, 'createNewlineScanner').mockReturnValue(scanner);
+  const { session } = await openFixture([{ value: 1 }], { newlineScanner: 'off' });
+  const observed = scanner.diagnostics();
+  expect(observed.activeMode).toBe('node');
+  expect(scan).toHaveBeenCalled();
+  scan.mockClear();
+
+  expect(session.getSummary().scanner).toEqual({ version: 1, backend: 'node' });
+  diagnostics.mockReturnValue({ ...observed, activeMode: 'native', nativePath: '<private>', fallbackReason: '<private>' });
+  expect(session.getSummary().scanner).toEqual({ version: 1, backend: 'node' });
+  diagnostics.mockReturnValue({ ...observed, activeMode: 'native', lastBatchBackend: 'native' });
+  expect(session.getSummary().scanner).toEqual({ version: 1, backend: 'native' });
+  diagnostics.mockReturnValue(beforeScan);
+  expect(session.getSummary()).not.toHaveProperty('scanner');
+  expect(scan).not.toHaveBeenCalled();
+});
 
 const codexRecords = [
   {
@@ -299,6 +371,18 @@ describe('IntegratedJsonlSession', () => {
 
     await waitFor(() => session.getSummary().profileSuggestions.some((suggestion) => suggestion.score > 0));
     expect(session.getSummary().profileId).toBe('generic-agent-events');
+  });
+
+  it('keeps explicit Dataset when deferred Agent detection later publishes suggestions', async () => {
+    const { session } = await openFixture(codexRecords, { deferProfileDetection: true });
+    await session.setProfile('dataset', new AbortController().signal);
+    await session.getRows({ limit: 20 }, new AbortController().signal);
+
+    await waitFor(() => session.getSummary().profileSuggestions.some((suggestion) => suggestion.score > 0));
+    expect(session.getSummary()).toMatchObject({ profileId: 'dataset', profileVersion: '1' });
+    const page = await session.getRows({ limit: 20 }, new AbortController().signal);
+    expect(page.columns.every((column) => column.source === 'record')).toBe(true);
+    expect(page.rows.every((row) => row.profile?.actor === undefined)).toBe(true);
   });
 
   it('detects Codex content and enriches rows without replacing raw projections', async () => {
@@ -594,6 +678,7 @@ describe('IntegratedJsonlSession', () => {
       'opentelemetry',
       'software-engineering-agent',
       'structured-application-log',
+      'dataset',
     ]);
   });
 

@@ -1,6 +1,7 @@
 import { access, readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { checkControlFlow } from './check-control-flow.mjs';
 import { checkDeprecatedQueryDtoImports } from './check-query-dto-facade.mjs';
 import { loadReleaseTargets } from './release-targets.mjs';
 
@@ -83,6 +84,15 @@ const pinnedWorkflowActions = [
 ];
 
 const failures = [];
+const controlFlowTargets = {
+  'src/experimental/session-navigator/source-intake.ts': [
+    'MAX_IF_DEPTH', 'NO_NESTED_TERNARY', 'NO_DIRECT_MESSAGE_MATCH', 'NO_EMPTY_CATCH',
+  ],
+  'src/webview/state.ts': ['MAX_IF_DEPTH', 'NO_EMPTY_CATCH', 'NO_DIRECT_MESSAGE_MATCH'],
+};
+for (const { file, line, rule } of await checkControlFlow(root, controlFlowTargets)) {
+  failures.push(`${file}:${line} [${rule}]`);
+}
 const queryDtoImports = await checkDeprecatedQueryDtoImports();
 for (const violation of queryDtoImports.violations) {
   failures.push(`${violation.file}:${violation.line} imports deprecated ${violation.specifier}; use @shared/contracts/query-dto`);

@@ -8,6 +8,34 @@
   min-width: 100%;
 }
 
+.dataset-table-controls {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 0;
+  min-inline-size: 0;
+  padding: 3px 8px;
+  border: 0;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.dataset-table-controls button {
+  min-height: 24px;
+  padding: 2px 6px;
+  border: 1px solid var(--vscode-button-border, var(--vscode-panel-border));
+  border-radius: 3px;
+  background: var(--vscode-button-secondaryBackground, var(--vscode-editor-background));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  font: inherit;
+  cursor: pointer;
+}
+
+.dataset-table-controls button[aria-pressed='true'] { border-color: var(--vscode-focusBorder); }
+.dataset-table-controls button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+.dataset-table-status { flex: 0 0 auto; padding: 4px 8px; color: var(--vscode-descriptionForeground); }
+
 .cell-text,
 .ellipsis {
   min-width: 0;

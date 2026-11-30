@@ -260,7 +260,7 @@ describe('structured agent event presentation', () => {
     expect(commandMarkup).toContain('<h1>stdout</h1>');
     expect(commandMarkup).toContain('<li>ready</li>');
     expect(commandMarkup).toContain('<h1>aggregate</h1>');
-    expect(commandMarkup).toContain('content-code is-wrapped');
+    expect(commandMarkup).toContain('content-code jv-scroll-pane is-wrapped');
   });
 
   it('keeps Codex nested sub-agent activity and settings semantically visible', () => {

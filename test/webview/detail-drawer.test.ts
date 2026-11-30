@@ -23,6 +23,19 @@ function detail(parseState: RecordDetail['ref']['parseState'], rawComplete: bool
 }
 
 describe('detail drawer unavailable record states', () => {
+  it('offers bounded previous and next row navigation in the drawer header', () => {
+    const selected = detail('valid', true);
+    const props = { detail: selected, selectedRef: selected.ref, loading: false, activeTab: 'tree' as const,
+      canNavigatePrevious: false, canNavigateNext: true, onNavigatePrevious: () => undefined,
+      onNavigateNext: () => undefined, onTabChange: () => undefined, onRequestFull: () => undefined,
+      onClose: () => undefined };
+    const markup = renderToStaticMarkup(React.createElement(DetailDrawer, props));
+
+    expect(markup).toMatch(/aria-label="Previous row detail"[^>]*disabled=""/u);
+    expect(markup).toContain('aria-label="Next row detail"');
+    expect(markup).not.toMatch(/aria-label="Next row detail"[^>]*disabled=""/u);
+  });
+
   it('offers the existing record action toolbar a read-only text entry with source-change gating', () => {
     const props = { detail: detail('valid', true), loading: false, activeTab: 'raw' as const,
       onTabChange: () => undefined, onRequestFull: () => undefined, onClose: () => undefined,
@@ -96,7 +109,7 @@ describe('detail drawer unavailable record states', () => {
     expect(markup.match(/hidden=""/g)).toHaveLength(4);
     expect(markup).toMatch(/id="record-detail-views-tab-raw" aria-controls="record-detail-views-panel-raw" aria-selected="true" tabindex="0"/);
     expect(markup).toMatch(/role="tabpanel" id="record-detail-views-panel-raw" aria-labelledby="record-detail-views-tab-raw" tabindex="0"/);
-    expect(markup.match(/class="detail-content"/g)).toHaveLength(1);
+    expect(markup.match(/class="detail-content jv-scroll-pane"/g)).toHaveLength(1);
     expect(markup).toContain('data-record-ref="generation-1:7:0:24:23:1"');
     expect(markup).not.toContain('detail-stream');
     expect(markup).not.toContain('data-detail-anchor-count');
@@ -169,7 +182,7 @@ describe('detail drawer unavailable record states', () => {
     expect(markup).not.toContain('Stale record');
   });
 
-  it('uses labeled modal markup and a backdrop only for the narrow presentation', () => {
+  it('retains explicit optional modal markup and backdrop while the default Inspector is an aside', () => {
     const props = { loading: true, activeTab: 'tree' as const,
       onTabChange: () => undefined, onRequestFull: () => undefined, onClose: () => undefined };
     const narrow = renderToStaticMarkup(React.createElement(DetailDrawer, { ...props, id: 'synthetic-detail', modal: true }));

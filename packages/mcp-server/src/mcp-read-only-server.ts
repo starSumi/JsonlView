@@ -1,6 +1,7 @@
 /** Explicit opt-in, host-owned MCP JSON-RPC server for read-only queries. */
 
 import { performance } from 'node:perf_hooks';
+import type { DomainErrorCode } from './contracts/session-catalog.js';
 
 export const MCP_READ_ONLY_PROTOCOL_VERSIONS = Object.freeze(['2026-07-28', '2025-11-25', '2025-06-18'] as const);
 export type McpReadOnlyProtocolVersion = (typeof MCP_READ_ONLY_PROTOCOL_VERSIONS)[number];
@@ -45,6 +46,8 @@ export interface McpReadOnlyQueryRequest {
   readonly protocolVersion: McpReadOnlyProtocolVersion;
   readonly signal: AbortSignal;
   readonly cancellationSupported: boolean;
+  /** Monotonic admission deadline, including time already spent in the shared queue. */
+  readonly deadlineMonoMs?: number;
 }
 
 export interface McpReadOnlyQueryResult {
@@ -54,6 +57,15 @@ export interface McpReadOnlyQueryResult {
 }
 
 export type McpReadOnlyQuery = (request: McpReadOnlyQueryRequest) => Promise<unknown | McpReadOnlyQueryResult>;
+
+/** Fixed terminal metadata only; bytes describe the finalized response, not delivery acknowledgement. */
+export interface McpReadOnlyToolSettlement {
+  readonly toolName: string;
+  readonly status: 'complete' | 'partial' | 'denied' | 'failed' | 'cancelled';
+  readonly durationMs: number;
+  readonly bytesReturned: number;
+  readonly errorCode: DomainErrorCode | null;
+}
 
 export interface McpReadOnlyResourceTemplate {
   readonly uriTemplate: string;
@@ -95,6 +107,12 @@ export interface McpReadOnlyServerOptions {
   readonly maxQueuedRequests?: number;
   readonly maxLineBytes?: number;
   readonly maxResponseBytes?: number;
+  /** Dispose adapter-owned resources after cancelled work has actually settled. */
+  readonly onStop?: () => void | Promise<void>;
+  readonly onActivity?: (active: number, queued: number) => void;
+  readonly onToolSettlement?: (event: McpReadOnlyToolSettlement) => void;
+  /** Domain tools may encode queue/deadline failures without owning another scheduler. */
+  readonly toolErrorResult?: (name: string, args: Readonly<Record<string, unknown>>, code: McpReadOnlyServerErrorCode) => McpReadOnlyQueryResult | undefined;
 }
 
 export type McpJsonRpcId = string | number | null;
@@ -181,8 +199,20 @@ export class McpReadOnlyServer {
   #stoppedOnce = false;
   #initialized = false;
   #legacyVersion: McpReadOnlyProtocolVersion | undefined;
+  readonly #onStop: McpReadOnlyServerOptions['onStop'];
+  readonly #onActivity: McpReadOnlyServerOptions['onActivity'];
+  readonly #onToolSettlement: McpReadOnlyServerOptions['onToolSettlement'];
+  readonly #toolErrorResult: McpReadOnlyServerOptions['toolErrorResult'];
+  #stopSettlement: Promise<void> | undefined;
+  #resolveStopped: (() => void) | undefined;
+  #rejectStopped: ((error: unknown) => void) | undefined;
+  #cleanupStarted = false;
 
   public constructor(options: McpReadOnlyServerOptions) {
+    this.#onStop = options.onStop;
+    this.#onActivity = options.onActivity;
+    this.#onToolSettlement = options.onToolSettlement;
+    this.#toolErrorResult = options.toolErrorResult;
     this.#transport = options.transport;
     this.#query = options.query;
     this.#tools = freezeTools(options.tools ?? [MCP_READ_ONLY_TOOL]);
@@ -214,15 +244,27 @@ export class McpReadOnlyServer {
   }
 
   public stop(): void {
-    if (!this.#started) return;
+    if (this.#stoppedOnce) return;
     this.#started = false;
     this.#stoppedOnce = true;
+    this.#stopSettlement = new Promise<void>((resolve, reject) => { this.#resolveStopped = resolve; this.#rejectStopped = reject; });
+    void this.#stopSettlement.catch(() => undefined);
     this.#unsubscribe?.();
     this.#unsubscribe = undefined;
     for (const pending of [...this.#pending.values()]) this.cancelPending(pending);
     this.#queue.length = 0;
     this.#initialized = false;
     this.#legacyVersion = undefined;
+    this.finishStop();
+  }
+
+  /** stop() closes admission immediately; this receipt waits for real work/resource settlement. */
+  public whenStopped(): Promise<void> { return this.#stopSettlement ?? Promise.resolve(); }
+
+  private finishStop(): void {
+    if (!this.#stoppedOnce || this.#activeCount !== 0 || this.#cleanupStarted) return;
+    this.#cleanupStarted = true;
+    void Promise.resolve().then(() => this.#onStop?.()).then(() => this.#resolveStopped?.(), (error: unknown) => this.#rejectStopped?.(error));
   }
 
   public async handleLine(line: string): Promise<string | undefined> {
@@ -234,18 +276,63 @@ export class McpReadOnlyServer {
     const hasId = Object.hasOwn(value, 'id');
     const id = hasId ? normalizeId(value.id) : undefined;
     if (hasId && (id === undefined || byteLength(rpcError(id, -32004, 'Response too large')) > this.#maxResponseBytes)) return this.fitRpcError(null, -32600, 'Invalid Request');
+    const params = value.params;
+    const toolName = hasId && value.method === 'tools/call' && isRecord(params) && this.#tools.some(tool => tool.name === params.name)
+      ? params.name as string : undefined;
+    const admittedAt = performance.now();
+    let response: string | undefined;
     try {
       const result = await this.dispatch(value.method, value.params, id);
       if (result === undefined || !hasId) return undefined;
-      return this.fitResponse(id!, result);
+      response = this.fitResponse(id!, result);
+      return response;
     } catch (error) {
       if (!hasId) return undefined;
       if (error instanceof McpReadOnlyServerError && error.code === 'query_cancelled') return undefined;
-      if (error instanceof UnsupportedProtocolVersionError) return this.fitRpcError(id!, error.rpcCode, error.message, { supported: error.supported, requested: error.requested });
+      if (error instanceof UnsupportedProtocolVersionError) {
+        response = this.fitRpcError(id!, error.rpcCode, error.message, { supported: error.supported, requested: error.requested });
+        return response;
+      }
       const typed = error instanceof McpReadOnlyServerError;
+      if (typed && toolName !== undefined && isRecord(value.params) && isRecord(value.params.arguments)
+        && ['server_busy', 'request_timeout', 'query_failed'].includes(error.code)) {
+        const mapped = this.#toolErrorResult?.(toolName, value.params.arguments, error.code);
+        if (mapped !== undefined) {
+          response = this.fitResponse(id!, this.toolResult(mapped, this.isModernRequest(value.params)));
+          return response;
+        }
+      }
       const code = typed ? rpcCodeFor(error.code, this.isModernRequest(value.params)) : (this.isModernRequest(value.params) ? -32603 : -32000);
-      return this.fitRpcError(id!, code, typed ? error.message : 'MCP request failed.', typed ? { code: error.code } : undefined);
+      response = this.fitRpcError(id!, code, typed ? error.message : 'MCP request failed.', typed ? { code: error.code } : undefined);
+      return response;
+    } finally {
+      if (toolName !== undefined) this.observeToolSettlement(toolName, admittedAt, response);
     }
+  }
+
+  private observeToolSettlement(toolName: string, admittedAt: number, line: string | undefined): void {
+    if (!this.#onToolSettlement) return;
+    try {
+      let status: McpReadOnlyToolSettlement['status'] = line === undefined ? 'cancelled' : 'complete';
+      let errorCode: DomainErrorCode | null = line === undefined ? 'CANCELLED' : null;
+      if (line !== undefined) {
+        const reply = JSON.parse(line) as Record<string, unknown>;
+        const result = isRecord(reply.result) ? reply.result : undefined;
+        const data = isRecord(result?.structuredContent) ? result.structuredContent : undefined;
+        if (isRecord(reply.error)) { status = 'failed'; errorCode = terminalErrorCode(isRecord(reply.error.data) ? reply.error.data.code : undefined); }
+        else if (data?.status === 'partial') status = 'partial';
+        else if (data?.status === 'error' || result?.isError === true) {
+          errorCode = terminalErrorCode(isRecord(data?.error) ? data.error.code : undefined);
+          status = errorCode === 'SOURCE_NOT_AUTHORIZED' ? 'denied' : errorCode === 'CANCELLED' ? 'cancelled' : 'failed';
+        }
+      }
+      this.#onToolSettlement({ toolName, status, errorCode, durationMs: Math.max(0, performance.now() - admittedAt), bytesReturned: line === undefined ? 0 : byteLength(line) });
+    } catch { /* Observation cannot change the finalized request outcome. */ }
+  }
+
+  private toolResult(result: McpReadOnlyQueryResult, modern: boolean): unknown {
+    const content = result.content ?? [{ type: 'text' as const, text: safeJson(result.structuredContent) }];
+    return { ...(modern ? { resultType: 'complete' } : {}), content, ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }), ...(result.isError === true ? { isError: true } : {}) };
   }
 
   private async dispatch(method: string, params: unknown, id: McpJsonRpcId | undefined): Promise<unknown | undefined> {
@@ -388,6 +475,7 @@ export class McpReadOnlyServer {
       this.#activeCount += 1;
       void this.runPending(pending);
     }
+    try { this.#onActivity?.(this.#activeCount, this.#queue.length); } catch { /* Observation cannot change a request outcome. */ }
   }
 
   private async runPending(pending: PendingRequest): Promise<void> {
@@ -400,6 +488,7 @@ export class McpReadOnlyServer {
           protocolVersion: pending.protocolVersion,
           signal: pending.controller.signal,
           cancellationSupported: this.#cancellationMode === 'cooperative',
+          deadlineMonoMs: pending.deadlineAt,
         })
         : await this.#readResource!({ uri: operation.uri, requestId: operation.requestId, protocolVersion: pending.protocolVersion, signal: pending.controller.signal });
       if (this.expireIfPastDue(pending)) return;
@@ -414,8 +503,7 @@ export class McpReadOnlyServer {
         return;
       }
       const result = isQueryResult(value) ? value : { structuredContent: value };
-      const content = result.content ?? [{ type: 'text' as const, text: safeJson(result.structuredContent) }];
-      this.settlePending(pending, { kind: 'resolve', value: { ...(pending.protocolVersion === MODERN_PROTOCOL_VERSION ? { resultType: 'complete' } : {}), content, ...(result.structuredContent === undefined ? {} : { structuredContent: result.structuredContent }), ...(result.isError === true ? { isError: true } : {}) } });
+      this.settlePending(pending, { kind: 'resolve', value: this.toolResult(result, pending.protocolVersion === MODERN_PROTOCOL_VERSION) });
     } catch (error) {
       if (pending.controller.signal.aborted) {
         this.settlePending(pending, pending.timedOut
@@ -433,6 +521,7 @@ export class McpReadOnlyServer {
       pending.state = 'finished';
       this.clearPending(pending);
       this.#activeCount -= 1;
+      this.finishStop();
       this.pumpQueue();
     }
   }
@@ -485,6 +574,7 @@ export class McpReadOnlyServer {
   private removeQueued(pending: PendingRequest): void {
     const index = this.#queue.indexOf(pending);
     if (index >= 0) this.#queue.splice(index, 1);
+    try { this.#onActivity?.(this.#activeCount, this.#queue.length); } catch { /* Observation is optional. */ }
   }
 }
 
@@ -561,6 +651,18 @@ function walk(value: unknown, depth: number, rootProperties?: ReadonlySet<string
 }
 
 function isQueryResult(value: unknown): value is McpReadOnlyQueryResult { return isRecord(value) && ('structuredContent' in value || 'content' in value || value.isError === true); }
+function terminalErrorCode(value: unknown): DomainErrorCode {
+  switch (value) {
+    case 'INVALID_ARGUMENT': case 'SOURCE_NOT_AUTHORIZED': case 'UNSUPPORTED_PROVIDER': case 'SOURCE_UNAVAILABLE': case 'SOURCE_CHANGED':
+    case 'STALE_CURSOR': case 'BUDGET_EXCEEDED': case 'RECORD_TOO_LARGE': case 'CANCELLED': case 'SERVER_BUSY': case 'INTERNAL': return value;
+    case 'invalid_params': case 'invalid_request': return 'INVALID_ARGUMENT';
+    case 'server_busy': return 'SERVER_BUSY';
+    case 'request_timeout': return 'BUDGET_EXCEEDED';
+    case 'query_cancelled': return 'CANCELLED';
+    case 'response_too_large': return 'RECORD_TOO_LARGE';
+    default: return 'INTERNAL';
+  }
+}
 function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function normalizeId(value: unknown): McpJsonRpcId | undefined { return typeof value === 'string' || (typeof value === 'number' && Number.isSafeInteger(value)) ? value : undefined; }
 function requestKey(id: McpJsonRpcId): string { return typeof id + ':' + String(id); }
@@ -569,5 +671,3 @@ function rpcError(id: McpJsonRpcId, code: number, message: string, data?: unknow
 function safeJson(value: unknown): string { try { const result = JSON.stringify(value); return result === undefined ? 'null' : result; } catch { throw new McpReadOnlyServerError('query_failed', 'MCP result is not JSON serializable.'); } }
 function byteLength(value: string): number { return new TextEncoder().encode(value).byteLength; }
 function bounded(value: number, minimum: number, maximum: number, name: string): number { if (!Number.isSafeInteger(value) || value < minimum || value > maximum) throw new RangeError(name + ' is outside the configured range.'); return value; }
-
-

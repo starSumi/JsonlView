@@ -4,7 +4,6 @@ export {
   DETAIL_OVERLAY_BREAKPOINT,
   detailWidthValueText,
   isOverlayDetailWorkspace,
-  MAX_DETAIL_RATIO,
   maxDetailWidth,
   MIN_DETAIL_WIDTH,
   MIN_PRIMARY_WIDTH,

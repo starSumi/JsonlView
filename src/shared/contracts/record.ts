@@ -3,6 +3,8 @@ import type { BfclV3RecordSummary } from './bfcl-v3-insights';
 import type { OpenTelemetryRecordSummary } from './otel-insights';
 import type { SnapshotIdentity } from './identity';
 import type { RowProjectionPlan, RowSort, ScanTruncationReason } from './query';
+import type { AgentTimingProjectionV1 } from './timing';
+import type { ScannerCapabilityV1 } from './capabilities';
 
 export const MAX_CONVERSATION_CHARACTERS = 2048;
 export const MAX_CONVERSATION_PARTS = 8;
@@ -78,6 +80,7 @@ export interface AgentRowProjection {
   profileId: string;
   eventKind: AgentEventKind;
   timestamp?: string;
+  timing?: AgentTimingProjectionV1;
   actor?: 'user' | 'assistant' | 'tool' | 'system' | 'developer' | 'agent' | 'unknown';
   sessionId?: string;
   turnId?: string;
@@ -231,6 +234,7 @@ export interface DocumentSummary {
   profileVersion?: string | undefined;
   profileEpoch?: number | undefined;
   datasetProvenance?: DatasetRuntimeProvenanceV1 | undefined;
+  scanner?: ScannerCapabilityV1;
   profileSuggestions: ProfileSuggestion[];
   indexedBytes: string;
   indexedRecords: string;

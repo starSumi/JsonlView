@@ -1,16 +1,23 @@
 import { basename, dirname, resolve } from 'node:path';
+import { randomUUID } from 'node:crypto';
 import { stat } from 'node:fs/promises';
 import { exportOpenRawJsonl } from './raw-export/open-jsonl';
 import { NativeRawExports, type NativeRawExportSource } from './raw-export/native-exports';
 import { RawJsonlExportError, type RawJsonlExportResult } from './raw-export/jsonl';
+import { readerActionAuthorized, selectReaderActionTarget, studioReaderViewBinding, type ReaderActionOwners } from './views/reader-action-target';
 import * as vscode from 'vscode';
 import { findExtensionContributionConflict } from './extension-conflicts';
 import type { DocumentSummary, ExtensionMessage, HostBroadcastMessageType } from '@shared/types';
+import type { MaterialSelectionMessage } from '@shared/contracts/materials';
 import { createProtocolEnvelope } from '@shared/transport';
 import { DocumentController } from './document-controller';
+import { getWaterfallPreferenceOwner } from './waterfall-preference';
+import { readOperationsConfiguration } from './operations-configuration';
+import { EXECUTION_POLICY_SETTING, readDocumentExecutionOptions, readHostExecutionPolicy, readMachineExecutionPolicy } from './execution-policy-configuration';
 import { DocumentGraphController } from './document-graph';
 import { IntegratedJsonlSession, type DatasetDetectionReceipt } from './integrated-session/integrated-session';
-import type { NativeNewlineScannerSetting, SourceRefreshResult } from '../engine';
+import type { ExactSnapshotIndexCache, SourceRefreshResult } from '../engine';
+import { createLocalExactSnapshotIndex } from '../infrastructure/navigator/local-exact-snapshot-index';
 import { shouldAutoFollow } from './follow/policy';
 import {
   FollowRecoveryCoordinator,
@@ -21,17 +28,20 @@ import {
   type FollowRecoveryProbe,
 } from './follow/recovery';
 import { getWebviewHtml } from './webview-html';
+import { NativeDocumentNavigation } from './views/native-document-navigation';
 import { MCP_NAVIGATION_CAPABILITY, RevealIntentRegistry, type PendingRevealIntent } from '../experimental';
 import type { RevealResult, RevealRowTarget } from '@shared/protocol/reveal';
-import { SessionNavigatorTreeProvider, type NavigatorBridgeTarget } from '@experimental/session-navigator/tree-provider';
+import type { StudioNavigationBootstrap } from '@shared/contracts/studio-sessions';
+import type { PendingSessionRevealIntent, PendingPresentationIntent, PresentationOpenResult } from '@experimental/session-navigator/reveal-intents';
+import { SessionNavigatorService, type NavigatorBridgeTarget } from '@experimental/session-navigator/session-navigator-service';
+import { StudioMaterialHost, type StudioMaterialHostDocument } from './studio-materials-host';
 import type { SessionPreviews } from '@experimental/session-navigator/session-previews';
 import { buildDiagnosticEnvelope, formatDiagnosticContext, formatDiagnosticPrompt, type JsonlViewDiagnosticEnvelope } from './diagnostics/diagnostic-context';
 import { isWebviewDiagnostic } from './diagnostics/webview-message';
-import { appendExecutionIdentityLog, appendOutputLog, createOutputLogObservabilitySink, type JsonlViewOutputChannel } from './observability/output-log';
+import { appendExecutionIdentityLog, appendExecutionPolicyTrace, appendOutputLog, createOutputLogObservabilitySink, type JsonlViewOutputChannel } from './observability/output-log';
 import { createCausalLifecycleTrace, type CausalLifecycleTrace } from './observability/observability-contract';
 import {
   createCompositeObservabilitySink,
-  readOtlpSettings,
   startCompositeObservabilitySink,
   type CompositeObservabilitySink,
 } from './observability/composite-observability-sink';
@@ -49,7 +59,9 @@ import {
   isJsonlResource,
 } from './extension-controller';
 import { createMcpDiagnosticPlan } from './native-mcp-manager';
+import { registerSessionTools } from './mcp/register-session-tools';
 import { loadRustQueryBridge, type RustQueryBridge } from './rust-query-bridge';
+import { openSessionsWorkbenchRoute, registerSessionsNavigationCommands, SessionsWorkbenchProvider } from './views/sessions-workbench-provider';
 import { AcpSessionCancelledError, AcpSessionManager } from './acp/session-manager';
 import type { AcpAgentProfile } from './acp/agent-profiles';
 import { readConfiguredAcpProfiles, chooseAcpAgentProfile, selectConfiguredAcpAgentProfile } from './acp/agent-profile-picker';
@@ -63,6 +75,7 @@ const SOURCE_RECONCILE_DELAY_MS = 150;
 const STARTUP_STALL_MS = 10_000;
 
 export class JsonlViewDocument implements vscode.CustomDocument {
+  private readonly readerChannels = new Set<import('./document-controller').MessageChannel>();
   public readonly uri: vscode.Uri;
   public readonly session: IntegratedJsonlSession;
   private readonly panels = new Set<vscode.WebviewPanel>();
@@ -71,10 +84,15 @@ export class JsonlViewDocument implements vscode.CustomDocument {
   private reconciling = false;
   private reconcilePending = false;
   private disposed = false;
+  private readonly closedListeners = new Set<() => void>();
   private publishedProfileId: string;
   private publishedProfileVersion: string | undefined;
+  private publishedProfileEpoch: number | undefined;
   private pendingReveal: PendingRevealIntent | undefined;
-  private revealHandler: ((target: RevealRowTarget) => Promise<RevealResult>) | undefined;
+  private pendingRevealPreparers: Set<() => void> | undefined;
+  private revealHandler: ((target: RevealRowTarget, intent: PendingSessionRevealIntent) => Promise<RevealResult>) | undefined;
+  private presentationHandler: ((intent: PendingPresentationIntent) => Promise<PresentationOpenResult>) | undefined;
+  private revealDeliveryReady: (() => boolean) | undefined;
   private readonly recovery: FollowRecoveryCoordinator;
   private readonly followModeRegistration: { dispose(): void };
   /** One bounded source-to-Webview trace for the active recovery attempt. */
@@ -88,6 +106,7 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     this.session = session;
     this.publishedProfileId = session.getSummary().profileId;
     this.publishedProfileVersion = session.getSummary().profileVersion;
+    this.publishedProfileEpoch = session.getSummary().profileEpoch;
     this.recovery = new FollowRecoveryCoordinator({
       getExpectedIdentity: () => followIdentity(this.session.getSummary()),
       isExpectedIdentityCurrent: (expected) => this.isExpectedIdentityCurrent(expected),
@@ -164,26 +183,27 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     token: vscode.CancellationToken,
     onBackgroundIndexError?: (error: unknown) => void,
     onDatasetDetection?: (receipt: DatasetDetectionReceipt) => void,
+    exactSnapshotIndex?: ExactSnapshotIndexCache,
   ): Promise<JsonlViewDocument> {
     if (uri.scheme !== 'file') {
       throw new Error('JsonlView currently requires a file-backed JSONL or NDJSON resource.');
     }
-    const configuration = vscode.workspace.getConfiguration('jsonlView', uri);
+    const machineConfiguration = vscode.workspace.getConfiguration();
+    const { mode, policy } = readMachineExecutionPolicy(key => machineConfiguration.inspect(key));
+    const configuration = vscode.workspace.getConfiguration(undefined, uri);
+    const options = readDocumentExecutionOptions(policy, key => configuration.inspect(key));
     const session = await IntegratedJsonlSession.open(uri.fsPath, {
       uri: uri.toString(),
-      autoDetectProfiles: configuration.get<boolean>('profile.autoDetect', true),
-      deferProfileDetection: true,
-      maxRecordBytes: configuration.get<number>('hydration.maxBytes', 1024 * 1024),
-      fullRecordMaxBytes: configuration.get<number>('hydration.fullMaxBytes', 16 * 1024 * 1024),
-      pageHydrationMaxBytes: configuration.get<number>('hydration.pageMaxBytes', 8 * 1024 * 1024),
-      newlineScanner: configuration.get<NativeNewlineScannerSetting>('native.newlineScanner', 'off'),
+      ...options,
       ...(onBackgroundIndexError === undefined ? {} : { onBackgroundIndexError }),
       ...(onDatasetDetection === undefined ? {} : { onDatasetDetection }),
+      ...(exactSnapshotIndex === undefined ? {} : { exactSnapshotIndex }),
     }, cancellationSignal(token));
     if (token.isCancellationRequested) {
       await session.dispose();
       throw new vscode.CancellationError();
     }
+    appendExecutionPolicyTrace(outputChannel, policy.policyTrace, mode, options);
     return new JsonlViewDocument(uri, session);
   }
 
@@ -191,9 +211,18 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     this.panels.add(panel);
     return { dispose: () => this.panels.delete(panel) };
   }
+  public addMessageChannel(channel: import('./document-controller').MessageChannel): vscode.Disposable {
+    this.readerChannels.add(channel);
+    return { dispose: () => this.readerChannels.delete(channel) };
+  }
 
   public get hasPanels(): boolean {
     return this.panels.size > 0;
+  }
+
+  public whenDisposed(): Promise<void> {
+    if (this.disposed) return Promise.resolve();
+    return new Promise(resolve => this.closedListeners.add(resolve));
   }
 
   public async rebuild(): Promise<void> {
@@ -207,8 +236,40 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     this.recovery.reset();
   }
 
+  public async recoverInitialSnapshot(snapshot: DocumentSummary['snapshot'], signal: AbortSignal, isAuthorized: () => boolean): Promise<boolean> {
+    const current = this.session.getSummary();
+    if (!this.isPublicationIdentityCurrent(capturePublicationIdentity(snapshot))) return false;
+    const recovery = this.session.rebaselineSnapshot(followIdentity(current), signal, () => !this.disposed && isAuthorized());
+    if (recovery === undefined) return false;
+    const trace = this.beginLifecycleTrace('unknown');
+    trace.record('recovery_decision', 'rebuild');
+    let rebuilt: DocumentSummary;
+    try {
+      rebuilt = await recovery;
+    } catch {
+      trace.record('snapshot_publish', 'failed');
+      trace.record('webview_delivery', 'skipped');
+      return false;
+    }
+    const published = await this.publishRecovered(rebuilt);
+    trace.record('snapshot_publish', published.published ? 'published' : 'stale');
+    trace.record('webview_delivery', published.published ? (published.delivered ? 'delivered' : 'failed') : 'skipped');
+    return published.published;
+  }
+
   public publishNavigatorVisibility(visible: boolean): Promise<boolean> {
     return this.broadcast(this.session.getSummary().snapshot, 'NAVIGATOR_VISIBILITY', { visible });
+  }
+
+  public publishEmbeddedSessions(isCurrent: () => boolean = () => true): Promise<boolean> {
+    if (!isCurrent()) return Promise.resolve(false);
+    return this.broadcast(this.session.getSummary().snapshot, 'OPEN_EMBEDDED_SESSIONS', { version: 1 }, undefined, isCurrent);
+  }
+  public publishStudioMcp(): Promise<boolean> {
+    return this.broadcast(this.session.getSummary().snapshot, 'OPEN_STUDIO_MCP', { version: 1 });
+  }
+  public publishStudioMcpChanged(change: import('@shared/contracts/studio-mcp').StudioMcpChanged): Promise<boolean> {
+    return this.broadcast(this.session.getSummary().snapshot, 'STUDIO_MCP_CHANGED', change);
   }
 
   /** Schedule the same bounded recovery used by watcher hints. */
@@ -262,13 +323,52 @@ export class JsonlViewDocument implements vscode.CustomDocument {
 
   public setPendingReveal(intent: PendingRevealIntent): void {
     this.pendingReveal = intent;
+    intent.retired.addEventListener('abort', () => {
+      if (this.pendingReveal === intent) this.pendingReveal = undefined;
+      this.preparePendingReveal();
+    }, { once: true });
+    this.preparePendingReveal();
     void this.flushPendingReveal();
   }
 
-  public async flushPendingReveal(handler?: (target: RevealRowTarget) => Promise<RevealResult>): Promise<void> {
-    if (handler !== undefined) this.revealHandler = handler;
+  private preparePendingReveal(): void {
+    for (const prepare of this.pendingRevealPreparers ?? []) prepare();
+  }
+
+  public onPendingReveal(prepare: () => void): vscode.Disposable {
+    this.pendingRevealPreparers ??= new Set();
+    this.pendingRevealPreparers.add(prepare);
+    return { dispose: () => this.pendingRevealPreparers?.delete(prepare) };
+  }
+
+  public initialSessionNavigation(): StudioNavigationBootstrap | undefined {
     const intent = this.pendingReveal;
-    if (intent === undefined || this.revealHandler === undefined) return;
+    if (intent?.presentation === undefined || !intent.isAuthorized()) return undefined;
+    const snapshot = this.session.getSummary().snapshot;
+    if (intent.presentation.section === 'document') return { intentId: intent.intentId, expiresAt: intent.expiresAt,
+      documentId: snapshot.documentId, generation: snapshot.generation, ...(snapshot.epoch === undefined ? {} : { epoch: snapshot.epoch }),
+      presentation: { section: 'document', leftPaneWidth: intent.presentation.leftPaneWidth }, resourcePending: true };
+    const { section, scope, leftPaneWidth } = intent.presentation;
+    return { intentId: intent.intentId, expiresAt: intent.expiresAt, documentId: snapshot.documentId,
+      generation: snapshot.generation, ...(snapshot.epoch === undefined ? {} : { epoch: snapshot.epoch }),
+      presentation: { section, scope, leftPaneWidth }, ...(intent.presentation.tree === undefined ? {} : { treePending: true }) };
+  }
+
+  public async flushPendingReveal(handler?: (target: RevealRowTarget, intent: PendingSessionRevealIntent) => Promise<RevealResult>, canDeliver?: () => boolean,
+    presentationHandler?: (intent: PendingPresentationIntent) => Promise<PresentationOpenResult>): Promise<void> {
+    if (handler !== undefined) { this.revealHandler = handler; this.revealDeliveryReady = canDeliver; }
+    if (presentationHandler !== undefined) this.presentationHandler = presentationHandler;
+    const intent = this.pendingReveal;
+    if (intent === undefined || this.revealDeliveryReady?.() === false) return;
+    if (intent.kind === 'presentation-only') {
+      if (this.presentationHandler === undefined) return;
+      this.pendingReveal = undefined;
+      if (!intent.isAuthorized()) { intent.complete({ kind: 'presentation-only', intentId: intent.intentId, outcome: 'unauthorized' }); return; }
+      const result = await this.presentationHandler(intent);
+      intent.complete(result.outcome === 'accepted' && !intent.isAuthorized() ? { ...result, outcome: 'unauthorized' } : result);
+      return;
+    }
+    if (this.revealHandler === undefined) return;
     this.pendingReveal = undefined;
     const current = { ...this.session.getSummary().snapshot };
     const target = {
@@ -281,19 +381,25 @@ export class JsonlViewDocument implements vscode.CustomDocument {
         ...(current.epoch === undefined ? {} : { epoch: current.epoch }), requestId: '', anchorOrdinal: intent.anchorOrdinal });
       return;
     }
-    const result = await this.revealHandler(target);
+    const result = await this.revealHandler(target, intent);
     intent.complete(result.outcome === 'shown' && !intent.isAuthorized() ? { ...result, outcome: 'unauthorized' } : result);
   }
 
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    for (const resolveClosed of this.closedListeners) resolveClosed();
+    this.closedListeners.clear();
     this.revealHandler = undefined;
+    this.presentationHandler = undefined;
+    if (this.pendingReveal?.kind === 'presentation-only') this.pendingReveal.complete({ kind: 'presentation-only', intentId: this.pendingReveal.intentId, outcome: 'cancelled' });
+    this.revealDeliveryReady = undefined;
     if (this.reconcileTimer !== undefined) clearTimeout(this.reconcileTimer);
     this.recovery.dispose();
     for (const disposable of this.disposables) disposable.dispose();
     this.disposables.length = 0;
     this.panels.clear();
+    this.readerChannels.clear();
     void this.session.dispose();
   }
 
@@ -376,12 +482,15 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     // snapshot tuple first, then recheck the full summary after delivery so a
     // concurrent epoch/profile change cannot publish the follow-up progress.
     if (this.disposed || !this.isPublicationIdentityCurrent(identity)) return;
-    if (summary.profileId !== this.publishedProfileId || summary.profileVersion !== this.publishedProfileVersion) {
+    if (summary.profileId !== this.publishedProfileId || summary.profileVersion !== this.publishedProfileVersion
+      || summary.profileEpoch !== this.publishedProfileEpoch) {
       this.publishedProfileId = summary.profileId;
       this.publishedProfileVersion = summary.profileVersion;
+      this.publishedProfileEpoch = summary.profileEpoch;
       await this.broadcast(identity, 'PROFILE_CHANGED', {
         profileId: summary.profileId,
         ...(summary.profileVersion === undefined ? {} : { profileVersion: summary.profileVersion }),
+        ...(summary.profileEpoch === undefined ? {} : { profileEpoch: summary.profileEpoch }),
         columns: [...this.session.getProfileColumns()],
       });
     }
@@ -462,15 +571,17 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     type: TType,
     payload: Extract<ExtensionMessage, { type: TType }>['payload'],
     expectedSummary?: DocumentSummary,
+    isCurrent: () => boolean = () => true,
   ): Promise<boolean> {
     const captured = capturePublicationIdentity(identity);
-    if (this.disposed || !this.isPublicationIdentityCurrent(captured)) return false;
+    if (!isCurrent() || this.disposed || !this.isPublicationIdentityCurrent(captured)) return false;
     if (expectedSummary !== undefined && !summaryIdentityMatches(expectedSummary, this.session.getSummary())) return false;
     if (type === 'OPENED' || type === 'SOURCE_INVALIDATED') {
       appendOutputLog(outputChannel, 'webview-lifecycle', `type=${type} panels=${String(this.panels.size)}`);
     }
     const message = createProtocolEnvelope({
       type,
+      direction: 'host-to-webview',
       documentId: captured.documentId,
       generation: captured.generation,
       ...(captured.epoch === undefined ? {} : { epoch: captured.epoch }),
@@ -479,10 +590,10 @@ export class JsonlViewDocument implements vscode.CustomDocument {
       payload,
     }) as unknown as Extract<ExtensionMessage, { type: TType }> & { delivery: 'broadcast' };
     return postMessageBestEffort(
-      [...this.panels].map((panel) => ({ postMessage: (value: typeof message) => {
-        if (this.disposed || !this.isPublicationIdentityCurrent(captured)
+      [...[...this.panels].map(panel => panel.webview), ...this.readerChannels].map(channel => ({ postMessage: (value: typeof message) => {
+        if (!isCurrent() || this.disposed || !this.isPublicationIdentityCurrent(captured)
           || (expectedSummary !== undefined && !summaryIdentityMatches(expectedSummary, this.session.getSummary()))) return Promise.resolve(false);
-        return panel.webview.postMessage(value);
+        return channel.postMessage(value);
       } })),
       message,
       (error) => {
@@ -533,6 +644,20 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private readonly runtimeIdentity: RuntimeExecutionIdentity;
   private readonly previews: SessionPreviews | undefined;
   private readonly resolvedDocuments = new Set<JsonlViewDocument>();
+  private readonly nativeDocumentNavigation = new NativeDocumentNavigation();
+  private observeNativeEditor(): void {
+    const tab = vscode.window?.tabGroups?.activeTabGroup?.activeTab;
+    const input = tab?.input;
+    this.nativeDocumentNavigation.observe(tab, typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
+      && input.viewType === 'jsonlView.editor' ? input.uri.toString() : undefined);
+  }
+  private isSelectedNativeEditor(panel: vscode.WebviewPanel, uri: string): boolean {
+    const group = vscode.window?.tabGroups?.activeTabGroup;
+    const input = group?.activeTab?.input;
+    return panel.active && panel.visible && panel.viewColumn === group?.viewColumn
+      && typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
+      && input.viewType === 'jsonlView.editor' && input.uri.toString() === uri;
+  }
   private readonly traceIds = new WeakMap<JsonlViewDocument, string>();
   private nextTraceId = 0;
   private nextStartupId = 0;
@@ -542,6 +667,25 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private recordTextDocuments: RevealTextDocuments | undefined;
   private readonly exports = new Map<JsonlViewDocument, Promise<RawJsonlExportResult | undefined>>();
   private scopedRawExports: NativeRawExports | undefined;
+  private readonly materials: StudioMaterialHost | undefined;
+  private readonly navigator: SessionNavigatorService | undefined;
+  private readonly exactSnapshotIndex: ExactSnapshotIndexCache | undefined;
+  private readonly materialSelections = new WeakMap<JsonlViewDocument, MaterialSelectionMessage>();
+  private readonly controllersByDocument = new Map<JsonlViewDocument, Set<DocumentController>>();
+  private readonly studioReaderSources = new Map<string, { readonly document: JsonlViewDocument; readonly current: () => boolean }>();
+  private studioReaderOwner: () => boolean = () => false;
+  public setStudioReaderOwner(active: () => boolean): void { this.studioReaderOwner = active; }
+  private actionOwners(): ReaderActionOwners<JsonlViewDocument> {
+    return { nativeDocuments: [...this.resolvedDocuments], lastNative: this.lastResolvedDocument,
+      studioActive: this.studioReaderOwner(), studioDocuments: [...this.studioReaderSources.values()] };
+  }
+  public activeStudioResource(): vscode.Uri | undefined {
+    return this.studioReaderOwner() ? selectReaderActionTarget(this.actionOwners())?.uri : undefined;
+  }
+  private studioSessionOpen: import('@experimental/session-navigator/session-navigator-service').SessionNavigatorValidatedTargetOpener | undefined;
+  public setStudioSessionOpener(opener: import('@experimental/session-navigator/session-navigator-service').SessionNavigatorValidatedTargetOpener): void {
+    this.studioSessionOpen = opener;
+  }
 
   public constructor(
     context: vscode.ExtensionContext,
@@ -550,6 +694,9 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     output: JsonlViewOutputChannel | undefined,
     runtimeIdentity: RuntimeExecutionIdentity = captureRuntimeExecutionIdentity(context),
     previews?: SessionPreviews,
+    materials?: StudioMaterialHost,
+    navigator?: SessionNavigatorService,
+    exactSnapshotIndex?: ExactSnapshotIndexCache,
   ) {
     this.context = context;
     this.revealRegistry = revealRegistry;
@@ -557,6 +704,14 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     this.output = output;
     this.runtimeIdentity = runtimeIdentity;
     this.previews = previews;
+    this.materials = materials;
+    this.navigator = navigator;
+    this.exactSnapshotIndex = exactSnapshotIndex;
+    const tabs = vscode.window?.tabGroups;
+    if (tabs?.onDidChangeTabs) context.subscriptions.push(tabs.onDidChangeTabs(() => this.observeNativeEditor()));
+    if (tabs?.onDidChangeTabGroups) context.subscriptions.push(tabs.onDidChangeTabGroups(() => this.observeNativeEditor()));
+    materials?.setContextPublisher((document, selected) => this.publishMaterialSelection(document, selected));
+    if (navigator !== undefined) context.subscriptions.push(navigator.onDidChange(() => revealRegistry.retireUnauthorized('cancelled')));
     // Existing editors also consume the one-shot handoff; opening an already
     // visible custom editor does not necessarily re-run resolveCustomEditor.
     if (revealRegistry.onQueued !== undefined) context.subscriptions.push(revealRegistry.onQueued((uri) => {
@@ -576,14 +731,56 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     }
   }
 
+  /** Route a Sessions entry directly into the active V3 editor. */
+  public async openEmbeddedSessionsFromNavigator(isCurrent: () => boolean = () => true): Promise<'opened' | 'no-active-editor' | 'delivery-failed'> {
+    return this.openStudioDrawer('sessions', isCurrent);
+  }
+
+  public async openStudioDrawer(drawer: 'sessions' | 'mcp', isCurrent: () => boolean = () => true): Promise<'opened' | 'no-active-editor' | 'delivery-failed'> {
+    if (!isCurrent()) return 'no-active-editor';
+    const activeInput = vscode.window?.tabGroups?.activeTabGroup?.activeTab?.input;
+    const activeUri = typeof vscode.TabInputCustom === 'function'
+      && activeInput instanceof vscode.TabInputCustom && activeInput.viewType === 'jsonlView.editor'
+      ? activeInput.uri.toString()
+      : undefined;
+    if (activeUri === undefined) return 'no-active-editor';
+    const document = [...this.resolvedDocuments].find((candidate) => candidate.hasPanels && candidate.uri.toString() === activeUri);
+    if (document === undefined || !isCurrent()) return 'no-active-editor';
+    return await (drawer === 'mcp' ? document.publishStudioMcp() : document.publishEmbeddedSessions(isCurrent)) ? 'opened' : 'delivery-failed';
+  }
+
+  public publishStudioMcpChanged(change: import('@shared/contracts/studio-mcp').StudioMcpChanged): void {
+    for (const document of this.resolvedDocuments) {
+      if (document.hasPanels) void document.publishStudioMcpChanged(change).catch(() => undefined);
+    }
+  }
+
   public registerRecordTextDocuments(): void {
     if (this.recordTextDocuments !== undefined) return;
     this.recordTextDocuments = new RevealTextDocuments(createRevealTextReadPort((sourceId) => {
+      const studio = this.studioReaderSources.get(sourceId);
+      if (studio) return { session: studio.document.session, isAuthorized: studio.current };
       const document = [...this.resolvedDocuments].find((candidate) => candidate.session.getSummary().snapshot.documentId === sourceId);
       return document === undefined ? undefined : { session: document.session,
         isAuthorized: () => this.resolvedDocuments.has(document) && document.hasPanels };
     }));
     this.context.subscriptions.push(this.recordTextDocuments);
+  }
+  public registerStudioReaderSource(document: JsonlViewDocument, current: () => boolean) {
+    const id = document.session.getSummary().snapshot.documentId;
+    const binding = { document, current };
+    this.studioReaderSources.set(id, binding);
+    return {
+      dispose: () => { if (this.studioReaderSources.get(id) === binding) this.studioReaderSources.delete(id); },
+      acceptQuery: (summary: DocumentSummary, predicate: import('@shared/types').Predicate | undefined) => {
+        if (current()) this.rawExports().acceptQuery(document.session, summary, predicate);
+      },
+      acceptSelection: (summary: DocumentSummary, ref: import('@shared/types').RecordRef) => {
+        if (current()) this.rawExports().acceptSelection(document.session, summary, ref);
+      },
+      open: (ref: import('@shared/types').RecordRef, isCurrent: () => boolean) => this.recordTextDocuments?.open({ sourceId: id, generation: document.session.getSummary().snapshot.generation,
+        ordinal: ref.ordinal, ref }, () => current() && isCurrent()) ?? Promise.resolve(false),
+    };
   }
 
   public async openCustomDocument(
@@ -623,6 +820,8 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     if (token.isCancellationRequested) cancelObservation();
     if (cancelled) clearObservation();
     try {
+      const exactSnapshotIndex = !token.isCancellationRequested && uri.scheme === 'file' && vscode.workspace.isTrusted
+        && vscode.env?.remoteName === undefined ? this.exactSnapshotIndex : undefined;
       const document = await JsonlViewDocument.create(uri, token, (error) => {
         const reason = error instanceof Error ? error.name.replace(/[^A-Za-z0-9_]/gu, '').slice(0, 48) : 'unknown';
         appendOutputLog(this.output, 'index-failed', 'trace=' + traceId + ' reason=' + reason);
@@ -631,7 +830,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
           + ' operation=' + String(receipt.operationId) + ' status=' + receipt.status + ' stage=' + receipt.stage
           + ' sourceEpoch=' + String(receipt.sourceEpoch) + ' profileEpoch=' + String(receipt.profileEpoch)
           + ' elapsedMs=' + String(receipt.elapsedMs) + (receipt.code === undefined ? '' : ' code=' + receipt.code));
-      });
+      }, token.isCancellationRequested ? undefined : exactSnapshotIndex);
       this.traceIds.set(document, traceId);
       const summary = document.session.getSummary();
       appendOutputLog(this.output, 'open-document', 'trace=' + traceId + ' stage=complete'
@@ -640,6 +839,9 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         + ' elapsedMs=' + String(Math.round(performance.now() - startedAt))
         + (stalled ? ' afterStall=true' : '')
         + (cancelled ? ' cancelled=true' : ''));
+      this.materials?.registerDocument(document);
+      const selectedMaterial = this.materials?.currentSelection(document);
+      if (selectedMaterial !== undefined) this.materialSelections.set(document, selectedMaterial);
       return document;
     } catch (error) {
       const reason = error instanceof Error ? error.name.replace(/[^A-Za-z0-9_]/gu, '').slice(0, 48) : 'unknown';
@@ -676,6 +878,33 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     };
     this.resolvedDocuments.add(document);
     this.lastResolvedDocument = document;
+    const viewId = randomUUID();
+    let viewEpoch = randomUUID();
+    // Weak keys retain no abandoned reply after cancellation or failed posting.
+    // Bindings belong to this panel and are never recovered from another view.
+    const materialDeliveryBindings = new WeakMap<object, { readonly viewId: string; readonly epoch: string }>();
+    const materialIdentityKey = (): string => {
+      const snapshot = document.session.getSummary().snapshot;
+      return `${snapshot.documentId}\u0000${snapshot.generation}\u0000${snapshot.epoch ?? ''}`;
+    };
+    let currentMaterialIdentity = materialIdentityKey();
+    const refreshMaterialBinding = (): { viewId: string; epoch: string } => {
+      const next = materialIdentityKey();
+      if (next !== currentMaterialIdentity) {
+        currentMaterialIdentity = next;
+        viewEpoch = randomUUID();
+        this.materials?.activateView(viewId, viewEpoch);
+      }
+      return { viewId, epoch: viewEpoch };
+    };
+    const renewMaterialBinding = (): void => {
+      this.materials?.retireView(viewId);
+      currentMaterialIdentity = materialIdentityKey();
+      viewEpoch = randomUUID();
+      this.materials?.activateView(viewId, viewEpoch);
+    };
+    this.navigator?.attachEmbeddedPanel(viewId, panel.active, panel.visible);
+    this.materials?.activateView(viewId, viewEpoch);
     const pendingReveal = this.revealRegistry.take(document.uri.toString());
     if (pendingReveal !== undefined) document.setPendingReveal(pendingReveal);
     panel.webview.options = {
@@ -692,7 +921,33 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     const queryTap = createCdpQueryTap(panel.webview, { traceId, startupId }, isCdpQueryTapEnabled(
       this.runtimeIdentity.extensionMode, process.env.JSONLVIEW_CDP_QUERY_TAP,
     ));
+    let panelReady = false;
+    const nativeActivation = this.nativeDocumentNavigation.register(viewId, document.uri.toString(), () => this.isSelectedNativeEditor(panel, document.uri.toString()),
+      activation => { if (panelReady) void controller.publishNativeDocumentActivation(activation, () => panelReady && this.isSelectedNativeEditor(panel, document.uri.toString()))
+        .catch(error => logLifecycleFailure(this.output, 'webview_delivery', error)); });
+    const flushRevealForPanel = () => document.flushPendingReveal(async (target, intent) => {
+      const isAuthorized = intent.presentation?.section !== 'document' ? intent.isAuthorized
+        : () => intent.isAuthorized() && panelReady && panel.active && panel.visible;
+      if (intent.presentation?.section === 'document') {
+        const result = await controller.publishResourceNavigation(intent.presentation, { ...intent, isAuthorized });
+        if (result.outcome !== 'accepted') return { outcome: result.outcome, ...document.session.getSummary().snapshot,
+          requestId: '', anchorOrdinal: target.anchorOrdinal } as RevealResult;
+      } else if (intent.presentation !== undefined && !await controller.publishSessionsNavigation(intent.presentation, intent.isAuthorized, intent.intentId)) {
+        return { outcome: 'no-view', ...document.session.getSummary().snapshot,
+          requestId: '', anchorOrdinal: target.anchorOrdinal } as RevealResult;
+      }
+      if (!isAuthorized()) return { outcome: 'unauthorized', ...document.session.getSummary().snapshot,
+        requestId: '', anchorOrdinal: target.anchorOrdinal } as RevealResult;
+      return controller.revealRow(target, isAuthorized);
+    }, () => panelReady && panel.active && panel.visible,
+    intent => controller.publishResourceNavigation(intent.presentation, { ...intent,
+      isAuthorized: () => intent.isAuthorized() && panelReady && panel.active && panel.visible }));
     const controller = new DocumentController(document.session, panel.webview, {
+      waterfallPreference: getWaterfallPreferenceOwner(this.context),
+      onReadOperationsConfiguration: (signal, isCurrent) => {
+        if (!this.resolvedDocuments.has(document) || !document.hasPanels || !panel.active || !panel.visible || !isCurrent()) throw new Error('Configuration is unavailable.');
+        return readOperationsConfiguration(key => vscode.workspace.getConfiguration(undefined, document.uri).inspect(key), signal);
+      },
       graph: new DocumentGraphController(document.session, () => this.resolvedDocuments.has(document) && document.hasPanels),
       onAcceptedRawQuery: (summary, predicate) => this.rawExports().acceptQuery(document.session, summary, predicate),
       onAcceptedRawSelection: (summary, ref) => this.rawExports().acceptSelection(document.session, summary, ref),
@@ -700,14 +955,26 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         querySink.record(event);
         queryTap.record(event);
       },
-      beforeRebuild: () => document.resetRecovery(),
+      beforeRebuild: () => { document.resetRecovery(); renewMaterialBinding(); },
       onRowOrderChanged: (direction) => {
         this.rowOrderWrite = this.rowOrderWrite.catch(() => {}).then(
           () => this.context.globalState.update('jsonlView.rowOrder', direction),
         );
         return this.rowOrderWrite;
       },
-      onReady: () => document.flushPendingReveal((target) => controller.revealRow(target)),
+      onReady: async (isCurrent) => {
+        const selected = this.materials?.currentSelection(document);
+        if (selected !== undefined) this.materialSelections.set(document, selected);
+        else this.materialSelections.delete(document);
+        const material = await this.materials?.contextFor(document, new AbortController().signal);
+        if (!isCurrent()) return;
+        if (material !== undefined) await controller.publishMaterialContext(material);
+        if (!isCurrent()) return;
+        this.observeNativeEditor();
+        panelReady = true;
+        await controller.publishNativeDocumentActivation(nativeActivation.activation(), () => panelReady && this.isSelectedNativeEditor(panel, document.uri.toString()));
+        await flushRevealForPanel();
+      },
       getNavigatorVisibility: () => this.navigatorVisible,
       onReadyReceived: () => {
         lastStage = 'ready-received';
@@ -730,12 +997,48 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
           + (indexedRecords === undefined ? '' : ' indexedRecords=' + indexedRecords));
       },
       onOpenSessionNavigator: () => {
-        const snapshot = document.session.getSummary().snapshot;
-        return this.openSessionNavigator({ documentId: snapshot.documentId, sourceUri: snapshot.uri });
+        // This command is a navigation action, not authorization for the
+        // current document. Targeted opens remain owned by explicit source
+        // and collection actions.
+        return this.openSessionNavigator();
       },
+      onStudioIntake: async (message, signal, current) => {
+        const binding = refreshMaterialBinding();
+        const reply = await this.materials?.intake(message, binding, signal, current)
+          ?? { intakeProtocolVersion: 1, type: 'status' as const, state: 'idle' as const, text: 'Studio intake is unavailable.' };
+        if (reply.operationId !== undefined) materialDeliveryBindings.set(reply, binding);
+        return reply;
+      },
+      onStudioIntakeDelivered: (reply) => {
+        if (reply.operationId === undefined) return;
+        const binding = materialDeliveryBindings.get(reply);
+        materialDeliveryBindings.delete(reply);
+        if (binding !== undefined) this.materials?.markIntakeDelivered(reply, binding);
+      },
+      onStudioConnect: (signal, current) => this.materials?.connect(signal, current)
+        ?? Promise.resolve({ intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Session authorization is unavailable.' }),
+      onMaterialRequest: async (request, signal) => {
+        const binding = refreshMaterialBinding();
+        const selected = request.type === 'list' ? this.materialSelections.get(document)
+          : request.type === 'ack' || request.type === 'inspect' ? undefined : request.selected;
+        const reply = await this.materials?.handleMaterial(request, binding, signal, selected)
+          ?? { materialProtocolVersion: 1 as const, type: 'error' as const, code: 'unavailable' };
+        if (reply.type === 'operation') materialDeliveryBindings.set(reply, binding);
+        return reply;
+      },
+      onMaterialDelivered: (reply) => {
+        if (reply.type !== 'operation') return;
+        const binding = materialDeliveryBindings.get(reply);
+        materialDeliveryBindings.delete(reply);
+        if (binding !== undefined) this.materials?.markDelivered(reply, binding);
+      },
+      onSessionsRequest: (request, signal, current) => this.navigator?.handleEmbeddedSessions(viewId, request, signal, current, this.studioSessionOpen)
+        ?? Promise.resolve({ version: 1, revision: request.revision, type: 'done', outcome: 'unavailable' }),
+      onStudioMcpRequest: (request, signal, current) => sessionTools!.handleStudioRequest(request, signal, current),
       getPreviewStatus: () => this.previews?.status(document.uri),
       onSavePreviewAs: async (isCurrent) => this.previews?.saveAs(document.uri, isCurrent),
       onTransientSourceChange: () => document.notifyTransientSourceChange(),
+      onInitialSnapshotMismatch: (snapshot, signal) => document.recoverInitialSnapshot(snapshot, signal, () => !panelDisposed && panel.visible),
       validateRevealSource: () => document.session.validateObservedSource(),
       onOpenRecordText: (ref, isCurrent) => {
         const snapshot = document.session.getSummary().snapshot;
@@ -747,6 +1050,13 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         name: code,
         message,
       }, action),
+    });
+    const documentControllers = this.controllersByDocument.get(document) ?? new Set<DocumentController>();
+    documentControllers.add(controller);
+    this.controllersByDocument.set(document, documentControllers);
+    const materialEpochRegistration = { dispose: document.session.onProgress(() => { refreshMaterialBinding(); }) };
+    const sessionsRegistration = this.navigator?.onDidChange(change => {
+      void controller.publishSessionsChanged(change).catch(error => logLifecycleFailure(this.output, 'webview_delivery', error));
     });
     const previewRegistration = this.previews?.onDidChange(() => {
       void controller.publishPreviewStatus().catch(() => { /* A closed Webview cannot receive status. */ });
@@ -794,21 +1104,56 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         });
       });
     });
+    let preparedIntentId: string | undefined;
+    let panelDisposed = false;
+    const assignEditorHtml = (navigation = document.initialSessionNavigation()) => {
+      panel.webview.html = getWebviewHtml(panel.webview, this.context.extensionUri,
+        document.session.getSummary().snapshot, pageSize, savedRowOrder === 'desc' ? 'desc' : 'asc',
+        startupId, this.runtimeIdentity, navigation, nativeActivation.activation(), getWaterfallPreferenceOwner(this.context).read());
+      preparedIntentId = navigation?.intentId;
+    };
+    // onQueued runs before openWith. This provider discards hidden contexts.
+    // Updating the hidden panel's stored HTML retains its own VS Code getState.
+    const syncHiddenNavigation = () => {
+      if (panelDisposed || panel.visible) return;
+      const navigation = document.initialSessionNavigation();
+      if (preparedIntentId === navigation?.intentId) return;
+      panelReady = false;
+      controller.cancelActive();
+      try { assignEditorHtml(navigation); } catch (error) { logLifecycleFailure(this.output, 'webview_delivery', error); }
+    };
+    const navigationPreparation = document.onPendingReveal(syncHiddenNavigation);
     const viewStateRegistration = panel.onDidChangeViewState((event) => {
+      this.observeNativeEditor();
+      this.navigator?.setEmbeddedPanelState(viewId, event.webviewPanel.active, event.webviewPanel.visible);
       if (!event.webviewPanel.visible) {
+        panelReady = false;
         controller.cancelActive();
+        syncHiddenNavigation();
       } else if (event.webviewPanel.active) {
         this.lastResolvedDocument = document;
+        if (panelReady) void flushRevealForPanel();
       }
     });
     const disposePanel = () => {
+      panelDisposed = true;
+      nativeActivation.dispose();
+      panelReady = false;
       finishStartup('disposed');
       controller.dispose();
       queryTap.dispose();
       previewRegistration?.dispose();
       messageRegistration.dispose();
       viewStateRegistration.dispose();
+      materialEpochRegistration.dispose();
+      sessionsRegistration?.dispose();
+      navigationPreparation.dispose();
       panelRegistration.dispose();
+      this.navigator?.detachEmbeddedPanel(viewId);
+      this.materials?.retireView(viewId);
+      if (!document.hasPanels) this.materialSelections.delete(document);
+      documentControllers.delete(controller);
+      if (documentControllers.size === 0) this.controllersByDocument.delete(document);
       if (!document.hasPanels) this.resolvedDocuments.delete(document);
       if (this.lastResolvedDocument === document && !document.hasPanels) {
         this.lastResolvedDocument = [...this.resolvedDocuments].at(-1);
@@ -817,15 +1162,8 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     const disposeRegistration = panel.onDidDispose(disposePanel);
     try {
       lastStage = 'html-assigned';
-      panel.webview.html = getWebviewHtml(
-        panel.webview,
-        this.context.extensionUri,
-        document.session.getSummary().snapshot,
-        pageSize,
-        savedRowOrder === 'desc' ? 'desc' : 'asc',
-        startupId,
-        this.runtimeIdentity,
-      );
+      assignEditorHtml();
+      this.observeNativeEditor();
       appendOutputLog(this.output, 'resolve-editor', 'trace=' + traceId + ' stage=html-assigned startup=' + startupId);
       if (!startupFinished) {
         stallTimer = setTimeout(() => {
@@ -845,20 +1183,20 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   }
 
   public async rebuildActiveDocument(): Promise<void> {
-    if (this.lastResolvedDocument === undefined) {
+    const document = selectReaderActionTarget(this.actionOwners());
+    if (document === undefined) {
       appendOutputLog(this.output, 'rebuild-skipped', 'reason=no-active-document');
       void vscode.window.showInformationMessage('Open a JSONL file in JsonlView before rebuilding its index.');
       return;
     }
     appendOutputLog(this.output, 'rebuild-requested');
-    await this.lastResolvedDocument.rebuild();
+    await document.rebuild();
     appendOutputLog(this.output, 'rebuild-complete');
   }
 
   public async exportRawRecords(uri?: vscode.Uri): Promise<void> {
-    const document = uri === undefined ? this.lastResolvedDocument
-      : [...this.resolvedDocuments].find((item) => item.uri.toString() === uri.toString());
-    if (document === undefined || !document.hasPanels || document.uri.scheme !== 'file') {
+    const document = selectReaderActionTarget(this.actionOwners(), uri?.toString());
+    if (document === undefined || !readerActionAuthorized(document, this.actionOwners()) || document.uri.scheme !== 'file') {
       void vscode.window.showInformationMessage('Open a local file in JsonlView before exporting its raw records.');
       return;
     }
@@ -877,15 +1215,26 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     return this.scopedRawExports;
   }
 
+  private publishMaterialSelection(materialDocument: StudioMaterialHostDocument, selected: MaterialSelectionMessage): void {
+    const document = [...this.resolvedDocuments].find(candidate => candidate === materialDocument);
+    if (document === undefined) return;
+    this.materialSelections.set(document, selected);
+    const service = this.materials?.current;
+    if (service === undefined) return;
+    void service.view(selected, new AbortController().signal).then(result => {
+      if (!result.ok || this.materialSelections.get(document) !== selected) return;
+      for (const controller of this.controllersByDocument.get(document) ?? []) void controller.publishMaterialContext(result.value);
+    });
+  }
+
   private rawExportSource(document: JsonlViewDocument): NativeRawExportSource {
     return { uri: document.uri, session: document.session,
-      isAuthorized: () => this.resolvedDocuments.has(document) && document.hasPanels };
+      isAuthorized: () => readerActionAuthorized(document, this.actionOwners()) };
   }
 
   public exportRawSource(uri?: vscode.Uri): Promise<RawJsonlExportResult | undefined> {
-    const document = uri === undefined ? this.lastResolvedDocument
-      : [...this.resolvedDocuments].find((item) => item.uri.toString() === uri.toString());
-    if (document === undefined || !document.hasPanels || document.uri.scheme !== 'file') {
+    const document = selectReaderActionTarget(this.actionOwners(), uri?.toString());
+    if (document === undefined || !readerActionAuthorized(document, this.actionOwners()) || document.uri.scheme !== 'file') {
       void vscode.window.showInformationMessage('Open a file in JsonlView before exporting its raw JSONL source.');
       return Promise.resolve(undefined);
     }
@@ -919,7 +1268,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         try {
           return await exportOpenRawJsonl({
             sourcePath: document.uri.fsPath,
-            currentIdentity: () => this.resolvedDocuments.has(document) && document.hasPanels
+            currentIdentity: () => readerActionAuthorized(document, this.actionOwners())
               ? document.session.getSummary().snapshot : undefined,
             isUnchanged: (signal) => document.session.validateObservedSource(signal),
           }, destination.fsPath, cancellation.signal);
@@ -943,11 +1292,19 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
 let lastDiagnostic: JsonlViewDiagnosticEnvelope | undefined;
 let extensionContext: vscode.ExtensionContext | undefined;
 let outputChannel: vscode.LogOutputChannel | undefined;
-let activeNavigator: SessionNavigatorTreeProvider | undefined;
+
+function readCurrentHostExecutionPolicy() {
+  const configuration = vscode.workspace.getConfiguration();
+  return readHostExecutionPolicy(key => configuration.inspect(key));
+}
+let activeNavigator: SessionNavigatorService | undefined;
+let activeStudioMaterials: StudioMaterialHost | undefined;
+let activeSessionsWorkbench: SessionsWorkbenchProvider | undefined;
 let activeObservabilitySink: CompositeObservabilitySink | undefined;
 let sideAgentDiagnostics: SideAgentDiagnosticPort | undefined;
 let rustQueryBridge: RustQueryBridge | undefined;
 let acpSession: AcpSessionManager | undefined;
+let sessionTools: ReturnType<typeof registerSessionTools> | undefined;
 const acpOperationLifetime = new AcpOperationLifetime();
 const SEND_TO_SIDE_AGENT = DIAGNOSTIC_ACTION.sendToSideAgent;
 const OPEN_JSONLVIEW_LOG = DIAGNOSTIC_ACTION.openLog;
@@ -1235,6 +1592,17 @@ async function runDiagnosticViaAcp(envelope: JsonlViewDiagnosticEnvelope, contex
   }
 }
 
+/** Production Host composition; the Navigator retains validation and grant lifetime. */
+export function createSessionNavigator(context: vscode.ExtensionContext, revealRegistry: RevealIntentRegistry): SessionNavigatorService {
+  return new SessionNavigatorService(context, revealRegistry, undefined, undefined, async roots => {
+    const answer = await vscode.window.showWarningMessage('Authorize read-only Codex source access?', {
+      modal: true, detail: 'Sessions root:\n' + vscode.Uri.parse(roots.rootUri).fsPath + '\n\nMetadata root:\n' + vscode.Uri.parse(roots.stateRootUri).fsPath
+        + (roots.replacesLegacy ? '\n\nThis replaces the existing Codex configuration for this sessions folder.' : ''),
+    }, 'Authorize source');
+    return answer === 'Authorize source';
+  });
+}
+
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   acpOperationLifetime.open();
   extensionContext = context;
@@ -1262,18 +1630,17 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     })();
     return;
   }
+  const readCurrentOtlpSettings = () => readCurrentHostExecutionPolicy().otlp;
   const observabilitySink = createCompositeObservabilitySink({
-    settings: readOtlpSettings((key) => vscode.workspace.getConfiguration().inspect<unknown>(key)),
+    settings: readCurrentOtlpSettings(),
     writeOutputChannelWarning: (message) => appendOutputLog(outputChannel, 'otlp-initialization-warning', message),
   });
   activeObservabilitySink = observabilitySink;
-  const readCurrentOtlpSettings = () => readOtlpSettings(
-    (key) => vscode.workspace.getConfiguration().inspect<unknown>(key),
-  );
   const observabilityLifecycle = startCompositeObservabilitySink(
     observabilitySink,
     (onSettingsChange) => vscode.workspace.onDidChangeConfiguration((event) => {
-      if (event.affectsConfiguration('jsonlView.telemetry.otlp')
+      if (event.affectsConfiguration(EXECUTION_POLICY_SETTING)
+        || event.affectsConfiguration('jsonlView.telemetry.otlp')
         || event.affectsConfiguration('jsonlview.telemetry.otlp')) onSettingsChange();
     }),
     readCurrentOtlpSettings,
@@ -1284,15 +1651,93 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   );
   await observabilityLifecycle.ready;
   const revealRegistry = new RevealIntentRegistry();
-  const navigator = new SessionNavigatorTreeProvider(context, revealRegistry, undefined, undefined,
-    (error) => logLifecycleFailure(outputChannel, 'preview_collection_filing', error));
+  const navigator = createSessionNavigator(context, revealRegistry);
   activeNavigator = navigator;
-  const provider = new JsonlViewProvider(context, revealRegistry, (target) => navigator.open(target), outputChannel, runtimeIdentity, navigator.previews);
+  const sessionsWorkbench = new SessionsWorkbenchProvider(context, navigator, {
+    waterfallPreference: getWaterfallPreferenceOwner(context),
+    openDocument: async (uri, signal) => {
+      const cancellation = new vscode.CancellationTokenSource();
+      const abort = () => cancellation.cancel();
+      signal.addEventListener('abort', abort, { once: true });
+      if (signal.aborted) cancellation.cancel();
+      try { return await JsonlViewDocument.create(uri, cancellation.token); }
+      finally { signal.removeEventListener('abort', abort); cancellation.dispose(); }
+    },
+    pageSize: uri => Math.min(500, Math.max(20, vscode.workspace.getConfiguration('jsonlView', uri).get<number>('pageSize', 100))),
+    hooks: (document, target, current, address) => {
+      if (!(document instanceof JsonlViewDocument)) return {};
+      const binding = studioReaderViewBinding(address.attachmentId);
+      // A Studio reader has its own view lease; do not replace the material facade's native URI registration.
+      materials.activateView(binding.viewId, binding.epoch);
+      const text = provider.registerStudioReaderSource(document, current);
+      return {
+        onReadOperationsConfiguration: (signal, isCurrent) => {
+          if (!current() || !isCurrent()) throw new Error('Configuration is unavailable.');
+          return readOperationsConfiguration(key => vscode.workspace.getConfiguration(undefined, document.uri).inspect(key), signal);
+        },
+        onAcceptedRawQuery: text.acceptQuery,
+        onInitialSnapshotMismatch: (snapshot, signal) => document.recoverInitialSnapshot(snapshot, signal, current),
+        onAcceptedRawSelection: text.acceptSelection,
+        onReaderRetired: () => { materials.retireView(binding.viewId); text.dispose(); },
+        onOpenRecordText: (ref, isCurrent) => text.open(ref, isCurrent),
+        onOpenSessionNavigator: () => Promise.resolve(sessionsWorkbench.open()),
+        onMaterialRequest: (request, signal, isCurrent) => current() && isCurrent()
+          ? materials.handleMaterial(request, binding, signal) : Promise.resolve({ materialProtocolVersion: 1, type: 'error', code: 'unavailable' }),
+        onMaterialDelivered: reply => { if (current()) materials.markDelivered(reply, binding); },
+        getPreviewStatus: () => navigator.previews.status(target.uri),
+        onSavePreviewAs: isCurrent => navigator.previews.saveAs(target.uri, () => current() && isCurrent()),
+      };
+    },
+  }, outputChannel);
+  activeSessionsWorkbench = sessionsWorkbench;
+  const materials = new StudioMaterialHost(context, navigator);
+  activeStudioMaterials = materials;
+  void materials.start();
+  const exactSnapshotIndex = process.platform !== 'win32'
+    && vscode.env.remoteName === undefined && context.globalStorageUri.scheme === 'file'
+    ? await createLocalExactSnapshotIndex(context.globalStorageUri.fsPath)
+    : undefined;
+  const provider = new JsonlViewProvider(context, revealRegistry, (target) => navigator.open(target), outputChannel,
+    runtimeIdentity, navigator.previews, materials, navigator, exactSnapshotIndex);
+  provider.setStudioSessionOpener(target => sessionsWorkbench.openSession(target));
+  provider.setStudioReaderOwner(() => sessionsWorkbench.active);
+  const openSessions = (isCurrent: () => boolean = () => true) => openSessionsWorkbenchRoute(
+    current => provider.openEmbeddedSessionsFromNavigator(current),
+    () => isCurrent() ? sessionsWorkbench.open() : 'unavailable',
+    isCurrent,
+  );
+  const reportSessionsOpenResult = (result: NonNullable<Awaited<ReturnType<typeof openSessions>>>): void => {
+    if (result.route === 'spa' && result.result === 'delivery-failed') {
+      void vscode.window.showInformationMessage('Agent Sessions could not be delivered to the active JsonlView editor.');
+    } else if (result.route === 'standalone' && result.result === 'unavailable') {
+      void vscode.window.showInformationMessage('Agent Sessions workbench could not be opened.');
+    }
+  };
+  sessionTools = registerSessionTools(context, vscode, { operationsChanged: change => provider.publishStudioMcpChanged(change), showOperations: async () => {
+    const result = await provider.openStudioDrawer('mcp');
+    if (result !== 'opened') void vscode.window.showInformationMessage(result === 'no-active-editor'
+      ? 'Open a JsonlView editor to show MCP Operations in its Diagnostics drawer.'
+      : 'MCP Operations could not be delivered to the active JsonlView editor.');
+  } });
   provider.registerRecordTextDocuments();
   context.subscriptions.push(
-    navigator.onDidChangeVisibility((visible) => provider.setNavigatorVisibility(visible)),
-    ...navigator.register(),
+    navigator.start(),
     navigator,
+    materials,
+    sessionsWorkbench,
+    vscode.window.registerTreeDataProvider('jsonlView.sessionsEntry', {
+      getTreeItem: (item: vscode.TreeItem) => item,
+      getChildren: () => [],
+    }),
+    ...registerSessionsNavigationCommands(async () => {
+      try {
+        const result = await openSessions();
+        if (result !== undefined) reportSessionsOpenResult(result);
+      } catch (error) {
+        logLifecycleFailure(outputChannel, 'webview_delivery', error);
+        void vscode.window.showInformationMessage('Agent Sessions could not be opened.');
+      }
+    }),
     vscode.window.registerCustomEditorProvider('jsonlView.editor', provider, {
       supportsMultipleEditorsPerDocument: false,
       webviewOptions: { retainContextWhenHidden: false },
@@ -1312,11 +1757,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.commands.executeCommand('vscode.openWith', target, 'jsonlView.editor');
     }),
     vscode.commands.registerCommand('jsonlView.rebuildIndex', async () => provider.rebuildActiveDocument()),
-    vscode.commands.registerCommand('jsonlView.exportRawSource', async (uri?: vscode.Uri) => provider.exportRawSource(uri ?? activeResourceUri())),
-    vscode.commands.registerCommand('jsonlView.exportRawRecords', async (uri?: vscode.Uri) => provider.exportRawRecords(uri ?? activeResourceUri())),
+    vscode.commands.registerCommand('jsonlView.exportRawSource', async (uri?: vscode.Uri) => provider.exportRawSource(uri ?? (sessionsWorkbench.active ? undefined : activeResourceUri()))),
+    vscode.commands.registerCommand('jsonlView.exportRawRecords', async (uri?: vscode.Uri) => provider.exportRawRecords(uri ?? (sessionsWorkbench.active ? undefined : activeResourceUri()))),
     vscode.commands.registerCommand('jsonlView.recoverRawExport', async () => provider.recoverRawExport()),
     vscode.commands.registerCommand(QUERY_RUST_PAGE, async (uri?: vscode.Uri) => {
-      const target = uri ?? activeResourceUri();
+      const target = uri ?? (sessionsWorkbench.active ? provider.activeStudioResource() : activeResourceUri());
       if (target === undefined || target.scheme !== 'file') {
         void vscode.window.showInformationMessage('Select a file-backed JSONL or NDJSON source before querying the Rust data plane.');
         return undefined;
@@ -1373,6 +1818,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 }
 
 export async function deactivate(): Promise<void> {
+  await sessionTools?.shutdown().catch(() => appendOutputLog(outputChannel, 'mcp-session-stop', 'outcome=unknown'));
+  sessionTools = undefined;
+  const sessionsWorkbench = activeSessionsWorkbench;
+  activeSessionsWorkbench = undefined;
+  sessionsWorkbench?.dispose();
   const pendingAcpOperations = acpOperationLifetime.close();
   const sessionClose = acpSession?.close();
   acpSession = undefined;
@@ -1383,6 +1833,9 @@ export async function deactivate(): Promise<void> {
   const observabilitySink = activeObservabilitySink;
   activeObservabilitySink = undefined;
   await observabilitySink?.dispose();
+  const materials = activeStudioMaterials;
+  activeStudioMaterials = undefined;
+  await materials?.shutdown();
   const navigator = activeNavigator;
   activeNavigator = undefined;
   navigator?.dispose();

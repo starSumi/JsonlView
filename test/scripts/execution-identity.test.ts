@@ -25,7 +25,9 @@ function bundleSource(identity: unknown) {
 async function artifact(directory: string, identity: unknown) {
   await mkdir(directory, { recursive: true });
   await writeExecutionIdentityManifest(directory, identity);
-  for (const name of ['extension.cjs', 'webview.js']) await writeFile(resolve(directory, name), bundleSource(identity));
+  for (const name of ['extension.cjs', 'mcp-server.cjs', 'webview.js']) await writeFile(resolve(directory, name), bundleSource(identity));
+  await writeFile(resolve(directory, 'sessions-workbench.js'), 'window.sessionsWorkbench = true;');
+  await writeFile(resolve(directory, 'sessions-workbench.css'), '.sessions-workbench{display:grid}');
   await writeFile(resolve(directory, 'webview.css'), 'body{color:inherit}');
   await writeExecutionBundleInventory(directory, identity);
 }
@@ -34,6 +36,8 @@ async function selectedSource() {
   const root = await temporaryDirectory();
   await mkdir(resolve(root, 'src'));
   await mkdir(resolve(root, 'scripts'));
+  await mkdir(resolve(root, 'packages/mcp-server/src'), { recursive: true });
+  await writeFile(resolve(root, 'packages/mcp-server/src/shared.ts'), 'export const revision = 1;');
   for (const path of ['esbuild.mjs', 'pnpm-lock.yaml', 'tsconfig.json', 'scripts/execution-identity.mjs', 'scripts/react-compiler.mjs']) await writeFile(resolve(root, path), '{}');
   await writeFile(resolve(root, 'package.json'), JSON.stringify({ publisher: 'Synthetic', name: 'fixture', version: '1.0.0' }));
   await writeFile(resolve(root, '.gitignore'), 'dist/\n');
@@ -136,8 +140,44 @@ describe('execution identity build evidence', () => {
     const directory = await temporaryDirectory();
     const identity = finalizeExecutionIdentity(payload());
     await artifact(directory, identity);
-    await writeFile(resolve(directory, 'webview.js'), bundleSource(identity) + '\n// changed bytes');
+    const inventory = JSON.parse(await readFile(resolve(directory, 'execution-bundle-inventory.json'), 'utf8'));
+    expect(inventory.files.map((file: { path: string }) => file.path)).toContain('sessions-workbench.js');
+    expect(inventory.files.map((file: { path: string }) => file.path)).toContain('sessions-workbench.css');
+    expect(inventory.files.map((file: { path: string }) => file.path)).toContain('mcp-server.cjs');
+    await writeFile(resolve(directory, 'sessions-workbench.js'), 'window.sessionsWorkbench = false;');
     await expect(verifyBuiltExecutionIdentity(directory)).rejects.toThrow('inventory differs');
+  });
+
+  it('rejects a replaced MCP bundle before packaging', async () => {
+    const directory = await temporaryDirectory();
+    const identity = finalizeExecutionIdentity(payload());
+    await artifact(directory, identity);
+    await writeFile(resolve(directory, 'mcp-server.cjs'), `${bundleSource(identity)}\nmodule.exports = { changed: true };`);
+    await expect(verifyBuiltExecutionIdentity(directory)).rejects.toThrow('inventory differs');
+  });
+
+  it('rejects an unbound MCP bundle even after regenerating the inventory', async () => {
+    const directory = await temporaryDirectory();
+    const identity = finalizeExecutionIdentity(payload());
+    await artifact(directory, identity);
+    await writeFile(resolve(directory, 'mcp-server.cjs'), 'module.exports = {};');
+    await writeExecutionBundleInventory(directory, identity);
+    await expect(verifyBuiltExecutionIdentity(directory)).rejects.toThrow('mcp-server.cjs is missing its canonical runtime identity binding');
+  });
+
+  it('rejects stale MCP identity at finalization and after regenerating the inventory', async () => {
+    const { root, dist, identity } = await selectedSource();
+    const stale = finalizeExecutionIdentity({ ...payload(), buildInputsSha256: '2'.repeat(64) });
+    await writeFile(resolve(dist, 'mcp-server.cjs'), bundleSource(stale));
+    await writeExecutionBundleInventory(dist, identity);
+    await expect(verifyBuiltExecutionIdentityForSource({ rootDirectory: root, distDirectory: dist }))
+      .rejects.toThrow('mcp-server.cjs runtime identity differs from manifest');
+    await rm(resolve(dist, 'execution-identity.json'));
+    await rm(resolve(dist, 'execution-bundle-inventory.json'));
+    await expect(finalizeExecutionBuild({ rootDirectory: root, outputDirectory: dist, identity }))
+      .rejects.toThrow('mcp-server.cjs runtime identity differs from build round');
+    await expect(readFile(resolve(dist, 'execution-identity.json'))).rejects.toThrow();
+    await expect(readFile(resolve(dist, 'execution-bundle-inventory.json'))).rejects.toThrow();
   });
 
   it('rejects stale frozen dist and preserves source identity apart from a target package identity', async () => {
@@ -146,6 +186,12 @@ describe('execution identity build evidence', () => {
     const targetPackage = { name: '@different/registry-target', version: '1.0.0' };
     expect(targetPackage.name).not.toEqual(identity.extensionId);
     await writeFile(resolve(root, 'src/new.ts'), 'export const newInput=1;');
+    await expect(verifyBuiltExecutionIdentityForSource({ rootDirectory: root, distDirectory: dist })).rejects.toThrow('selected source');
+  });
+
+  it('rejects frozen dist when source shared with MCP changes', async () => {
+    const { root, dist } = await selectedSource();
+    await writeFile(resolve(root, 'packages/mcp-server/src/shared.ts'), 'export const revision = 2;');
     await expect(verifyBuiltExecutionIdentityForSource({ rootDirectory: root, distDirectory: dist })).rejects.toThrow('selected source');
   });
 
@@ -169,6 +215,8 @@ describe('execution identity build evidence', () => {
       } }] });
     await build({ absWorkingDir: root, entryPoints: ['src/index.ts'], bundle: true, format: 'iife', outfile: resolve(dist, 'webview.js'),
       plugins: [createExecutionIdentityPlugin({ identity })] });
+    await writeFile(resolve(dist, 'sessions-workbench.js'), 'window.sessionsWorkbench = true;');
+    await writeFile(resolve(dist, 'sessions-workbench.css'), '.sessions-workbench{display:grid}');
     expect(extractRuntimeExecutionIdentity(await readFile(resolve(dist, 'extension.cjs'), 'utf8'))).toEqual(identity);
     expect(extractRuntimeExecutionIdentity(await readFile(resolve(dist, 'webview.js'), 'utf8'))).toEqual(identity);
     await expect(finalizeExecutionBuild({ rootDirectory: root, outputDirectory: dist, identity })).rejects.toThrow('selected source');

@@ -26,12 +26,23 @@ describe('integrated session profile policy', () => {
 
   it('provides stable columns for known and unknown profiles', () => {
     expect(profileColumns('generic')).toEqual([]);
+    expect(profileColumns('dataset')).toEqual([]);
     expect(profileColumns('codex-trace').map((column) => column.id)).toEqual([
       'eventKind', 'timestamp', 'summary', 'actor', 'status', 'sessionId', 'turnId',
     ]);
     expect(profileColumns('future-agent').map((column) => column.id)).toEqual([
       'eventKind', 'timestamp', 'actor', 'summary', 'status', 'model',
     ]);
+  });
+
+  it('keeps Dataset record columns and stable paths without prepending Agent columns', () => {
+    const recordColumns: ColumnSpec[] = [
+      { id: 'price', label: 'Price', source: 'record', path: { tokens: [{ kind: 'key', value: 'price' }] } },
+      { id: 'model', label: 'Model', source: 'record', path: { tokens: [{ kind: 'key', value: 'model' }] } },
+    ];
+    expect(mergeRequestedColumns(profileColumns('dataset'), recordColumns)).toEqual(recordColumns);
+    expect(mergeRequestedColumns(profileColumns('generic'), recordColumns)).toEqual(recordColumns);
+    expect(profileColumns('generic-agent-events').some((column) => column.source === 'profile' && column.id === 'actor')).toBe(true);
   });
 
   it('exposes predicate fields without dropping derived or usage values', () => {

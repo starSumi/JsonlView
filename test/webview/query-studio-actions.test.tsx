@@ -1,14 +1,18 @@
 import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TopQueryStudio, type TopQueryStudioProps } from '../../src/webview/features/record-query/TopQueryStudio';
 import { RecordQueryControls, type RecordQueryControlsProps } from '../../src/webview/features/record-query/RecordQueryControls';
 
-vi.mock('react', async (importOriginal) => ({
-  ...await importOriginal<typeof import('react')>(),
-  useRef: <Value,>(current: Value): { current: Value } => ({ current }),
-}));
-vi.mock('../../src/webview/features/record-query/use-query-studio-light-dismiss', () => ({ useQueryStudioLightDismiss: vi.fn() }));
-vi.mock('../../src/webview/features/record-query/use-native-popover-anchor', () => ({ useNativePopoverAnchor: () => ({ style: {} }) }));
+// Capture actual JSX inside React SSR; hooks use the real renderer dispatcher.
+// This is a callback-wiring boundary, not a mounted-effects assertion.
+function CaptureStudio({ studioProps, capture }: {
+  studioProps: TopQueryStudioProps; capture: (element: React.JSX.Element) => void;
+}): React.JSX.Element {
+  const element = TopQueryStudio(studioProps);
+  capture(element);
+  return element;
+}
 
 function find<Props>(node: React.ReactNode, type: React.ElementType): React.ReactElement<Props> {
   const visit = (candidate: React.ReactNode): React.ReactElement<Props> | undefined => {
@@ -37,9 +41,12 @@ function studio(overrides: Partial<TopQueryStudioProps> = {}) {
       onFilterCaseSensitiveChange: vi.fn(), onFilterSubmit: vi.fn(), onFilterClear: vi.fn(),
     },
     history: [], pending: false, disabled: false, onToggle: vi.fn(), onTogglePin: vi.fn(), onSizeChange: vi.fn(),
+    draftOwner: { startupId: 'test-runtime', documentId: 'doc', generation: 'g1', epoch: 1 }, draftOwnerActive: true,
     onToggleMaximize: vi.fn(), onClose: vi.fn(), onRun: vi.fn(), onCancel: vi.fn(), onHistorySelect: vi.fn(), ...overrides,
   };
-  const element = TopQueryStudio(props);
+  let element: React.JSX.Element | undefined;
+  expect(renderToStaticMarkup(<CaptureStudio studioProps={props} capture={rendered => { element = rendered; }} />)).toContain('id="query-studio"');
+  if (element === undefined) throw new Error('React did not render Query Studio');
   const panel = find<React.HTMLAttributes<HTMLElement>>(element, 'section');
   const press = (key: string, modifiers: { ctrlKey?: boolean; metaKey?: boolean; isComposing?: boolean } = {}) => {
     const currentTarget = { contains: () => true };

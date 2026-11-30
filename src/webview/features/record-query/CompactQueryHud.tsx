@@ -31,7 +31,7 @@ export function CompactQueryHud({
 }: CompactQueryHudProps): React.JSX.Element {
   return (
     <fieldset
-      className="table-query-toolbar"
+      className="table-query-toolbar jv-scroll-hover"
       data-query-hud="compact"
       aria-label="Table search and display"
     >
@@ -61,7 +61,7 @@ export function QueryMoreActions({ children, rowTypeCount = 0 }: {
       <Ellipsis size={15} aria-hidden /><span className="query-tool-label">More</span>
       {rowTypeCount ? <span className="query-tool-count" aria-hidden="true">({rowTypeCount})</span> : null}
     </summary>
-    <div className="filter-popover more-actions-popover" data-popover-width="300" data-popover-height="480">
+    <div className="filter-popover more-actions-popover jv-scroll-popover" data-popover-width="300" data-popover-height="480">
       {children}
     </div>
   </details>;

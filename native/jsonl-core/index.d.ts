@@ -6,6 +6,17 @@ export declare function scanLf(input: Uint8Array, start: number, limit: number):
 
 export declare function mcpManagerCapability(): number;
 
+/** Capability bit 8 is advertised only on Windows. */
+export declare function metadataPathLeaseCapability(): number;
+
+/** Pins a canonical metadata file and its ancestors until close or collection. */
+export declare class MetadataPathLease {
+  constructor(path: string);
+  /** Returns the canonical path while the lease is open; throws after close. */
+  path(): string;
+  close(): void;
+}
+
 /** Bounded, read-only JSONL page query. Offsets and cursors are decimal strings. */
 export declare function queryRecords(
   sourcePath: string,

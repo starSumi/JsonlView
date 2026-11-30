@@ -20,7 +20,7 @@ const reactCompilerPlugin = createReactCompilerPlugin({ rootDirectory });
 
 // Watch output is development-only: independent incremental rebuilds do not
 // publish a frozen pair, manifest or byte inventory. Production shares one
-// captured identity and revalidates the source after both compilers finish.
+// captured identity and revalidates the source after all compilers finish.
 function identityPlugin() {
   if (!watch) return createExecutionIdentityPlugin({ identity: buildIdentity, watchFiles });
   return {
@@ -56,12 +56,16 @@ const extensionOptions = {
 
 const webviewOptions = {
   ...projectResolution,
-  entryPoints: ['src/webview/index.tsx'],
+  entryPoints: {
+    webview: 'src/webview/index.tsx',
+    'sessions-workbench': 'src/webview/sessions-workbench.tsx',
+  },
   bundle: true,
   format: 'iife',
   platform: 'browser',
   target: 'es2022',
-  outfile: resolve(outputDirectory, 'webview.js'),
+  outdir: outputDirectory,
+  entryNames: '[name]',
   sourcemap: !production,
   minify: production,
   define: {
@@ -73,7 +77,10 @@ const webviewOptions = {
 
 const mcpServerOptions = {
   ...projectResolution,
-  entryPoints: ['src/mcp-server.ts'],
+  stdin: {
+    contents: "import './src/shared/execution-identity.ts'; import './src/mcp-server.ts';",
+    resolveDir: rootDirectory,
+  },
   bundle: true,
   format: 'cjs',
   platform: 'node',
@@ -82,6 +89,7 @@ const mcpServerOptions = {
   sourcemap: !production,
   minify: production,
   logLevel: 'info',
+  plugins: [identityPlugin()],
 };
 
 if (watch) {

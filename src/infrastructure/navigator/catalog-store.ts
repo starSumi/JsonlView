@@ -24,6 +24,7 @@ import type {
   SessionCatalogPort,
 } from '../../application';
 import { catalogSourceId, catalogSourceKind, catalogSourceLabel } from '@application/catalog/catalog-identity';
+import { type CatalogRecordIndex, createFencedCatalogRecordIndex } from './catalog-record-index';
 
 export const DEFAULT_CATALOG_PAGE_LIMIT = 200 as const;
 export const MAX_CATALOG_PAGE_LIMIT = 500 as const;
@@ -78,6 +79,7 @@ interface LocationRow {
 export class CatalogStore implements SessionCatalogPort {
   readonly #db: DatabaseSync;
   readonly #path: string;
+  #recordAnchors: CatalogRecordIndex | undefined;
   #syncingSources = false;
 
   private constructor(path: string, db: DatabaseSync) {
@@ -167,6 +169,11 @@ export class CatalogStore implements SessionCatalogPort {
   }
 
   public get path(): string { return this.#path; }
+
+  public get recordAnchors(): CatalogRecordIndex {
+    this.#recordAnchors ??= createFencedCatalogRecordIndex(this.#db);
+    return this.#recordAnchors;
+  }
 
   /**
    * Reconcile the metadata plane without reading source content. A disabled
@@ -806,7 +813,8 @@ function migrateMetadataPlane(db: DatabaseSync): void {
       root_uri, label, 'legacy-sync', 'authorized', 'unknown', 'ready',
       CASE WHEN generation > 0 THEN 'ready' ELSE 'disabled' END, fingerprint,
       COALESCE(captured_at, '1970-01-01T00:00:00.000Z'), captured_at
-      FROM sources;
+      FROM sources
+      WHERE (SELECT CAST(value AS INTEGER) FROM catalog_meta WHERE key = 'schema_version') < 3;
     INSERT OR IGNORE INTO index_checkpoint(source_id, plane, scan_epoch, config_revision, state, fingerprint, committed_at)
       SELECT source_id, 'metadata', 'config', config_revision, 'ready', fingerprint, verified_at FROM source_registry;
     INSERT OR IGNORE INTO index_checkpoint(source_id, plane, scan_epoch, config_revision, state, fingerprint, committed_at)

@@ -129,6 +129,7 @@ export async function fingerprintWholeRange(
   signal?: AbortSignal,
   guard?: () => void,
   onReadWait?: ReadWaitObserver,
+  visitChunk?: (bytes: Buffer) => void,
 ): Promise<FullSourceFingerprint> {
   const hash = createHash('sha256');
   const chunk = Buffer.allocUnsafe(1024 * 1024);
@@ -152,7 +153,9 @@ export async function fingerprintWholeRange(
       filled += bytesRead;
     }
     if (filled === 0) break;
-    hash.update(chunk.subarray(0, filled));
+    const bytes = chunk.subarray(0, filled);
+    hash.update(bytes);
+    visitChunk?.(bytes);
     offset += BigInt(filled);
   }
   guard?.();
