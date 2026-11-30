@@ -9,6 +9,7 @@ import { canonicalJson, createTrajectoryCursor, parseTrajectoryCursor } from '..
 import { TrajectorySliceQuery, type TrajectoryQueryOptions } from '../../../src/extension/trajectory/slice-query';
 import { AuthorizedTrajectorySource, trajectorySnapshotId } from '../../../src/extension/trajectory/source';
 import { parseTrajectorySpineRequest, queryTrajectorySpine, serializeTrajectorySpineResult, TRAJECTORY_SPINE_REQUEST_SCHEMA } from '../../../src/extension/trajectory/spine';
+import { createTrajectoryPositionIndex } from '../../../packages/mcp-server/src/trajectory-position-index';
 
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
@@ -95,6 +96,27 @@ describe('portable trajectory scan', () => {
     expect(cold.records).toEqual(second.records);
     expect(cold.profile).toEqual(second.profile);
     expect(BigInt(cold.usage.examinedBytes)).toBeGreaterThan(BigInt(second.usage.examinedBytes));
+  });
+  it('keeps the deep-page read budget identical to the in-memory locator', async () => {
+    const content = Array.from({ length: 240 }, (_, index) => JSON.stringify(claude(`${index}:${'x'.repeat(800)}`))).join('\n');
+    const { query: memoryQuery, options } = await fixture(content);
+    const positionIndex = createTrajectoryPositionIndex();
+    try {
+      const sqliteQuery = new TrajectorySliceQuery({ ...options, positionIndex });
+      const firstRequest = request({ limit: 100, maxOutputBytes: 262144 });
+      const first = await sqliteQuery.query(firstRequest);
+      await memoryQuery.query(firstRequest);
+      if (first.status !== 'partial') throw new Error('Expected indexed cursor');
+      const continuation = { cursor: first.cursor, limit: 1, maxOutputBytes: 8192 };
+      const sqlite = await sqliteQuery.query(request({ ...continuation, maxExaminedBytes: 1024 }));
+      const memory = await memoryQuery.query(request({ ...continuation, maxExaminedBytes: 1024 }));
+      const cold = await new TrajectorySliceQuery(options).query(request(continuation));
+      if (sqlite.status === 'error' || memory.status === 'error' || cold.status === 'error') throw new Error('Expected comparable pages');
+      expect(sqlite.records).toEqual(cold.records);
+      expect(sqlite.usage).toEqual(memory.usage);
+      expect(sqlite.usage.examinedBytes).toBe('1024');
+      expect(BigInt(cold.usage.examinedBytes)).toBeGreaterThanOrEqual(65_536n);
+    } finally { positionIndex.close(); }
   });
   it('never commits a half line or emits a stationary cursor', async () => {
     const { query } = await fixture(`${JSON.stringify(claude('x'.repeat(5000)))}\n${JSON.stringify(claude('two'))}`);

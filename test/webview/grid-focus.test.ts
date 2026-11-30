@@ -16,14 +16,21 @@ const options: GridFocusOptions = {
   columns: [{ id: '__ordinal', label: '#', source: 'system' }, { id: 'status', label: 'Status', source: 'profile' }],
 };
 
+function GridFocusProbe({ focusOptions, capture }: {
+  focusOptions: GridFocusOptions;
+  capture: (focus: ReturnType<typeof useGridFocus>) => void;
+}): null {
+  capture(useGridFocus(focusOptions));
+  return null;
+}
+
 // Mount the real hook without mocking React; ref updates are synchronous between events.
 function renderGridFocusHook(focusOptions: GridFocusOptions): ReturnType<typeof useGridFocus> {
   let focus: ReturnType<typeof useGridFocus> | undefined;
-  function Probe(): null {
-    focus = useGridFocus(focusOptions);
-    return null;
-  }
-  renderToStaticMarkup(createElement(Probe));
+  renderToStaticMarkup(createElement(GridFocusProbe, {
+    focusOptions,
+    capture: (value) => { focus = value; },
+  }));
   return focus!;
 }
 

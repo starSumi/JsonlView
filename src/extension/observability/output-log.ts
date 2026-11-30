@@ -5,6 +5,7 @@ import {
   type ObservabilitySink,
 } from './observability-contract';
 import { isExecutionIdentity, isRuntimeExecutionIdentity, type ExecutionIdentity, type RuntimeExecutionIdentity } from '@shared/execution-identity';
+import type { ExecutionEnginePolicy, ExecutionPolicyMode } from '@shared/execution-policy';
 
 const MAX_DETAIL_LENGTH = 512;
 
@@ -43,6 +44,22 @@ export function appendOutputLog(
   detail?: string,
 ): void {
   channel?.appendLine(formatOutputLogLine(event, detail));
+}
+
+export function appendExecutionPolicyTrace(
+  channel: JsonlViewOutputChannel | undefined,
+  enabled: boolean,
+  mode: ExecutionPolicyMode,
+  options: ExecutionEnginePolicy & { autoDetectProfiles: boolean; deferProfileDetection: boolean },
+): void {
+  if (channel === undefined || !enabled) return;
+  try {
+    appendOutputLog(channel, 'execution-policy.trace', `mode=${mode} scanner=${options.newlineScanner}`
+      + ` rowBytes=${options.maxRecordBytes} pageBytes=${options.pageHydrationMaxBytes} detailBytes=${options.fullRecordMaxBytes}`
+      + ` autoDetect=${options.autoDetectProfiles} deferredDetection=${options.deferProfileDetection}`);
+  } catch {
+    return;
+  }
 }
 
 /** Format a validated observability event for the local, user-visible log. */

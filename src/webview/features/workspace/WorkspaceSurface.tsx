@@ -1,4 +1,6 @@
-import { useMemo } from 'react';
+import { useMemo, useRef } from 'react';
+import { StudioRecordSurface } from '@features/studio-reader/StudioRecordSurface';
+import type { StudioInspectorPresentation } from '@features/studio-reader/presentation';
 import type React from 'react';
 import type { DatasetSampleSummary } from '@shared/dataset-analysis';
 import type { BfclV3SampleSummary } from '@shared/bfcl-v3-insights';
@@ -10,14 +12,20 @@ import type {
   RecordRef,
   RowProjection,
 } from '@shared/types';
-import { InsightsPanel } from '@widgets/insights-panel';
+import { DatasetColumnOverview, InsightsPanel, type DatasetColumnOverviewProps } from '@widgets/insights-panel';
 import { DetailDrawer } from '@widgets/detail-drawer';
 import {
   RecordQueryBanner,
   RecordTable,
+  PageWaterfall,
+  DatasetTableControls,
+  type DatasetTableControlsProps,
+  type PageWaterfallBinding,
+  pageWaterfallEligible,
 } from '@features/record-query';
 import type { GridFocusBridge } from '@features/record-query/RecordTable';
 import type { RevealMessage } from '@features/record-query/reveal-controller';
+import { GRID_HEADER_HEIGHT, GRID_ROW_HEIGHT } from '@features/record-query/viewport-anchor';
 import { WorkspacePageControls } from './WorkspacePageControls';
 import type { DetailSplitterHandlers } from '@features/detail-splitter';
 import type { VisibleProblem, WorkspaceState, WorkspaceTab, DetailTab } from '@webview/state';
@@ -25,7 +33,14 @@ import { ProblemsView, SchemaView, TimelineView } from '@webview/views';
 import { projectRecordLineage } from '@features/record-lineage/model';
 import type { LineageViewProps } from '@features/record-lineage/LineageView';
 
+// Keep ordinary renders from restarting RecordTable's physical viewport restoration after a reveal seek.
+const DEFAULT_RECORD_SORT = { columnId: '__ordinal', direction: 'asc' } as const;
+
 export interface WorkspaceSurfaceProps {
+  datasetTable?: DatasetTableControlsProps | undefined;
+  datasetOverview?: DatasetColumnOverviewProps | undefined;
+  waterfall?: PageWaterfallBinding | undefined;
+  studioInspector?: StudioInspectorPresentation | undefined;
   lineageRows?: readonly RowProjection[] | undefined;
   lineageControls?: Omit<LineageViewProps, 'projection' | 'unavailableReason' | 'onSelectRecord'> | undefined;
   onSelectLineageRecord?: ((ref: RecordRef) => void) | undefined;
@@ -34,6 +49,7 @@ export interface WorkspaceSurfaceProps {
   onRevealRendered?: ((requestId: string, ordinal: string) => void) | undefined;
   state: WorkspaceState;
   workspaceRef: React.RefObject<HTMLDivElement | null>;
+  queryCanvasRef?: React.RefObject<HTMLElement | null>;
   workspaceStyle: React.CSSProperties | undefined;
   getPanelProps: (id: WorkspaceTab) => React.HTMLAttributes<HTMLElement>;
   clientDocumentId: string;
@@ -87,6 +103,10 @@ export interface WorkspaceSurfaceProps {
   onPageInputKeyDown: (event: React.KeyboardEvent<HTMLInputElement>) => void;
   onPageInputBlur: () => void;
   onDetailTabChange: (tab: DetailTab) => void;
+  canNavigatePrevious: boolean;
+  canNavigateNext: boolean;
+  onNavigatePrevious: () => void;
+  onNavigateNext: () => void;
   onDetailInteraction: () => void;
   onRequestFull: () => void;
   onOpenRecordText?: () => void;
@@ -99,6 +119,10 @@ export interface WorkspaceSurfaceProps {
  * protocol clients, query controllers, hydration, and viewport transactions.
  */
 export function WorkspaceSurface({
+  datasetTable,
+  datasetOverview,
+  waterfall,
+  studioInspector,
   lineageRows,
   lineageControls,
   onSelectLineageRecord,
@@ -107,6 +131,7 @@ export function WorkspaceSurface({
   onRevealRendered,
   state,
   workspaceRef,
+  queryCanvasRef,
   workspaceStyle,
   getPanelProps,
   clientDocumentId,
@@ -160,12 +185,20 @@ export function WorkspaceSurface({
   onPageInputKeyDown,
   onPageInputBlur,
   onDetailTabChange,
+  canNavigatePrevious,
+  canNavigateNext,
+  onNavigatePrevious,
+  onNavigateNext,
   onDetailInteraction,
   onRequestFull,
   onOpenRecordText,
   onCloseDetail,
   onDetailDoubleClick,
 }: WorkspaceSurfaceProps): React.JSX.Element {
+  const pageWaterfall = datasetTable?.enabled || !pageWaterfallEligible(state.summary?.profileId) ? undefined : waterfall;
+  const detailFocusScope = useRef('');
+  // Publish from the parent even when this render removes the Inspector.
+  detailFocusScope.current = `${clientDocumentId}:${state.summary?.snapshot.generation ?? ''}`;
   const lineageUnavailableReason = state.summary === undefined || state.page === undefined
     ? 'Lineage requires a current result page.'
     : !snapshotReadable
@@ -190,40 +223,55 @@ export function WorkspaceSurface({
   return (
     <div
       ref={workspaceRef}
-      className={`workspace${drawerOpen ? ' has-drawer' : ''}`}
+      className={`workspace${drawerOpen && !studioInspector ? ' has-drawer' : ''}`}
       data-detail-layout={overlayDetail ? 'overlay' : 'docked'}
       style={workspaceStyle}
     >
-      <section className="workspace-primary" aria-label={`${state.activeTab} view`}>
+      <section className="workspace-primary" ref={queryCanvasRef} aria-label={`${state.activeTab} view`}>
         <div {...getPanelProps('table')} className="workspace-tab-panel">
           {state.activeTab === 'table' ? <RecordQueryBanner scan={state.page?.scan} sort={state.sort} pageIdentity={partialBannerIdentity} /> : null}
           {state.activeTab === 'table' ? (
-            <RecordTable
-              revealTarget={revealTarget}
-              onRevealRendered={onRevealRendered}
-              sessionId={clientDocumentId}
-              rows={state.rows}
-              columns={tableColumns}
-              displayMode={state.displayMode}
-              selectedOrdinal={state.selectedOrdinal}
-              loading={Boolean(state.pending.rows) || (state.summary === undefined && state.error === undefined)}
-              emptyTitle={state.summary === undefined && state.error !== undefined ? 'Unable to open records' : undefined}
-              onSelect={onRequestDetail}
-              columnWidths={state.columnWidths}
-              onColumnWidthChange={onColumnWidthChange}
-              sort={state.sort ?? { columnId: '__ordinal', direction: 'asc' }}
-              onColumnOrderChange={onColumnOrderChange}
-              followMode={state.followMode}
-              viewportMode={state.viewportMode}
-              viewportRevision={state.viewportRevision}
-              latestSeq={state.latestSeq}
-              latestGeneration={state.summary?.snapshot.generation}
-              gridFocusBridgeRef={gridFocusBridgeRef}
-              onReadingAnchor={onReadingAnchor}
-              onViewportAnchor={onViewportAnchor}
-              onTailVisible={onTailVisible}
-              onManualTailVisible={onManualTailVisible}
-            />
+            <div className={`record-page-body${pageWaterfall ? ' has-page-waterfall' : ''}`}
+              style={{ '--record-table-min-height': `${2 * GRID_HEADER_HEIGHT + GRID_ROW_HEIGHT}px` } as React.CSSProperties}>
+              {datasetTable ? <DatasetTableControls {...datasetTable} /> : null}
+              {datasetTable?.enabled
+                ? datasetOverview ? <DatasetColumnOverview {...datasetOverview} />
+                  : <div className="dataset-table-status" role="status">
+                    {showRowsProjectionFailure ? <>Dataset page projections could not be loaded.{' '}
+                      <button type="button" onClick={onRetryRows}>Retry dataset projections</button></>
+                      : 'Dataset overview unavailable while the current page projections are updating.'}
+                  </div>
+                : pageWaterfall ? <PageWaterfall {...pageWaterfall.view} /> : null}
+              <RecordTable
+                waterfall={pageWaterfall?.table}
+                datasetColumns={datasetTable?.enabled ? datasetOverview : undefined}
+                revealTarget={revealTarget}
+                onRevealRendered={onRevealRendered}
+                sessionId={clientDocumentId}
+                rows={state.rows}
+                columns={tableColumns}
+                displayMode={state.displayMode}
+                selectedOrdinal={state.selectedOrdinal}
+                selectedRef={state.selectedRef}
+                loading={Boolean(state.pending.rows) || (state.summary === undefined && state.error === undefined)}
+                emptyTitle={state.summary === undefined && state.error !== undefined ? 'Unable to open records' : undefined}
+                onSelect={onRequestDetail}
+                columnWidths={state.columnWidths}
+                onColumnWidthChange={onColumnWidthChange}
+                sort={state.sort ?? DEFAULT_RECORD_SORT}
+                onColumnOrderChange={onColumnOrderChange}
+                followMode={state.followMode}
+                viewportMode={state.viewportMode}
+                viewportRevision={state.viewportRevision}
+                latestSeq={state.latestSeq}
+                latestGeneration={state.summary?.snapshot.generation}
+                gridFocusBridgeRef={gridFocusBridgeRef}
+                onReadingAnchor={onReadingAnchor}
+                onViewportAnchor={onViewportAnchor}
+                onTailVisible={onTailVisible}
+                onManualTailVisible={onManualTailVisible}
+              />
+            </div>
           ) : null}
         </div>
         {state.followMode && (state.unseenActivity || state.viewportMode === 'reading') ? (
@@ -298,9 +346,9 @@ export function WorkspaceSurface({
           onInputBlur={onPageInputBlur}
         />
       </section>
-      {drawerOpen ? (
-        <>
-          {!overlayDetail ? (
+      {drawerOpen || studioInspector ? (
+        <StudioRecordSurface inspector={studioInspector}>
+          {!overlayDetail && !studioInspector ? (
             <>
               {/* biome-ignore lint/a11y/useSemanticElements: this separator is an interactive resize control, not a document rule */}
               <div
@@ -323,8 +371,14 @@ export function WorkspaceSurface({
             </>
           ) : null}
           <DetailDrawer
+            studioInspector={studioInspector}
             id={drawerId}
-            modal={overlayDetail}
+            // A record inspector is a non-modal surface. The narrow layout
+            // still positions it over the reader, but it must not inert the
+            // app shell or place a document-wide pointer backdrop over the
+            // Navigator and the table.
+            modal={false}
+            focusScope={detailFocusScope}
             detail={state.detail}
             selectedRef={state.selectedRef}
             loading={Boolean(state.pending.detail)}
@@ -332,6 +386,10 @@ export function WorkspaceSurface({
             blockedOrdinal={state.blockedDetailOrdinal}
             activeTab={state.detailTab}
             onTabChange={onDetailTabChange}
+            canNavigatePrevious={canNavigatePrevious}
+            canNavigateNext={canNavigateNext}
+            onNavigatePrevious={onNavigatePrevious}
+            onNavigateNext={onNavigateNext}
             onInteraction={onDetailInteraction}
             onRequestFull={onRequestFull}
             onOpenRecordText={onOpenRecordText}
@@ -342,7 +400,7 @@ export function WorkspaceSurface({
             lineageNotice={lineageNotice}
             onClose={onCloseDetail}
           />
-        </>
+        </StudioRecordSurface>
       ) : null}
     </div>
   );

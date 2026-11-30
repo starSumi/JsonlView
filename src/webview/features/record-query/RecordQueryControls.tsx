@@ -142,7 +142,7 @@ export function RecordQueryControls({
           <Filter size={15} aria-hidden /><span className="query-tool-label">{rowTypes ? 'Filters' : 'Field filters'}</span>
           {filterCount ? <span className="query-tool-count" aria-hidden="true">({filterCount})</span> : null}
         </summary>
-        <div className="filter-popover query-filters-popover" data-popover-width="340" data-popover-height="560">
+        <div className="filter-popover query-filters-popover jv-scroll-popover" data-popover-width="340" data-popover-height="560">
         <form
           className="field-filter-form"
           aria-labelledby={`${controlNamePrefix}-field-filters`}
@@ -162,7 +162,7 @@ export function RecordQueryControls({
               </button>
             </li>)}
           </ul> : null}
-          <div className="filter-fields">
+          <div className="filter-fields jv-scroll-popover">
           <label><span>Find field</span><input aria-label="Search filter fields" placeholder="Search a field path"
             value={fieldSearch} onChange={(event) => setFieldSearch(event.target.value)} /></label>
           <label>

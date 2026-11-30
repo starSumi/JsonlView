@@ -26,12 +26,17 @@ on:
         required: false
         type: string
       evidence_run_id:
-        description: "Prior successful npm publication run containing the public preflight evidence; required for promote"
+        description: "Prior successful official npm publication run; required for promote"
         required: false
         type: string
-      evidence_artifact:
-        description: "Exact Actions artifact name from evidence_run_id; required for promote"
-        required: false
+      release_approval:
+        description: "Reviewed compact JSON envelope containing both plans and their join; required for publish"
+        type: string
+      release_approval_sha256:
+        description: "Independently reviewed SHA-256 of the exact UTF-8 approval envelope; required for publish"
+        type: string
+      commission_run_id:
+        description: "Successful commission run for this exact approval; required for publish"
         type: string
 
 permissions:
@@ -94,13 +99,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          node --test test/scripts/release-delivery-proof.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm check:contract
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm typecheck
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm test:coverage
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm build
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm check:changelog -- --base (git rev-parse "$env:GITHUB_SHA^") --head "$env:GITHUB_SHA"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -117,78 +122,24 @@ jobs:
           pnpm native:test
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Build the frozen Windows candidate
+      - name: Download and verify the approved CI archives
         shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COMMISSION_RUN_ID: ${{ inputs.commission_run_id }}
+          RELEASE_APPROVAL: ${{ inputs.release_approval }}
+          RELEASE_APPROVAL_SHA: ${{ inputs.release_approval_sha256 }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $buildDir = Join-Path $env:RUNNER_TEMP 'jsonlview-npm-native'
-          $targetDir = Join-Path $env:RUNNER_TEMP 'jsonlview-npm-cargo-target'
-          $distDir = Join-Path $env:RUNNER_TEMP 'jsonlview-npm-dist'
           $reportDir = Join-Path $env:RUNNER_TEMP 'jsonlview-npm-release'
-          New-Item -ItemType Directory -Force -Path $buildDir, $targetDir, $reportDir | Out-Null
-
-          $env:JSONLVIEW_NATIVE_OUTPUT_DIR = $buildDir
-          $env:JSONLVIEW_NATIVE_TARGET_DIR = $targetDir
-          pnpm native:build
+          $proof = node scripts/release-delivery-proof.mjs download-commissioned "$reportDir"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not (Test-Path -LiteralPath (Join-Path $buildDir 'jsonl_core.win32-x64-msvc.node') -PathType Leaf)) {
-            throw 'Native build did not produce the expected Windows addon.'
-          }
-
-          $env:JSONLVIEW_DIST_OUTPUT = $distDir
-          pnpm build
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          git diff --exit-code -- native/jsonl-core/Cargo.lock
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-          "JSONLVIEW_NATIVE_BUILD_DIR=$buildDir" >> $env:GITHUB_ENV
-          "JSONLVIEW_DIST_BUILD_DIR=$distDir" >> $env:GITHUB_ENV
+          $proof | Set-Content -Encoding utf8 -LiteralPath (Join-Path $reportDir 'delivery-proof.json')
+          $identity = $proof | ConvertFrom-Json
           "JSONLVIEW_NPM_REPORT_DIR=$reportDir" >> $env:GITHUB_ENV
-
-      - name: Verify native provenance
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          node scripts/verify-native-addon.mjs --addon (Join-Path $env:JSONLVIEW_NATIVE_BUILD_DIR 'jsonl_core.win32-x64-msvc.node')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-native-provenance.mjs --candidate "$env:JSONLVIEW_NATIVE_BUILD_DIR" --out (Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'provenance.json')
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-
-      - name: Prepare the public npm candidate
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = 'Stop'
-          $targets = Get-Content config/release-targets.json -Raw | ConvertFrom-Json
-          $package = Get-Content package.json -Raw | ConvertFrom-Json -AsHashtable
-          $npmName = [string]$targets.npm.name
-          $version = [string]$package.version
-          $stage = Join-Path $env:RUNNER_TEMP 'jsonlview-npm-stage'
-          $manifest = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'npm-manifest.json'
-          $tarball = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'jsonl-view-npm.tgz'
-          $openVsx = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'open-vsx.vsix'
-          $marketplace = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'marketplace.vsix'
-          $openManifest = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'open-vsx-manifest.json'
-          $marketplaceManifest = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'marketplace-manifest.json'
-          $pairReport = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'vsix-pair.json'
-          node scripts/prepare-npm-package.mjs --public --name "$npmName" --version "$version" --native "$env:JSONLVIEW_NATIVE_BUILD_DIR" --dist "$env:JSONLVIEW_DIST_BUILD_DIR" --output "$stage" --manifest "$manifest" --tarball "$tarball"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/package-vsix-candidate.mjs --target open-vsx --native "$env:JSONLVIEW_NATIVE_BUILD_DIR" --dist "$env:JSONLVIEW_DIST_BUILD_DIR" --out "$openVsx" --manifest "$openManifest"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/package-vsix-candidate.mjs --target marketplace --native "$env:JSONLVIEW_NATIVE_BUILD_DIR" --dist "$env:JSONLVIEW_DIST_BUILD_DIR" --out "$marketplace" --manifest "$marketplaceManifest"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          node scripts/verify-vsix-targets.mjs --open-vsx "$openVsx" --marketplace "$marketplace" --out "$pairReport"
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($target in @('open-vsx', 'marketplace')) {
-            $targetManifest = if ($target -eq 'open-vsx') { $openManifest } else { $marketplaceManifest }
-            $targetArtifact = if ($target -eq 'open-vsx') { $openVsx } else { $marketplace }
-            $pairedArtifact = if ($target -eq 'open-vsx') { $marketplace } else { $openVsx }
-            $preflight = Join-Path $env:JSONLVIEW_NPM_REPORT_DIR "preflight-$target.json"
-            pnpm release:preflight -- --public --approved-npm-name "$npmName" --vsix-target "$target" --vsix-pair-report "$pairReport" --paired-vsix-artifact "$pairedArtifact" --provenance (Join-Path $env:JSONLVIEW_NPM_REPORT_DIR 'provenance.json') --npm-manifest "$manifest" --npm-candidate "$stage" --npm-tarball "$tarball" --vsix-manifest "$targetManifest" --vsix-artifact "$targetArtifact" --out "$preflight"
-            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          }
-          "JSONLVIEW_NPM_NAME=$npmName" >> $env:GITHUB_ENV
-          "JSONLVIEW_NPM_VERSION=$version" >> $env:GITHUB_ENV
-          "JSONLVIEW_NPM_TARBALL=$tarball" >> $env:GITHUB_ENV
+          "JSONLVIEW_NPM_NAME=$($identity.npmName)" >> $env:GITHUB_ENV
+          "JSONLVIEW_NPM_VERSION=$($identity.version)" >> $env:GITHUB_ENV
+          "JSONLVIEW_NPM_TARBALL=$(Join-Path $reportDir 'jsonl-view-npm.tgz')" >> $env:GITHUB_ENV
 
       - name: Publish the exact reviewed tarball
         shell: pwsh
@@ -199,7 +150,7 @@ jobs:
           if ($env:NPM_DIST_TAG -eq 'latest' -and $env:JSONLVIEW_NPM_VERSION.Contains('-')) {
             throw 'Prerelease versions must not be published under latest.'
           }
-          npm publish "$env:JSONLVIEW_NPM_TARBALL" --registry=https://registry.npmjs.org --access public --tag "$env:NPM_DIST_TAG" --provenance
+          npm publish "$env:JSONLVIEW_NPM_TARBALL" --registry=https://registry.npmjs.org --access public --tag "$env:NPM_DIST_TAG" --provenance --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           npm view "$env:JSONLVIEW_NPM_NAME@$env:JSONLVIEW_NPM_VERSION" version --registry=https://registry.npmjs.org
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -223,7 +174,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path $readbackDir | Out-Null
           if (@(Get-ChildItem -LiteralPath $readbackDir -Force).Count -ne 0) { throw 'npm registry readback directory must start empty.' }
           $packageSpec = "$($env:JSONLVIEW_NPM_NAME)@$($env:JSONLVIEW_NPM_VERSION)"
-          $packOutput = & npm pack $packageSpec --pack-destination $readbackDir --registry=https://registry.npmjs.org --ignore-scripts --json
+          $packOutput = & npm pack $packageSpec --pack-destination $readbackDir --registry=https://registry.npmjs.org --ignore-scripts --prefer-online --cache (Join-Path $readbackDir 'cache') --json
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $metadataText = $packOutput | Out-String
           $metadata = ConvertFrom-Json -InputObject $metadataText -NoEnumerate
@@ -239,7 +190,6 @@ jobs:
           "JSONLVIEW_NPM_PACK_METADATA=$metadataPath" >> $env:GITHUB_ENV
 
       - name: Compare npm registry artifact SHA-256 with frozen candidate
-        if: always()
         shell: pwsh
         env:
           AUDIT: ${{ runner.temp }}\jsonlview-npm-release\npm-artifact-readback.json
@@ -311,9 +261,9 @@ jobs:
         if: always()
         uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
         with:
-          name: jsonlview-npm-release-${{ github.run_number }}
+          name: jsonlview-npm-release-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/jsonlview-npm-release/
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 30
 
   promote:
@@ -326,55 +276,50 @@ jobs:
       actions: read
       id-token: write
     steps:
+      - name: Check out the reviewed source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
       - name: Set up Node.js
         uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
         with:
           node-version: 24.15.0
-          registry-url: https://registry.npmjs.org
 
-      - name: Download the reviewed preflight evidence
+      - name: Download evidence from the successful official publication attempt
         env:
           GH_TOKEN: ${{ github.token }}
           EVIDENCE_RUN_ID: ${{ inputs.evidence_run_id }}
-          EVIDENCE_ARTIFACT: ${{ inputs.evidence_artifact }}
         run: |
           set -euo pipefail
-          test -n "$EVIDENCE_RUN_ID"
-          test -n "$EVIDENCE_ARTIFACT"
-          mkdir -p evidence
-          gh run download "$EVIDENCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$EVIDENCE_ARTIFACT" --dir evidence
+          [[ "$EVIDENCE_RUN_ID" =~ ^[1-9][0-9]*$ ]]
+          run_metadata="$(mktemp "$RUNNER_TEMP/npm-publication-run.XXXXXX")"
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$EVIDENCE_RUN_ID" > "$run_metadata"
+          artifact="$(node scripts/release-delivery-proof.mjs npm-evidence-name "$run_metadata")"
+          evidence="$(mktemp -d "$RUNNER_TEMP/npm-publication-evidence.XXXXXX")"
+          gh run download "$EVIDENCE_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "$artifact" --dir "$evidence"
+          echo "NPM_PUBLICATION_EVIDENCE=$evidence" >> "$GITHUB_ENV"
 
-      - name: Verify the evidence is bound to this revision and version
+      - name: Verify prior publication and fresh npm registry bytes before promotion
         env:
-          NPM_VERSION: ${{ inputs.version }}
-          NPM_NAME: '@sumi-labs/jsonl-view'
-        run: |
-          set -euo pipefail
-          NPM_VERSION="$NPM_VERSION" NPM_NAME="$NPM_NAME" node --input-type=module <<'NODE'
-          import { readFile } from 'node:fs/promises';
-          const expectedSha = process.env.GITHUB_SHA;
-          const expectedVersion = process.env.NPM_VERSION;
-          const expectedName = process.env.NPM_NAME;
-          if (!expectedVersion) throw new Error('promote requires a version');
-          for (const target of ['open-vsx', 'marketplace']) {
-            const report = JSON.parse(await readFile('evidence/preflight-' + target + '.json', 'utf8'));
-            if (report.ok !== true || report.mode !== 'public-release') throw new Error('preflight-' + target + ' is not green');
-            if (report.checks?.git?.revision !== expectedSha) throw new Error('preflight-' + target + ' is not bound to this commit');
-            if (report.checks?.npmCandidate?.package?.name !== expectedName) throw new Error('preflight-' + target + ' has the wrong npm package');
-            if (report.checks?.npmCandidate?.package?.version !== expectedVersion) throw new Error('preflight-' + target + ' has the wrong npm version');
-          }
-          console.log(JSON.stringify({ ok: true, revision: expectedSha, package: expectedName, version: expectedVersion }));
-          NODE
-
-      - name: Validate the existing version
-        env:
+          GH_TOKEN: ${{ github.token }}
           NPM_VERSION: ${{ inputs.version }}
           NPM_DIST_TAG: ${{ inputs.dist_tag }}
         run: |
           set -euo pipefail
-          test -n "$NPM_VERSION"
-          node --input-type=module -e 'const v=process.env.NPM_VERSION; if (!/^(0|[1-9][0-9]*)(\.(0|[1-9][0-9]*)){2}(?:-[0-9A-Za-z.-]+)?$/.test(v)) process.exit(1)'
-          npm view "@sumi-labs/jsonl-view@$NPM_VERSION" version --registry=https://registry.npmjs.org
+          node scripts/release-delivery-proof.mjs prior-npm "$NPM_PUBLICATION_EVIDENCE"
+          readback="$(mktemp -d "$RUNNER_TEMP/npm-promote-readback.XXXXXX")"
+          npm pack "@sumi-labs/jsonl-view@$NPM_VERSION" --registry=https://registry.npmjs.org --ignore-scripts --prefer-online --cache "$readback/cache" --pack-destination "$readback" --json > "$readback/npm-pack-metadata.json"
+          node scripts/release-delivery-proof.mjs promote "$NPM_PUBLICATION_EVIDENCE" "$readback"
+
+      - name: Install and verify the exact OIDC dist-tag CLI
+        run: |
+          set -euo pipefail
+          cli_dir="$(mktemp -d "$RUNNER_TEMP/npm-oidc-cli.XXXXXX")"
+          npm install --prefix "$cli_dir" --no-save --no-package-lock --ignore-scripts --no-audit --no-fund --registry=https://registry.npmjs.org npm@11.21.0
+          cli="$cli_dir/node_modules/npm/bin/npm-cli.js"
+          [[ "$(node "$cli" --version)" == "11.21.0" ]]
+          echo "NPM_OIDC_CLI=$cli" >> "$GITHUB_ENV"
 
       - name: Promote the exact version to the selected dist-tag
         env:
@@ -382,7 +327,8 @@ jobs:
           NPM_DIST_TAG: ${{ inputs.dist_tag }}
         run: |
           set -euo pipefail
-          npm dist-tag add "@sumi-labs/jsonl-view@$NPM_VERSION" "$NPM_DIST_TAG" --registry=https://registry.npmjs.org
-          tags="$(npm view @sumi-labs/jsonl-view dist-tags --json --registry=https://registry.npmjs.org)"
+          [[ "$(node "$NPM_OIDC_CLI" --version)" == "11.21.0" ]]
+          node "$NPM_OIDC_CLI" dist-tag add "@sumi-labs/jsonl-view@$NPM_VERSION" "$NPM_DIST_TAG" --registry=https://registry.npmjs.org
+          tags="$(node "$NPM_OIDC_CLI" view @sumi-labs/jsonl-view dist-tags --json --registry=https://registry.npmjs.org)"
           export TAGS_JSON="$tags"
           node --input-type=module -e 'const tags=JSON.parse(process.env.TAGS_JSON); if (tags[process.env.NPM_DIST_TAG] !== process.env.NPM_VERSION) process.exit(1)'

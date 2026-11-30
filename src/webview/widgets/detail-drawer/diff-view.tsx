@@ -182,7 +182,7 @@ export function DiffView({ source, ariaLabel }: DiffViewProps): React.JSX.Elemen
         </div>
       ) : null}
       {/* biome-ignore lint/a11y/useSemanticElements: diff rows require the existing CSS grid surface */}
-      <div className={`diff-lines${wrap ? ' is-wrapped' : ''}`} role="list" aria-label={ariaLabel}>
+      <div className={`diff-lines jv-scroll-pane${wrap ? ' is-wrapped' : ''}`} role="list" aria-label={ariaLabel}>
         {parsed.lines.map((line) => (
           /* biome-ignore lint/a11y/useSemanticElements: each row is a labeled grid item */
           <div

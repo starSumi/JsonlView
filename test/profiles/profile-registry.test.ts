@@ -40,6 +40,7 @@ describe('AgentProfileRegistry detection', () => {
       'opentelemetry',
       'software-engineering-agent',
       'structured-application-log',
+      'dataset',
     ]);
   });
 

@@ -1,21 +1,23 @@
-import type { ColumnSpec, ExtensionMessage, RecordRef, RowFilter, RowPage, RowProjection, RowProjectionPlan, RowScanBudget, RowSort, SortDirection } from '@shared/types';
-import { buildRecordQueryRequest, canRequestSortedPage, columnsAfterProfileChange, createFilterScanBudget, isPhysicalOrdinalSort, selectedRecordColumns } from './model';
+import type { ColumnSpec, ExtensionMessage, RecordRef, RowFilter, RowProjection, RowProjectionPlan, RowSort, SortDirection } from '@shared/types';
+import { buildRecordQueryRequest, canRequestSortedPage, columnsAfterProfileChange, isPhysicalOrdinalSort, selectedRecordColumns } from './model';
 import {
   advanceSortPage, anchorForPage, normalizeSortOffset, normalizeSortOffsetHistory, normalizeSortPage,
   pageFromOrdinal, pageFromSortOffset, previousSortPage, rowsOptionsAfterRebuild, rowsOptionsForViewport,
 } from '@webview/paging';
 import type { PendingRequest, ProtocolSession, VsCodeMessageClient } from '@webview/protocol-client';
 import {
-  captureRebuild, planEmptyRestore, planOpened,
-  type PendingViewportIntent, type QueryViewport, type RebuildViewportIntent,
-  type QueryWindowReplay, type RecoveryRowsOptions, type RestoreViewportIntent, type RestoreViewportPhase,
+  captureRebuild, operationScanBudget, planEmptyRestore, planOpened, queryWindowForPage,
+  type AcceptedSnapshotFlags, type PageNavigation, type PendingViewportIntent, type QueryViewport, type RebuildViewportIntent,
+  type RecoveryRowsOptions, type RestoreViewportIntent, type RestoreViewportPhase,
 } from './row-query-recovery-policy';
 import { snapshotIdentityChanged } from '@webview/snapshot-identity';
 import { sameRecordRef } from '@webview/record-identity';
-import { canReadSnapshot, type ViewportMode, type WorkspaceAction, type WorkspaceState } from '@webview/state';
+import { predicateForFilter } from '@webview/query';
+import { canReadSnapshot, type QueryMode, type ViewportMode, type WorkspaceAction, type WorkspaceState } from '@webview/state';
 import { MAX_FIELD_FILTERS, MAX_ROW_TYPES, type RowTypeSelection } from './query-selection';
 import { reconcileProfileQueryState } from './profile-query-state';
 import { rowProjectionPlanForView } from './row-projection-policy';
+import { sameQueryDraftOwner, validateQueryDraft, type QueryDraftOwner } from './query-draft';
 
 export interface RowsRequestOptions extends RecoveryRowsOptions {
   readonly query?: string;
@@ -41,6 +43,9 @@ export interface RowQueryContext {
   readonly invalidationReason: WorkspaceState['invalidationReason'];
   readonly indexingComplete: boolean;
   readonly followMode: boolean;
+  readonly draftOwner?: QueryDraftOwner;
+  readonly draftOwnerActive?: boolean;
+  readonly datasetTableLens?: boolean;
 }
 
 export interface RowQueryControllerPorts {
@@ -53,83 +58,16 @@ export interface RowQueryControllerPorts {
   readonly fallbackColumns: (rows: RowProjection[]) => readonly ColumnSpec[];
 }
 
-export interface AcceptedSnapshotFlags {
-  readonly firstOpenedSession: boolean;
-  readonly openedGenerationChanged: boolean;
-}
-
-interface PageNavigation {
-  readonly firstOrdinal?: string | undefined;
-  readonly lastOrdinal?: string | undefined;
-  readonly anchorOrdinal?: string | undefined;
-  readonly sortNextOffset?: string | undefined;
-  readonly scan?: RowPage['scan'] | undefined;
-  readonly hasBefore?: boolean;
-  readonly hasAfter?: boolean;
-}
+export type { AcceptedSnapshotFlags } from './row-query-recovery-policy';
 
 const NO_FOLLOW_UP = (): void => undefined;
-
-function replayScanWindow(scan: RowPage['scan']): RecoveryRowsOptions['scanWindow'] {
-  if (scan?.truncatedReason === undefined) return undefined;
-  let examinedRecords: bigint;
-  let examinedBytes: bigint;
-  try {
-    examinedRecords = BigInt(scan.examinedRecords);
-    examinedBytes = BigInt(scan.examinedBytes);
-  } catch {
-    return { records: 0 };
-  }
-  if (examinedRecords <= 0n) return { records: 0 };
-  const maxExaminedRecords = Number(examinedRecords);
-  if (!Number.isSafeInteger(maxExaminedRecords) || maxExaminedRecords <= 0) return { records: 0 };
-  return {
-    records: maxExaminedRecords,
-    ...(examinedBytes > 0n ? { bytes: examinedBytes.toString() } : {}),
-  };
-}
-
-function operationScanBudget(options: RecoveryRowsOptions | undefined, replay: boolean): RowScanBudget | undefined {
-  const window = options?.scanWindow;
-  if (window !== undefined) {
-    // Zero progress is an empty frozen range, not permission to scan anew.
-    if (window.records === 0) return { deadlineEpochMs: Date.now() };
-    return { maxExaminedRecords: window.records,
-      ...(window.bytes === undefined ? {} : { maxExaminedBytes: window.bytes }),
-      deadlineEpochMs: createFilterScanBudget().deadlineEpochMs };
-  }
-  const budget = options?.scanBudget;
-  return budget === undefined ? undefined : { ...budget,
-    ...(replay ? { deadlineEpochMs: createFilterScanBudget().deadlineEpochMs } : {}) };
-}
-
-function queryWindowForPage(
-  page: RowPage,
-  requested: RecoveryRowsOptions | undefined,
-  limit: number,
-): QueryWindowReplay | undefined {
-  if (page.sort === undefined || requested?.sort === undefined
-    || requested.sort.columnId !== page.sort.columnId || requested.sort.direction !== page.sort.direction) return undefined;
-  // A slower replay must not replace the original range with its smaller progress.
-  const scanWindow = requested.scanWindow ?? replayScanWindow(page.scan);
-  const sort = { ...requested.sort };
-  if (requested.navigation === 'physical' && requested.direction !== undefined && isPhysicalOrdinalSort(sort)) {
-    const anchorOrdinal = requested.anchorOrdinal
-      ?? (requested.direction === 'backward' ? page.indexedRecords : undefined);
-    return { limit, options: { navigation: 'physical', sort, direction: requested.direction,
-      ...(anchorOrdinal === undefined ? {} : { anchorOrdinal }),
-      ...(scanWindow === undefined ? {} : { scanWindow }) } };
-  }
-  // A sorted offset is a matching rank, never an ordinal or a physical scan boundary.
-  return { limit, options: { navigation: 'logical', sort, sortOffset: requested.sortOffset ?? '0',
-    ...(scanWindow === undefined ? {} : { scanWindow }) } };
-}
 
 /** Synchronous UI intent only. The client remains the sole wire/session authority. */
 export class RowQueryController {
   readonly #ports: RowQueryControllerPorts;
   readonly #pageSize: number;
   #query: string;
+  #queryMode: QueryMode;
   #filters: RowFilter[];
   #rowTypes: RowTypeSelection | undefined;
   #sort: RowSort | undefined;
@@ -155,6 +93,7 @@ export class RowQueryController {
     this.#ports = ports;
     this.#pageSize = pageSize;
     this.#query = initial.query;
+    this.#queryMode = initial.queryMode ?? 'text';
     this.#filters = [...initial.filters];
     this.#rowTypes = initial.rowTypes;
     this.#sort = initial.sort;
@@ -169,6 +108,7 @@ export class RowQueryController {
   }
 
   public get query(): string { return this.#query; }
+  public get queryMode(): QueryMode { return this.#queryMode; }
   public get filters(): readonly RowFilter[] { return this.#filters; }
   public get rowTypes(): RowTypeSelection | undefined { return this.#rowTypes; }
   public get sort(): RowSort | undefined { return this.#sort; }
@@ -192,7 +132,7 @@ export class RowQueryController {
     if ((ref.generation !== context.session.generation && !retainedRow) || !/^[0-9]+$/u.test(ref.ordinal)) return;
     const prior = this.#viewport;
     const sameSession = prior !== undefined && !snapshotIdentityChanged(prior, context.session)
-      && prior.query === this.#query;
+      && prior.query === this.#query && (prior.queryMode ?? 'text') === this.#queryMode;
     // During append adoption, a response for the new generation can reach the
     // controller before React commits its rows. A click from the still-rendered
     // prior-generation page must not inherit that newer page's start or replay
@@ -202,14 +142,14 @@ export class RowQueryController {
     const windowFirstOrdinal = descending
       ? sameSession && sameRenderedGeneration ? prior.windowFirstOrdinal : context.workspace.rows[0]?.ref.ordinal
       : undefined;
-    this.#viewport = { ...context.session, query: this.#query, firstVisibleOrdinal: ref.ordinal,
+    this.#viewport = { ...context.session, query: this.#query, queryMode: this.#queryMode, firstVisibleOrdinal: ref.ordinal,
       ...(windowFirstOrdinal === undefined ? {} : { windowFirstOrdinal }),
       ...(sameSession && sameRenderedGeneration && prior.queryWindow !== undefined
         ? { queryWindow: prior.queryWindow } : {}),
       ...(descending ? { sortDirection: 'desc' as const } : {}) };
   }
 
-  public pauseFollowing(ref?: RecordRef): void {
+  public pauseFollowing(ref?: RecordRef, options: { replacePage?: boolean } = {}): void {
     this.#viewportMode = 'reading';
     this.#ports.dispatch({ type: 'SET_VIEWPORT_MODE', mode: 'reading' });
     if (ref !== undefined) this.reportViewport(ref);
@@ -225,7 +165,7 @@ export class RowQueryController {
       // table; only an unobserved viewport falls back to its retained page start.
       const firstVisibleOrdinal = retainedAnchor ?? context.workspace.rows[0]?.ref.ordinal;
       if (this.#viewport === undefined && firstVisibleOrdinal !== undefined) {
-        this.#viewport = { ...context.session, query: this.#query, firstVisibleOrdinal,
+        this.#viewport = { ...context.session, query: this.#query, queryMode: this.#queryMode, firstVisibleOrdinal,
           ...(prior?.windowFirstOrdinal === undefined ? {} : { windowFirstOrdinal: prior.windowFirstOrdinal }),
           ...(prior?.queryWindow === undefined ? {} : { queryWindow: prior.queryWindow }),
           ...(prior?.sortDirection === undefined ? {} : { sortDirection: prior.sortDirection }) };
@@ -234,7 +174,7 @@ export class RowQueryController {
         this.#ports.dispatch({ type: 'REQUEST_FINISHED', kind: 'rows', requestId });
       }
       this.#pendingViewport = undefined;
-      if (context.workspace.rows[0]?.ref.generation !== context.session.generation) {
+      if (options.replacePage !== false && context.workspace.rows[0]?.ref.generation !== context.session.generation) {
         const options = this.currentViewportOptions();
         this.requestRows(options, { preserveOnRebuild: true,
           navigation: isPhysicalOrdinalSort(options.sort ?? this.#sort)
@@ -272,6 +212,7 @@ export class RowQueryController {
   /** Explicitly return to the physical tail; filtered results cannot prove it visible. */
   public returnToLatest(): void {
     this.#query = '';
+    this.#queryMode = 'text';
     this.#filters = [];
     this.#rowTypes = undefined;
     this.#sort = this.#sortDirection === 'desc' && this.#ports.getContext().indexingComplete
@@ -279,7 +220,7 @@ export class RowQueryController {
     this.#resetPaging();
     this.#pageInputDirty = false;
     this.#pageInputFocused = false;
-    this.#ports.dispatch({ type: 'SET_QUERY', query: '' });
+    this.#ports.dispatch({ type: 'SET_QUERY', query: '', queryMode: 'text' });
     this.#ports.dispatch({ type: 'SET_FILTER', filter: undefined });
     this.#ports.dispatch({ type: 'SET_ROW_TYPES', rowTypes: undefined });
     this.#ports.dispatch({ type: 'SET_SORT', sort: this.#sort });
@@ -328,13 +269,15 @@ export class RowQueryController {
   public currentViewportOptions(): RecoveryRowsOptions {
     const pending = this.#pendingViewport;
     if (pending !== undefined && pending.preserveOnRebuild && pending.query === this.#query
+      && (pending.queryMode ?? 'text') === this.#queryMode
       && !snapshotIdentityChanged(pending, this.#ports.getContext().session)) {
       return { ...pending.options,
         ...(pending.options.sort === undefined ? {} : { sort: { ...pending.options.sort } }),
         ...(pending.options.scanWindow === undefined ? {} : { scanWindow: { ...pending.options.scanWindow } }),
         ...(pending.options.scanBudget === undefined ? {} : { scanBudget: { ...pending.options.scanBudget } }) };
     }
-    const queryWindow = this.#viewport?.query === this.#query ? this.#viewport.queryWindow : undefined;
+    const queryWindow = this.#viewport?.query === this.#query
+      && (this.#viewport.queryMode ?? 'text') === this.#queryMode ? this.#viewport.queryWindow : undefined;
     if (queryWindow !== undefined && queryWindow.limit === this.#pageSize) {
       const options = queryWindow.options;
       return { ...options,
@@ -363,16 +306,44 @@ export class RowQueryController {
     };
   }
 
+  /** Stage a validated explicit draft without sending, cancelling, or changing results. */
+  public stageQueryDraft(query: string, filters: readonly RowFilter[] | undefined,
+    mode: QueryMode, owner: QueryDraftOwner | undefined): boolean {
+    const context = this.#ports.getContext();
+    const filterColumns = this.#columns.length > 0 ? this.#columns : this.#ports.fallbackColumns(context.workspace.rows);
+    if (!context.draftOwnerActive || !sameQueryDraftOwner(owner, context.draftOwner)
+      || owner === undefined || owner.documentId !== context.session.documentId || owner.generation !== context.session.generation
+      || owner.epoch !== context.session.epoch
+      || !canReadSnapshot(context.invalidationReason)
+      || this.#ports.client.hasPending('rows') || context.workspace.pending.rows !== undefined
+      || !validateQueryDraft(query, mode).ok || (filters !== undefined && (filters.length > MAX_FIELD_FILTERS
+        || filters.some((filter) => predicateForFilter(filter, filterColumns) === undefined)))) return false;
+    const nextFilters = filters === undefined ? this.#filters
+      : [...new Map(filters.map((filter) => [JSON.stringify(filter), filter])).values()];
+    this.pauseFollowing(undefined, { replacePage: false });
+    this.#query = query;
+    this.#queryMode = mode;
+    this.#filters = nextFilters;
+    this.#resetPaging();
+    this.#releaseSubmission();
+    this.abandonRestore();
+    this.#ports.dispatch({ type: 'SET_QUERY', query, queryMode: mode });
+    if (filters !== undefined) this.#ports.dispatch({ type: 'SET_FILTERS', filters: this.#filters });
+    return true;
+  }
+
   public requestRows(options?: RowsRequestOptions, metadata: RowsRequestMetadata = {}): PendingRequest | undefined {
     const context = this.#ports.getContext();
     if (!canReadSnapshot(context.invalidationReason) && metadata.allowWhileInvalidated !== true) return undefined;
+    const query = options?.query ?? this.#query;
+    const queryMode = options?.queryMode ?? this.#queryMode;
+    if (!validateQueryDraft(query, queryMode).ok) return undefined;
     this.#ports.onRowsRequestStarted?.();
     if (metadata.restoreAfterRebuild !== true && metadata.supersedesRestore !== false) this.abandonRestore();
     this.#releaseSubmission();
     for (const requestId of this.#ports.client.cancel('rows')) {
       this.#ports.dispatch({ type: 'REQUEST_FINISHED', kind: 'rows', requestId });
     }
-    const query = options?.query ?? this.#query;
     const requestedSort = options?.sort ?? this.#sort;
     const sort = context.indexingComplete || isPhysicalOrdinalSort(requestedSort) ? requestedSort : undefined;
     const navigation = metadata.navigation ?? options?.navigation ?? 'logical';
@@ -390,7 +361,7 @@ export class RowQueryController {
       ? selectedRecordColumns(this.#columns, state.schema, state.columnVisibility) : undefined);
     const scanBudget = operationScanBudget(options, metadata.preserveOnRebuild === true);
     const payload = buildRecordQueryRequest({
-      limit: this.#pageSize, query, filterColumns,
+      limit: this.#pageSize, query, queryMode, filterColumns,
       ...(columns === undefined ? {} : { columns }),
       filters: this.#filters,
       ...(this.#rowTypes === undefined ? {} : { rowTypes: this.#rowTypes }),
@@ -399,11 +370,12 @@ export class RowQueryController {
       ...(sort === undefined ? {} : { sort }),
       ...(sortOffset === undefined ? {} : { sortOffset }),
       ...(scanBudget === undefined ? {} : { scanBudget }),
-      projection: options?.projection ?? rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary?.profileId),
+      projection: options?.projection ?? rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary?.profileId, context.datasetTableLens),
     });
     const request = this.#ports.client.send('GET_ROWS', payload);
     if (metadata.pageInputSubmission === true) this.#pageInputRequestId = request.id;
     const pendingOptions: RecoveryRowsOptions = {
+      queryMode,
       ...(sort === undefined ? {} : { navigation }),
       ...(anchorOrdinal === undefined ? {} : { anchorOrdinal }),
       ...(direction === undefined ? {} : { direction }),
@@ -417,7 +389,7 @@ export class RowQueryController {
         phase: metadata.restorePhase ?? 'initial', requestedOptions: pendingOptions };
     }
     this.#pendingViewport = {
-      ...context.session, requestId: request.id, query,
+      ...context.session, requestId: request.id, query, queryMode,
       preserveOnRebuild: metadata.preserveOnRebuild ?? options !== undefined,
       restoreAfterRebuild: metadata.restoreAfterRebuild === true,
       followsTail: metadata.followsTail === true,
@@ -448,8 +420,9 @@ export class RowQueryController {
 
   public rebuild(): void {
     const context = this.#ports.getContext();
+    if (this.#ports.client.hasPending('rebuild')) return;
     const captured = captureRebuild({
-      session: context.session, query: this.#query, followMode: this.#followsSourceTail(),
+      session: context.session, query: this.#query, queryMode: this.#queryMode, followMode: this.#followsSourceTail(),
       pageText: this.#pageInput, pageSize: this.#pageSize,
       renderedFirstOrdinal: context.workspace.rows[0]?.ref.ordinal,
       viewport: this.#viewport, pending: this.#pendingViewport,
@@ -466,10 +439,11 @@ export class RowQueryController {
   public editQuery(query: string): void {
     this.pauseFollowing();
     this.#query = query;
+    this.#queryMode = 'text';
     this.#resetPaging();
     this.#releaseSubmission();
     if (this.#restoreViewport?.query !== query) this.abandonRestore();
-    this.#ports.dispatch({ type: 'SET_QUERY', query });
+    this.#ports.dispatch({ type: 'SET_QUERY', query, queryMode: 'text' });
   }
 
   public applyFilter(filter: RowFilter | undefined): void {
@@ -649,7 +623,7 @@ export class RowQueryController {
     if (this.#restoreViewport !== restore) return;
     const context = this.#ports.getContext();
     const decision = planEmptyRestore({
-      restore, session: context.session, query: this.#query, followMode: this.#followsSourceTail(),
+      restore, session: context.session, query: this.#query, queryMode: this.#queryMode, followMode: this.#followsSourceTail(),
       invalidated: context.invalidationReason !== undefined, indexingComplete: context.indexingComplete,
       pageSize: this.#pageSize, totalRecords, requestedOptions, matchedRecords, scanTruncated,
     });
@@ -672,6 +646,7 @@ export class RowQueryController {
       this.#ports.dispatch({ type: 'RESET_VIEWPORT' });
     }
     const responseQuery = pending?.query ?? this.#query;
+    const responseMode = pending?.queryMode ?? 'text';
     this.#columns = message.payload.columns;
     this.#navigation = { firstOrdinal: message.payload.rows[0]?.ref.ordinal,
       lastOrdinal: message.payload.rows.at(-1)?.ref.ordinal, anchorOrdinal: message.payload.anchorOrdinal,
@@ -680,14 +655,15 @@ export class RowQueryController {
     const cursorResponse = isPhysicalOrdinalSort(message.payload.sort)
       && pending?.options.navigation === 'physical' && message.payload.sortOffset === undefined;
     if (cursorResponse) this.#setSortPosition({ offset: '0', history: [], page: '1' });
-    if (message.payload.sortOffset !== undefined && responseQuery === this.#query) {
+    if (message.payload.sortOffset !== undefined && responseQuery === this.#query && responseMode === this.#queryMode) {
       const offset = normalizeSortOffset(message.payload.sortOffset);
       if (offset !== this.#sortOffset) {
         this.#setSortPosition({ offset, history: [], page: pageFromSortOffset(offset, this.#pageSize) });
       } else this.#sortOffset = offset;
     }
     const sameViewport = this.#viewport !== undefined
-      && !snapshotIdentityChanged(this.#viewport, context.session) && this.#viewport.query === responseQuery;
+      && !snapshotIdentityChanged(this.#viewport, context.session) && this.#viewport.query === responseQuery
+      && (this.#viewport.queryMode ?? 'text') === responseMode;
     const savedAnchor = sameViewport ? this.#viewport?.firstVisibleOrdinal
       : message.payload.sort?.direction === 'desc' ? restore?.firstVisibleOrdinal : undefined;
     const retainedAnchor = this.#viewportMode === 'reading' && pending?.preservesAnchor === true
@@ -695,7 +671,7 @@ export class RowQueryController {
     const firstVisibleOrdinal = retainedAnchor ?? message.payload.rows[0]?.ref.ordinal
       ?? (sameViewport ? this.#viewport?.firstVisibleOrdinal : undefined);
     const queryWindow = queryWindowForPage(message.payload, pending?.options, this.#pageSize);
-    this.#viewport = { ...context.session, query: responseQuery,
+    this.#viewport = { ...context.session, query: responseQuery, queryMode: responseMode,
       ...(firstVisibleOrdinal === undefined ? {} : { firstVisibleOrdinal }),
       ...(queryWindow === undefined ? {} : { queryWindow }),
       ...(isPhysicalOrdinalSort(message.payload.sort) && message.payload.sort?.direction === 'desc'
@@ -706,7 +682,7 @@ export class RowQueryController {
       if (this.#pageInputRequestId === message.requestId) this.#releaseSubmission();
       this.#pendingViewport = undefined;
     }
-    if (message.payload.rows.length > 0 && responseQuery === this.#query
+    if (message.payload.rows.length > 0 && responseQuery === this.#query && responseMode === this.#queryMode
       && !this.#pageInputDirty && !this.#pageInputFocused) {
       this.#setPageInput(cursorResponse ? '' : this.#sort === undefined
         ? pageFromOrdinal(message.payload.rows[0]?.ref.ordinal, this.#pageSize) : this.#sortPage);
@@ -733,9 +709,29 @@ export class RowQueryController {
     if (message.type === 'ROWS') return this.#receiveRows(message);
     if (message.type === 'OPENED') {
       if (flags.openedGenerationChanged) this.#latestIndexedRecords = message.payload.indexedRecords;
+      if (flags.openedProjectionChanged && context.invalidationReason === undefined) {
+        // The physical page remains anchored; only a newly accepted ROWS may
+        // acquire this profile owner. Retire old replies before React commits.
+        const restore = this.#restoreViewport;
+        const pendingRestore = this.#pendingViewport?.restoreAfterRebuild === true && restore !== undefined;
+        if (restore !== undefined && !pendingRestore) return NO_FOLLOW_UP;
+        const options = this.currentViewportOptions();
+        for (const requestId of this.#ports.client.cancel('rows')) {
+          this.#ports.dispatch({ type: 'REQUEST_FINISHED', kind: 'rows', requestId });
+        }
+        this.#pendingViewport = undefined;
+        this.#releaseSubmission();
+        return () => this.requestRows({ ...options,
+          projection: rowProjectionPlanForView(context.workspace.activeTab,
+            flags.retiredDatasetOwner ? 'table' : context.workspace.displayMode, message.payload.profileId) },
+        { preserveOnRebuild: true, ...(pendingRestore ? { restoreAfterRebuild: true,
+          restorePhase: restore.phase === 'retrying' ? 'retrying' as const : 'initial' as const, supersedesRestore: false } : {}),
+          navigation: isPhysicalOrdinalSort(options.sort ?? this.#sort) && options.direction !== undefined ? 'physical' : 'logical' });
+      }
       const decision = planOpened({
         opened: message.payload.snapshot, firstOpenedSession: flags.firstOpenedSession,
-        snapshotChanged: flags.openedGenerationChanged, query: this.#query, followMode: this.#followsSourceTail(),
+        snapshotChanged: flags.openedGenerationChanged, query: this.#query, queryMode: this.#queryMode,
+        followMode: this.#followsSourceTail(),
         pageText: this.#pageInput, pageSize: this.#pageSize, viewport: this.#viewport,
         pending: this.#pendingViewport, rebuild: this.#rebuildViewport,
       });
@@ -757,7 +753,10 @@ export class RowQueryController {
       this.#pendingViewport = undefined;
       this.#rebuildViewport = undefined;
       this.#navigation = undefined;
-      return () => this.requestRows({ ...decision.options, ...(decision.query === undefined ? {} : { query: decision.query }) },
+      return () => this.requestRows({ ...decision.options,
+        projection: rowProjectionPlanForView(context.workspace.activeTab,
+          flags.retiredDatasetOwner ? 'table' : context.workspace.displayMode, message.payload.profileId),
+        ...(decision.query === undefined ? {} : { query: decision.query }) },
         decision.replacesSnapshot ? { preserveOnRebuild: true, restoreAfterRebuild: !this.#followsSourceTail(),
           restorePhase: 'initial', supersedesRestore: false, allowWhileInvalidated: true,
           followsTail: this.#followsSourceTail(), navigation: isPhysicalOrdinalSort(decision.options.sort ?? this.#sort)
@@ -775,6 +774,7 @@ export class RowQueryController {
         && pendingOptions.sort.columnId === profile.sort.columnId && pendingOptions.sort.direction === profile.sort.direction;
       // Keep the correlated page intent; the rendered anchor can still be on its predecessor page.
       const recoveryOptions = pendingOptions === undefined ? undefined : {
+        ...(pendingOptions.queryMode === undefined ? {} : { queryMode: pendingOptions.queryMode }),
         ...(pendingOptions.navigation === undefined ? {} : { navigation: pendingOptions.navigation }),
         ...(pendingOptions.anchorOrdinal === undefined ? {} : { anchorOrdinal: pendingOptions.anchorOrdinal }),
         ...(pendingOptions.direction === undefined ? {} : { direction: pendingOptions.direction }),
@@ -809,7 +809,8 @@ export class RowQueryController {
           : rowsOptionsAfterRebuild(this.#viewport?.windowFirstOrdinal ?? this.#viewport?.firstVisibleOrdinal,
             this.#followsSourceTail(), this.#viewport?.sortDirection ?? 'asc');
       return () => this.requestRows({ ...refresh,
-        projection: rowProjectionPlanForView(context.workspace.activeTab, context.workspace.displayMode, message.payload.profileId),
+        projection: rowProjectionPlanForView(context.workspace.activeTab, flags.retiredDatasetOwner ? 'table' : context.workspace.displayMode,
+          message.payload.profileId, !flags.retiredDatasetOwner && context.datasetTableLens),
         ...(this.#query.trim() ? { query: this.#query } : {}),
         filterColumns: message.payload.columns,
         ...(profile.sort === undefined || preservesSort || preservesOrdinalWindow ? {} : { sortOffset: '0' }) },

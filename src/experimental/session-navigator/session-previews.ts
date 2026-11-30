@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import type { Stats } from 'node:fs';
 import { lstat, mkdtemp, open, realpath, rmdir, unlink, type FileHandle } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -10,7 +11,9 @@ const MAX_BYTES = 1_048_576;
 const MAX_DEFAULT_FILENAME_LENGTH = 120;
 const INVALID_FILENAME_CHARS = /[<>:"/\\|?*\u0000-\u001f]/gu;
 const RESERVED_FILENAME = /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/iu;
-interface FileIdentity { readonly dev: number; readonly ino: number; readonly size: number; readonly mtimeMs: number }
+interface NodeIdentity { readonly dev: number; readonly ino: number }
+interface FileIdentity extends NodeIdentity { readonly size: number; readonly mtimeMs: number }
+interface SaveDestination { readonly uri: vscode.Uri; readonly parent: string; readonly parentIdentity: NodeIdentity }
 export interface SessionPreview {
   readonly id: string;
   readonly createdAt: number;
@@ -24,8 +27,20 @@ export interface SessionPreview {
 export type PreviewSaveOutcome = 'cancelled' | 'failed' | 'saved' | 'saved-open-failed';
 export type CompletedPreviewSaveOutcome = Extract<PreviewSaveOutcome, 'saved' | 'saved-open-failed'>;
 interface OwnedPreview { metadata: SessionPreview; identity: FileIdentity; saving?: Promise<PreviewSaveOutcome> }
-const sameFile = (a: FileIdentity, b: FileIdentity): boolean => a.dev === b.dev && a.ino === b.ino && a.size === b.size && a.mtimeMs === b.mtimeMs;
+const sameNode = (current: NodeIdentity, expected: NodeIdentity): boolean => current.dev === expected.dev && current.ino === expected.ino;
+const matchesFile = (current: Stats, expected: FileIdentity): boolean => current.isFile() && !current.isSymbolicLink() && sameNode(current, expected) && current.size === expected.size && current.mtimeMs === expected.mtimeMs;
 const pathKey = (path: string): string => process.platform === 'win32' ? resolve(path).toLowerCase() : resolve(path);
+
+async function readCanonicalDirectory(path: string): Promise<NodeIdentity> {
+  if (pathKey(await realpath(path)) !== pathKey(path)) throw new Error('directory changed');
+  const current = await lstat(path);
+  if (!current.isDirectory() || current.isSymbolicLink()) throw new Error('invalid directory');
+  return { dev: current.dev, ino: current.ino };
+}
+
+async function assertDestinationParent(destination: SaveDestination): Promise<void> {
+  if (!sameNode(await readCanonicalDirectory(destination.parent), destination.parentIdentity)) throw new Error('destination parent changed');
+}
 
 /** Derive a bounded, portable filename for a temporary preview Save As dialog. */
 export function derivePreviewFilename(sourceUri: vscode.Uri, previewId = ''): string {
@@ -42,6 +57,7 @@ export function derivePreviewFilename(sourceUri: vscode.Uri, previewId = ''): st
   return boundedStem === '' ? fallback : boundedStem + extension;
 }
 
+export type PreviewOpenHook = (uri: vscode.Uri) => ((opened: boolean) => void) | undefined;
 /** In-memory metadata and exact ownership for this extension-host session only. */
 export class SessionPreviews implements vscode.Disposable {
   readonly #items = new Map<string, OwnedPreview>();
@@ -49,7 +65,7 @@ export class SessionPreviews implements vscode.Disposable {
   readonly #savedListeners = new Set<(uri: vscode.Uri, outcome: CompletedPreviewSaveOutcome) => void>();
   readonly #lifetime = new AbortController();
   #directory: string | undefined;
-  #directoryIdentity: FileIdentity | undefined;
+  #directoryIdentity: NodeIdentity | undefined;
   #creating: Promise<unknown> = Promise.resolve();
   #disposal: Promise<void> | undefined;
 
@@ -112,16 +128,21 @@ export class SessionPreviews implements vscode.Disposable {
     return operation;
   }
 
-  public async reopen(id: string): Promise<void> {
+  public async reopen(id: string, beforeOpen?: PreviewOpenHook, isCurrent: () => boolean = () => true): Promise<boolean> {
     const item = this.#items.get(id);
-    if (item === undefined || this.#lifetime.signal.aborted) return;
+    if (item === undefined || this.#lifetime.signal.aborted) return false;
+    let finish: ReturnType<PreviewOpenHook>;
     try {
       await this.readOwned(item);
-      if (!this.#lifetime.signal.aborted) await vscode.commands.executeCommand('vscode.openWith', item.metadata.sourceUri, 'jsonlView.editor');
-    } catch { if (!this.#lifetime.signal.aborted) void vscode.window.showErrorMessage('This temporary preview is missing, changed, or unavailable.'); }
+      if (this.#lifetime.signal.aborted || !isCurrent()) return false;
+      finish = beforeOpen?.(item.metadata.sourceUri);
+      await vscode.commands.executeCommand('vscode.openWith', item.metadata.sourceUri, 'jsonlView.editor');
+      finish?.(true);
+      return true;
+    } catch { finish?.(false); return false; }
   }
 
-  public saveAs(uri: vscode.Uri, isCurrent: () => boolean = () => true): Promise<PreviewSaveOutcome> {
+  public saveAs(uri: vscode.Uri, isCurrent: () => boolean = () => true, beforeOpen?: PreviewOpenHook): Promise<PreviewSaveOutcome> {
     const item = this.find(uri);
     if (item === undefined || this.#lifetime.signal.aborted || !isCurrent()) return Promise.resolve('cancelled');
     if (item.saving !== undefined) return item.saving;
@@ -133,7 +154,7 @@ export class SessionPreviews implements vscode.Disposable {
     });
     item.saving = operation;
     this.update(item, { status: 'saving' });
-    void this.save(item, isCurrent).then(complete, () => complete('failed'));
+    void this.save(item, isCurrent, beforeOpen).then(complete, () => complete('failed'));
     return operation;
   }
 
@@ -156,32 +177,42 @@ export class SessionPreviews implements vscode.Disposable {
     });
   }
 
-  private async save(item: OwnedPreview, isCurrent: () => boolean): Promise<PreviewSaveOutcome> {
-    let destination: vscode.Uri | undefined;
+  private async resolveValidatedDestination(item: OwnedPreview, destination: vscode.Uri): Promise<SaveDestination> {
+    if (destination.scheme !== 'file' || destination.authority !== '' || destination.query !== '' || destination.fragment !== '' || !isAbsolute(destination.fsPath) || /^[\\/]{2}/u.test(destination.fsPath)) throw new Error('invalid target');
+    const parent = await realpath(dirname(destination.fsPath));
+    const targetPath = join(parent, basename(destination.fsPath));
+    if (/^[\\/]{2}/u.test(parent) || pathKey(dirname(targetPath)) !== pathKey(parent) || pathKey(targetPath) === pathKey(item.metadata.sourceUri.fsPath)) throw new Error('invalid target');
+    if (this.#directory !== undefined) {
+      const within = relative(pathKey(this.#directory), pathKey(targetPath));
+      if (within === '' || (within !== '..' && !within.startsWith('..' + sep) && !isAbsolute(within))) throw new Error('temporary target');
+    }
+    return { uri: vscode.Uri.file(targetPath), parent, parentIdentity: await readCanonicalDirectory(parent) };
+  }
+
+  private async save(item: OwnedPreview, isCurrent: () => boolean, beforeOpen?: PreviewOpenHook): Promise<PreviewSaveOutcome> {
+    let destination: vscode.Uri;
     try {
-      destination = await this.chooseDestination(item);
-      if (destination === undefined || this.#lifetime.signal.aborted || !isCurrent()) return 'cancelled';
-      if (destination.scheme !== 'file' || destination.authority !== '' || destination.query !== '' || destination.fragment !== '' || !isAbsolute(destination.fsPath) || /^[\\/]{2}/u.test(destination.fsPath)) throw new Error('invalid target');
-      const parent = await realpath(dirname(destination.fsPath));
-      const targetPath = join(parent, basename(destination.fsPath));
-      if (/^[\\/]{2}/u.test(parent) || pathKey(targetPath) === pathKey(item.metadata.sourceUri.fsPath)) throw new Error('invalid target');
-      if (this.#directory !== undefined) {
-        const within = relative(pathKey(this.#directory), pathKey(targetPath));
-        if (within === '' || (within !== '..' && !within.startsWith('..' + sep) && !isAbsolute(within))) throw new Error('temporary target');
-      }
+      const selected = await this.chooseDestination(item);
+      if (selected === undefined || this.#lifetime.signal.aborted || !isCurrent()) return 'cancelled';
+      const target = await this.resolveValidatedDestination(item, selected);
+      if (this.#lifetime.signal.aborted || !isCurrent()) return 'cancelled';
       const bytes = await this.readOwned(item);
       if (this.#lifetime.signal.aborted || !isCurrent()) return 'cancelled';
+      await assertDestinationParent(target);
+      if (this.#lifetime.signal.aborted || !isCurrent()) return 'cancelled';
       // From this point, finish the write even if a tab closes. Cleanup drains it.
-      await this.writeExclusive(targetPath, bytes);
-      destination = vscode.Uri.file(targetPath);
+      await this.writeExclusive(target, bytes);
+      destination = target.uri;
       this.update(item, { status: 'saved', savedUri: destination });
     } catch {
-      if (!this.#lifetime.signal.aborted) void vscode.window.showErrorMessage('Could not save the preview. Choose a new local filename; existing files are never overwritten. The temporary preview is still available. An incomplete destination may remain.');
       return 'failed';
     }
     if (!this.#lifetime.signal.aborted && isCurrent()) {
+      let finish: ReturnType<PreviewOpenHook>;
       try {
-        const opening = Promise.resolve(vscode.commands.executeCommand('vscode.openWith', destination, 'jsonlView.editor')).then(() => true, () => false);
+        finish = beforeOpen?.(destination);
+        const opening = Promise.resolve(vscode.commands.executeCommand('vscode.openWith', destination, 'jsonlView.editor')).then(
+          () => { finish?.(true); return true; }, () => { finish?.(false); return false; });
         const signal = this.#lifetime.signal;
         const opened = await new Promise<boolean | undefined>((complete) => {
           const aborted = (): void => complete(undefined);
@@ -192,8 +223,8 @@ export class SessionPreviews implements vscode.Disposable {
         if (opened === false) throw new Error('open failed');
       }
       catch {
+        finish?.(false);
         if (!this.#lifetime.signal.aborted && isCurrent()) {
-          if (this.#savedListeners.size === 0) void vscode.window.showInformationMessage('The preview copy was saved, but VS Code could not open it.');
           this.publishSaved(destination, 'saved-open-failed');
         }
         return 'saved-open-failed';
@@ -212,11 +243,10 @@ export class SessionPreviews implements vscode.Disposable {
   private async readOwned(item: OwnedPreview): Promise<Buffer> {
     if (!await this.ownsDirectory()) throw new Error('unavailable');
     const path = item.metadata.sourceUri.fsPath;
-    const before = await lstat(path);
-    if (!before.isFile() || before.isSymbolicLink() || !sameFile(before, item.identity)) throw new Error('changed');
+    if (!matchesFile(await lstat(path), item.identity)) throw new Error('changed');
     const handle = await open(path, 'r');
     try {
-      if (!sameFile(await handle.stat(), item.identity)) throw new Error('changed');
+      if (!matchesFile(await handle.stat(), item.identity)) throw new Error('changed');
       const buffer = Buffer.alloc(item.metadata.sizeBytes + 1);
       let length = 0;
       while (length < buffer.length) {
@@ -225,16 +255,19 @@ export class SessionPreviews implements vscode.Disposable {
         length += bytesRead;
       }
       const bytes = buffer.subarray(0, length);
-      if (bytes.length !== item.metadata.sizeBytes || !sameFile(await handle.stat(), item.identity) || !sameFile(await lstat(path), item.identity)) throw new Error('changed');
+      if (bytes.length !== item.metadata.sizeBytes || !matchesFile(await handle.stat(), item.identity) || !await this.ownsDirectory() || !matchesFile(await lstat(path), item.identity)) throw new Error('changed');
       return bytes;
     } finally { await handle.close(); }
   }
 
-  private async writeExclusive(path: string, bytes: Buffer): Promise<void> {
+  private async writeExclusive(destination: SaveDestination, bytes: Buffer): Promise<void> {
+    const path = destination.uri.fsPath;
     const handle = await open(path, 'wx+', 0o600);
-    let created: FileIdentity | undefined;
     try {
-      created = await handle.stat();
+      const created = await handle.stat();
+      if (!created.isFile() || created.size !== 0) throw new Error('invalid new file');
+      await assertDestinationParent(destination);
+      if (!matchesFile(await lstat(path), created)) throw new Error('destination changed');
       await handle.writeFile(bytes);
       await handle.sync();
       const owned = await handle.stat();
@@ -245,33 +278,26 @@ export class SessionPreviews implements vscode.Disposable {
         if (bytesRead === 0) break;
         length += bytesRead;
       }
-      if (length !== bytes.length || owned.size !== bytes.length || !check.equals(bytes) || !sameFile(await handle.stat(), owned) || !sameFile(await lstat(path), owned)) throw new Error('write verification failed');
-    } catch (error) {
+      if (length !== bytes.length || owned.size !== bytes.length || !check.equals(bytes) || !matchesFile(await handle.stat(), owned)) throw new Error('write verification failed');
+      await assertDestinationParent(destination);
+      if (!matchesFile(await lstat(path), owned)) throw new Error('write verification failed');
+    } finally {
       await handle.close().catch(() => {});
-      try {
-        const current = await lstat(path);
-        // Never adopt failure-time attributes: another writer may own those bytes.
-        if (created !== undefined && current.isFile() && !current.isSymbolicLink() && sameFile(current, created)) await unlink(path);
-      } catch { /* Keep partial or replaced files when ownership cannot be proven. */ }
-      throw error;
     }
-    await handle.close().catch(() => { /* Verified and flushed copy remains saved. */ });
   }
 
   public async remove(id: string): Promise<void> {
     const item = this.#items.get(id);
     if (item === undefined || !await this.ownsDirectory()) return;
     try {
-      const current = await lstat(item.metadata.sourceUri.fsPath);
-      if (!current.isFile() || current.isSymbolicLink() || !sameFile(current, item.identity)) return;
+      if (!matchesFile(await lstat(item.metadata.sourceUri.fsPath), item.identity)) return;
       await unlink(item.metadata.sourceUri.fsPath); this.#items.delete(id); this.emit();
     } catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') { this.#items.delete(id); this.emit(); } }
   }
   private async ownsDirectory(): Promise<boolean> {
     if (this.#directory === undefined || this.#directoryIdentity === undefined) return false;
     try {
-      const current = await lstat(this.#directory);
-      return current.isDirectory() && !current.isSymbolicLink() && current.dev === this.#directoryIdentity.dev && current.ino === this.#directoryIdentity.ino && pathKey(await realpath(this.#directory)) === pathKey(this.#directory);
+      return sameNode(await readCanonicalDirectory(this.#directory), this.#directoryIdentity);
     } catch { return false; }
   }
   public dispose(): Promise<void> {

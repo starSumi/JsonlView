@@ -41,14 +41,14 @@ const fakeDocument = {
 };
 const cleanups = new Set<() => void>();
 
-function MenuHarness({ menu }: { menu: FakeDetails }): null {
-  useLightDismiss({ current: menu as unknown as HTMLDetailsElement });
+function MenuHarness({ menu, restoreFocus }: { menu: FakeDetails; restoreFocus?: (() => void) | undefined }): null {
+  useLightDismiss({ current: menu as unknown as HTMLDetailsElement }, restoreFocus);
   return null;
 }
 
-function mount(menu: FakeDetails): () => void {
+function mount(menu: FakeDetails, restoreFocus?: () => void): () => void {
   hook.setup = undefined;
-  renderToStaticMarkup(createElement(MenuHarness, { menu }));
+  renderToStaticMarkup(createElement(MenuHarness, { menu, restoreFocus }));
   const setup = hook.setup as unknown as (() => Cleanup) | undefined;
   const cleanup = setup ? setup() : undefined;
   const unmount = (): void => { cleanup?.(); cleanups.delete(unmount); };
@@ -68,6 +68,38 @@ afterEach(() => {
 });
 
 describe('light dismiss behavior', () => {
+  it('returns Escape focus through the menu owner and removes its capture handlers on unmount', () => {
+    const add = vi.spyOn(fakeDocument, 'addEventListener');
+    const menu = new FakeDetails('context');
+    const row = new FakeNode('tree-row');
+    const restoreFocus = vi.fn(() => row.focus());
+    const cleanup = mount(menu, restoreFocus);
+    for (const type of ['pointerdown', 'focusin', 'keydown']) expect(add).toHaveBeenCalledWith(type, expect.any(Function), true);
+    menu.open = true;
+    const event = { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn() };
+    fakeDocument.handlers.get('keydown')?.(event as unknown as Event);
+    expect(menu.open).toBe(false);
+    expect(restoreFocus).toHaveBeenCalledOnce();
+    expect(fakeDocument.activeElement).toBe(row);
+    expect(event.preventDefault).toHaveBeenCalledOnce();
+    expect(event.stopPropagation).toHaveBeenCalledOnce();
+    cleanup();
+    expect(fakeDocument.handlers.size).toBe(0);
+    add.mockRestore();
+  });
+
+  it.each([{ isComposing: true }, { keyCode: 229 }, { defaultPrevented: true }])('leaves composing or already handled Escape alone (%j)', (flags) => {
+    const menu = new FakeDetails('context');
+    const restoreFocus = vi.fn();
+    mount(menu, restoreFocus);
+    menu.open = true;
+    const event = { key: 'Escape', preventDefault: vi.fn(), stopPropagation: vi.fn(), ...flags };
+    fakeDocument.handlers.get('keydown')?.(event as unknown as Event);
+    expect(menu.open).toBe(true);
+    expect(restoreFocus).not.toHaveBeenCalled();
+    expect(event.preventDefault).not.toHaveBeenCalled();
+  });
+
   it('closes an open menu on outside pointer and focus events', () => {
     const menu = new FakeDetails('menu');
     const outside = new FakeNode('outside');

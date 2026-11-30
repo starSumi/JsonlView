@@ -25,6 +25,8 @@ describe('VSIX package policy', () => {
       'docs/format-and-profile-boundaries.md',
     ]));
     expect(isVsixPathAllowed('extension/dist/webview.js')).toBe(true);
+    expect(isVsixPathAllowed('extension/dist/sessions-workbench.js')).toBe(true);
+    expect(isVsixPathAllowed('extension/dist/sessions-workbench.css')).toBe(true);
     expect(isVsixPathAllowed('extension/native/jsonl-core/jsonl_core.win32-x64-msvc.node')).toBe(true);
     for (const asset of VSIX_PUBLIC_ASSETS) expect(isVsixPathAllowed(`extension/${asset}`)).toBe(true);
     expect(isVsixPathAllowed('extension/docs/assets/unreferenced-private.png')).toBe(false);
@@ -33,9 +35,9 @@ describe('VSIX package policy', () => {
     expect(VSIX_REQUIRED_FILES).toEqual(expect.arrayContaining(VSIX_PUBLIC_ASSETS));
   });
 
-  it('limits VSIX document assets to the README public references', async () => {
+  it('allows each README showcase reference through the explicit public asset policy', async () => {
     const readme = await readFile(resolve(import.meta.dirname, '../../README.md'), 'utf8');
-    expect(VSIX_PUBLIC_ASSETS).toEqual(extractReferencedAssets(readme));
+    expect(VSIX_PUBLIC_ASSETS).toEqual(expect.arrayContaining(extractReferencedAssets(readme)));
   });
 
   it('projects non-packaged documentation links to a stable source commit', () => {
@@ -92,6 +94,8 @@ describe('VSIX package policy', () => {
     expect(missingVsixRequiredFiles(['extension/README.md'])).toEqual(expect.arrayContaining([
       'package.json',
       'dist/webview.js',
+      'dist/sessions-workbench.js',
+      'dist/sessions-workbench.css',
       'native/jsonl-core/index.d.ts',
     ]));
     expect(findVsixPolicyViolations([

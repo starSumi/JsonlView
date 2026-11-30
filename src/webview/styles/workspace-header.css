@@ -21,24 +21,81 @@
   overflow: hidden;
 }
 
-.navigator-glyph {
+.layout-glyph {
   position: relative;
   display: inline-flex;
-  width: 16px;
-  height: 16px;
+  box-sizing: border-box;
+  width: 15px;
+  height: 15px;
+  border: 1.5px solid currentColor;
+  border-radius: 2px;
 }
 
-.navigator-action[aria-expanded='true'] .navigator-glyph::before {
+.layout-glyph::after {
   position: absolute;
-  inset: 2px 10px 2px 2px;
-  border-radius: 1px;
+  inset: 1px auto 1px 1px;
+  width: 36%;
   background: currentColor;
   content: '';
-  opacity: 0.8;
+  opacity: 0.18;
 }
 
-.navigator-glyph svg {
-  position: relative;
+.layout-glyph::before {
+  position: absolute;
+  inset: 0 auto 0 38%;
+  border-left: 1px solid currentColor;
+  content: '';
+}
+
+.layout-glyph-left::before {
+  left: 38%;
+}
+
+.layout-glyph-left[data-expanded='false']::before {
+  left: 20%;
+}
+
+.layout-glyph-left[data-expanded='false']::after {
+  width: 18%;
+}
+
+.layout-glyph-left[data-expanded='true']::after {
+  width: 36%;
+  opacity: 0.3;
+}
+
+.layout-glyph-right {
+  width: 17px;
+  height: 14px;
+}
+
+.layout-glyph-right::before {
+  left: 62%;
+}
+
+.layout-glyph-right::after {
+  inset: 1px 1px 1px auto;
+  width: 36%;
+}
+
+.layout-glyph-right[data-expanded='false']::before {
+  left: 80%;
+}
+
+.layout-glyph-right[data-expanded='false']::after {
+  width: 18%;
+}
+
+.layout-glyph-right[data-expanded='true']::after {
+  width: 36%;
+  opacity: 0.3;
+}
+
+.navigator-action[aria-expanded='true'],
+.detail-layout-action[aria-expanded='true'] {
+  border-color: var(--vscode-focusBorder, var(--vscode-panel-border));
+  color: var(--vscode-list-activeSelectionForeground, var(--vscode-foreground));
+  background: var(--vscode-list-activeSelectionBackground, transparent);
 }
 
 .toolbar-context {
@@ -346,8 +403,6 @@
   padding: 0 8px;
   border-bottom: 1px solid var(--vscode-panel-border);
   background: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
 }
 
 .workspace-tabs {
@@ -357,64 +412,6 @@
   border: 1px solid var(--vscode-panel-border);
   border-radius: 4px;
   background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
-}
-
-.workspace-tabs:hover,
-.workspace-tabs:focus-within,
-.workspace-query-controls > .table-query-toolbar:hover,
-.workspace-query-controls > .table-query-toolbar:focus-within {
-  scrollbar-color: var(--vscode-scrollbarSlider-hoverBackground, var(--vscode-scrollbarSlider-background)) transparent;
-}
-
-.workspace-query-controls > .table-query-toolbar {
-  scrollbar-width: thin;
-  scrollbar-color: transparent transparent;
-}
-
-.workspace-tabs::-webkit-scrollbar,
-.detail-tabs::-webkit-scrollbar {
-  width: 4px;
-  height: 4px;
-}
-
-.workspace-query-controls > .table-query-toolbar::-webkit-scrollbar {
-  height: 6px;
-}
-
-.workspace-tabs::-webkit-scrollbar-track,
-.detail-tabs::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.workspace-query-controls > .table-query-toolbar::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.workspace-tabs::-webkit-scrollbar-thumb,
-.detail-tabs::-webkit-scrollbar-thumb {
-  border-radius: 2px;
-  background: transparent;
-}
-
-.workspace-query-controls > .table-query-toolbar::-webkit-scrollbar-thumb {
-  border: 1px solid transparent;
-  border-radius: 3px;
-  background: transparent;
-  background-clip: padding-box;
-}
-
-.workspace-tabs:hover::-webkit-scrollbar-thumb,
-.workspace-tabs:focus-within::-webkit-scrollbar-thumb,
-.detail-tabs:hover::-webkit-scrollbar-thumb,
-.detail-tabs:focus-within::-webkit-scrollbar-thumb {
-  background: var(--vscode-scrollbarSlider-hoverBackground, var(--vscode-scrollbarSlider-background));
-}
-
-.workspace-query-controls > .table-query-toolbar:hover::-webkit-scrollbar-thumb,
-.workspace-query-controls > .table-query-toolbar:focus-within::-webkit-scrollbar-thumb,
-.workspace-query-controls > .table-query-toolbar::-webkit-scrollbar-thumb:hover {
-  background: var(--vscode-scrollbarSlider-hoverBackground, var(--vscode-scrollbarSlider-background));
-  background-clip: padding-box;
 }
 
 .preview-lifecycle-actions button,

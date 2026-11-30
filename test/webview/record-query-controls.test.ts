@@ -79,7 +79,7 @@ describe('record order controls', () => {
   it('preserves native details disclosure with scrollable fields and reachable actions', () => {
     const markup = render({ filterActive: true, filterableColumns: [{ id: 'status', label: 'Status', source: 'profile' }], filterColumnId: 'status' });
     expect(markup).toContain('<details class="filter-menu"><summary');
-    expect(markup).toContain('class="filter-fields"');
+    expect(markup).toContain('class="filter-fields jv-scroll-popover"');
     expect(markup).toMatch(/<\/div><div class="filter-actions"><button type="submit">Add condition<\/button><button type="button">Clear fields/);
     expect(markup).toContain('aria-label="Field filters"');
     expect(markup).toContain('lucide-filter');

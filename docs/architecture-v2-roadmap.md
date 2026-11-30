@@ -33,6 +33,27 @@ The planes are orthogonal. A profile may describe a row but cannot read files;
 the Webview may render a projection but cannot mutate a source; an MCP caller
 may request a bounded snapshot but cannot bypass the host coordinator.
 
+The optional page overview is a bounded Webview projection of the accepted
+query page (at most 500 rows), rather than a source-wide timeline or cache.
+`usePageWaterfall` keys it by reader, snapshot, profile and the revision of the
+accepted ROWS response. Retained recovery rows and pending/hidden/reveal owners
+cannot acquire chart interactions. Sequence retains displayed order; actual
+time uses source measurements; duration mode compresses gaps while preserving
+overlap. A recorded point or unanchored duration does not establish an interval.
+Call/result grouping follows the existing source-specific lineage evidence and
+retains both complete physical references; unknown rows remain in the Table.
+
+RecordTable owns actual viewport geometry, rAF-coalesced visible references and
+all physical scrolling. A chart range changes visual focus without filtering
+or reading data; explicit record activation reuses the existing Inspector
+selection/detail path. The same action cannot also trigger selection scrolling.
+The extension's single `WaterfallPreferenceOwner` serializes explicit expand/
+collapse writes to `jsonlView.pageWaterfall.v1`, shared by native and Studio.
+First use is collapsed and does no chart model/layout/SVG work; valid saved
+choices win. Bootstrap/broadcast do not write. Failed writes retain the last
+saved value for other/new panels and report the initiating panel's unsaved
+choice honestly. Page-local range, cursor and scroll intent are never durable.
+
 ## Delivery stages
 
 1. **P0 contract freeze**: keep physical offsets, generation identity, bounded

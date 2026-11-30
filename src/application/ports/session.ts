@@ -32,7 +32,7 @@ export interface IJsonlSessionPort extends RecordPageReader, ProblemPageReader {
   getInsights(intent: AnalysisIntentV1, signal: AbortSignal): Promise<InsightSummary>;
   setProfile(profileId: string, signal: AbortSignal): Promise<DocumentSummary>;
   setFollowMode(enabled: boolean): Promise<DocumentSummary>;
-  rebuild(signal: AbortSignal): Promise<DocumentSummary>;
+  rebuild(signal: AbortSignal, isAuthorized?: () => boolean): Promise<DocumentSummary>;
 }
 
 /** Metadata exposed by a session-owned temporary preview, when present. */

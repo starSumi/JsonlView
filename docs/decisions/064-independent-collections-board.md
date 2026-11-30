@@ -3,14 +3,21 @@ id: "064-independent-collections-board"
 path: "docs/decisions/064-independent-collections-board.md"
 title: "Independent Collections Metadata Board"
 kind: "decision"
-status: "accepted"
+status: "superseded"
 owner: "product"
 tags: ["collections", "navigator", "sqlite", "native-ui"]
-evidence: ["source:src/experimental/session-navigator/collections-tree-provider.ts", "source:test/experimental/collections-store.test.ts"]
+evidence: ["source:src/experimental/session-navigator/collections-metadata-service.ts", "test:test/experimental/collections-store.test.ts"]
 revisit: "when adding a collection reference kind or changing native view/source authorization boundaries"
 rollback: "revert the scoped feature while retaining collection metadata and all source/provider data"
 ---
 # ADR-064: Independent Collections Metadata Board
+
+> **Superseded for V3.1 UI placement by ADR-092's V3.1 amendment.** The
+> metadata ownership, journal, validation, and recovery rules below remain
+> authoritative. Native TreeView, command, intake-canvas and drag/drop placement
+> statements describe the historical surface. `jsonlView.sourceDrop` is retired
+> and has no handler; source entry, reference selection and consent now live in
+> the SPA left rail. ADR-092 contains the command-retirement mapping.
 
 ## Pressure
 
@@ -21,22 +28,22 @@ the independent-domain requirement.
 
 ## Invariant
 
-Upper Collections changes only names and source-qualified reference links.
-Lower Agent Sessions keeps existing authorization, scan, generation, count,
+The SPA Collections section changes only names and source-qualified reference
+links. Its Agent Sessions section keeps existing authorization, scan, generation, count,
 sort and query semantics. Membership never grants permission, scans or writes
 provider data. Intake never silently creates membership.
 
 ## Owner
 
 Application owns collection types/port; infrastructure owns a separate metadata
-SQLite connection; the native Collections provider owns its commands/events.
-The existing Session Navigator owns source intake and the read-only resolver.
+SQLite connection; the SPA host adapter owns its commands/events while the
+existing Session Navigator owns source intake and the read-only resolver.
 
 ## Alternatives
 
 Rejected: filing anti-joins in lower queries, collection rows in the runtime
-catalog, an upper Webview, a third Add Source view and custom More UI. They add
-coupling or duplicate native behavior. The separate database is durable user
+catalog, a second business Webview, a third Add Source view and custom host
+surfaces. They add coupling or duplicate behavior. The separate database is durable user
 metadata, unlike ADR-050's disposable source-catalog metadata; it does not
 split or replace source identity/authorization ownership.
 
@@ -55,13 +62,14 @@ placement is superseded by
 editor-area Import canvas; Collections exposes only explicit metadata-reference
 actions.
 
-Use a native upper Collections TreeView, retaining jsonlView.sourceDrop as its
-compatibility ID; retain the lower jsonlView.sessionNavigator ID. VS Code owns
-layout/visibility and view/title overflow. The Collections controller accepts
-only versioned in-app session-reference drops onto a collection; file and URI
-intake belongs to the editor-area Import canvas. Collection actions never
-silently file a dropped file. The Import command opens the bounded preview and
-authorization actions described by ADR-086.
+The V3.1 Sessions SPA left rail is the Collections surface.
+The former `jsonlView.sessionNavigator` launcher and upper
+`jsonlView.sourceDrop` view identifiers are retired by ADR-092's direct-entry
+amendment. The SPA owns collection
+navigation, CRUD, explicit destination/reference selection and consent, while
+CollectionsStore remains the metadata owner. File/URI intake never silently
+files a reference. Native reference drag/drop and the separate Import canvas
+described above are historical and superseded by ADR-092.
 
 Keep reference labels transient. Add an exact current-generation catalog read
 method instead of reading full snapshots. Explicit session opens reuse the
@@ -89,7 +97,7 @@ Memento remains only a read-only legacy import input; no per-key Memento update
 can promise preservation against a different window's stale object snapshot.
 The original identity, receipt-before-CAS and fail-closed recovery rules remain.
 
-The native provider gives each confirmed mutation a fresh random UUID. It awaits
+The SPA host adapter gives each confirmed mutation a fresh random UUID. It awaits
 VS Code globalState storage of the complete original command (UUID, expected
 revision, action and payload) under a separate owned pending key before calling
 the store. A new action has a new UUID, including an intentional second creation
@@ -107,8 +115,8 @@ pending state. A missing metadata database with pending commands is unavailable,
 never an implicit new database. Corrupt or conflicting journals fail closed and
 require reconciliation; recovery does not rebase an unapplied command silently.
 Existing metadata remains readable while recovery blocks new mutations. The
-upper tree explains the fixed error code and its native Refresh Collections
-action retries recovery. Source references retain their existing authorization
+the SPA explains the fixed error code and its Refresh Collections action retries
+recovery. Source references retain their existing authorization
 checks. No pending failure may hide otherwise readable organization metadata.
 
 An accepted action becomes recoverable once its pending storage completes.

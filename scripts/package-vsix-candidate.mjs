@@ -97,21 +97,7 @@ try {
   const stagedNativeBinary = resolve(staging, 'native/jsonl-core', 'jsonl_core.win32-x64-msvc.node');
   await cp(nativeBinary, stagedNativeBinary);
   const stagedNativeSha256 = hash(stagedNativeBinary);
-  // Ship only README-referenced showcase assets. Retired screenshots may stay
-  // in the checkout for history, but they must never enter a public VSIX.
-  for (const asset of extractReferencedAssets(readme)) {
-    if (!VSIX_PUBLIC_ASSETS.includes(asset)) {
-      throw new Error(`VSIX README asset is outside the explicit public allowlist: ${asset}`);
-    }
-    const sourceAsset = resolve(root, asset);
-    if (!isWithin(root, sourceAsset) || sourceAsset === root) {
-      throw new Error(`VSIX showcase asset must stay inside the product checkout: ${asset}`);
-    }
-    await assertRegularFile(sourceAsset, 'VSIX showcase asset');
-    const stagedAsset = resolve(staging, asset);
-    await mkdir(dirname(stagedAsset), { recursive: true });
-    await cp(sourceAsset, stagedAsset);
-  }
+  await stagePublicShowcaseAssets(root, staging, readme);
   await cp(resolve(root, 'third_party/licenses'), resolve(staging, 'third_party/licenses'), { recursive: true });
 
   const stagingFiles = await inventoryStagingFiles(staging);
@@ -128,6 +114,7 @@ try {
     'package',
     '--no-dependencies',
     '--allow-missing-repository',
+    '--no-rewrite-relative-links',
     '--out',
     output,
   ], {
@@ -303,6 +290,25 @@ export function parseSourceDateEpoch(value, label = 'SOURCE_DATE_EPOCH') {
 function isMainModule() {
   const entry = process.argv[1];
   return entry !== undefined && import.meta.url === pathToFileURL(resolve(entry)).href;
+}
+
+export async function stagePublicShowcaseAssets(sourceDirectory, stagingDirectory, readme) {
+  // The root README can reference any subset of the required showcase assets.
+  for (const asset of extractReferencedAssets(readme)) {
+    if (!VSIX_PUBLIC_ASSETS.includes(asset)) {
+      throw new Error(`VSIX README asset is outside the explicit public allowlist: ${asset}`);
+    }
+  }
+  for (const asset of VSIX_PUBLIC_ASSETS) {
+    const sourceAsset = resolve(sourceDirectory, asset);
+    if (!isWithin(sourceDirectory, sourceAsset) || sourceAsset === sourceDirectory) {
+      throw new Error(`VSIX showcase asset must stay inside the product checkout: ${asset}`);
+    }
+    await assertRegularFile(sourceAsset, 'VSIX showcase asset');
+    const stagedAsset = resolve(stagingDirectory, asset);
+    await mkdir(dirname(stagedAsset), { recursive: true });
+    await cp(sourceAsset, stagedAsset);
+  }
 }
 
 async function assertRegularFile(path, label) {

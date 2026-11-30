@@ -1,26 +1,29 @@
 import { useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import type { KeyboardEvent as ReactKeyboardEvent, PointerEvent as ReactPointerEvent } from 'react';
-import { clampDetailWidth, resizedDetailWidth } from './split-pane';
+import { clampDetailWidth } from './split-pane';
 
-type PointerEventName = 'pointermove' | 'pointerup' | 'pointercancel';
-type PointerInteractionEvent = Pick<PointerEvent, 'pointerId' | 'clientX'>;
+type PointerEventName = 'pointermove' | 'pointerup' | 'pointercancel' | 'lostpointercapture';
+type PointerInteractionEvent = Pick<PointerEvent, 'pointerId' | 'clientX'> & { readonly type?: string; readonly target?: unknown };
 
 export interface DetailSplitterPointerDownEvent {
   button: number;
   pointerId: number;
   clientX: number;
   currentTarget: PointerCaptureTarget;
+  preventDefault?(): void;
 }
 
 export interface DetailSplitterKeyboardEvent {
   key: string;
   shiftKey: boolean;
   preventDefault(): void;
+  stopPropagation?(): void;
 }
 
 export interface PointerCaptureTarget {
   setPointerCapture(pointerId: number): void;
   releasePointerCapture?(pointerId: number): void;
+  focus?(options?: FocusOptions): void;
 }
 
 export interface DetailSplitterPointerEventHost {
@@ -38,11 +41,17 @@ export interface DetailSplitterInteractionOptions {
   readKeyboardStartWidth(): number;
   setWidth(width: number): void;
   pauseFollowing(): void;
+  /** Right detail grows to the left by default; a left pane grows to the right. */
+  direction?: 1 | -1 | undefined;
+  clampWidth?(desired: number, containerWidth: number): number;
+  bodyClassName?: string | undefined;
+  captureEscape?: boolean | undefined;
 }
 
 export interface DetailSplitterInteractionTargets {
   pointerEvents: DetailSplitterPointerEventHost;
   bodyClassList: Pick<DOMTokenList, 'add' | 'remove'>;
+  keyboardEvents?: Pick<Window, 'addEventListener' | 'removeEventListener'> | undefined;
 }
 
 export interface DetailSplitterInteraction {
@@ -68,15 +77,19 @@ export function createDetailSplitterInteraction(
     onPointerMove(event: PointerInteractionEvent): void;
     finish(event: PointerInteractionEvent): void;
   } | undefined;
+  const className = options.bodyClassName ?? 'is-resizing-detail';
+  const clamp = (width: number): number => (options.clampWidth ?? clampDetailWidth)(width, options.readContainerWidth());
 
   const stopDrag = (releaseCapture: boolean): void => {
     const drag = activeDrag;
     if (drag === undefined) return;
     activeDrag = undefined;
-    targets.bodyClassList.remove('is-resizing-detail');
+    targets.bodyClassList.remove(className);
     targets.pointerEvents.removeEventListener('pointermove', drag.onPointerMove);
     targets.pointerEvents.removeEventListener('pointerup', drag.finish);
     targets.pointerEvents.removeEventListener('pointercancel', drag.finish);
+    targets.pointerEvents.removeEventListener('lostpointercapture', drag.finish);
+    targets.keyboardEvents?.removeEventListener('keydown', onEscape, true);
     if (releaseCapture && drag.captured) {
       try {
         drag.splitter.releasePointerCapture?.(drag.pointerId);
@@ -86,11 +99,17 @@ export function createDetailSplitterInteraction(
     }
   };
 
+  const onEscape = (event: KeyboardEvent): void => {
+    if (event.key !== 'Escape' || event.isComposing) return;
+    event.preventDefault(); event.stopPropagation(); stopDrag(true);
+  };
+
   const onPointerDown = (event: DetailSplitterPointerDownEvent): void => {
     if (event.button !== 0) return;
     stopDrag(true);
+    event.preventDefault?.();
+    event.currentTarget.focus?.({ preventScroll: true });
     options.pauseFollowing();
-    const containerWidth = options.readContainerWidth();
     const initialPointerX = event.clientX;
     const initialWidth = options.readPointerStartWidth();
     const splitter = event.currentTarget;
@@ -101,16 +120,17 @@ export function createDetailSplitterInteraction(
     } catch {
       // Window listeners still handle the drag if pointer capture is unavailable.
     }
-    targets.bodyClassList.add('is-resizing-detail');
+    targets.bodyClassList.add(className);
 
     const onPointerMove = (moveEvent: PointerInteractionEvent): void => {
       if (moveEvent.pointerId !== event.pointerId) return;
       if (activeDrag?.onPointerMove !== onPointerMove) return;
-      options.setWidth(resizedDetailWidth(initialWidth, initialPointerX, moveEvent.clientX, containerWidth));
+      options.setWidth(clamp(initialWidth + (moveEvent.clientX - initialPointerX) * (options.direction ?? -1)));
     };
     const finish = (finishEvent: PointerInteractionEvent): void => {
       if (finishEvent.pointerId !== event.pointerId) return;
-      if (activeDrag?.finish === finish) stopDrag(false);
+      if (finishEvent.type === 'lostpointercapture' && finishEvent.target !== splitter) return;
+      if (activeDrag?.finish === finish) stopDrag(true);
     };
     activeDrag = {
       pointerId: event.pointerId,
@@ -123,6 +143,8 @@ export function createDetailSplitterInteraction(
       targets.pointerEvents.addEventListener('pointermove', onPointerMove);
       targets.pointerEvents.addEventListener('pointerup', finish);
       targets.pointerEvents.addEventListener('pointercancel', finish);
+      targets.pointerEvents.addEventListener('lostpointercapture', finish);
+      if (options.captureEscape) targets.keyboardEvents?.addEventListener('keydown', onEscape, true);
     } catch (error) {
       stopDrag(true);
       throw error;
@@ -130,17 +152,21 @@ export function createDetailSplitterInteraction(
   };
 
   const onKeyDown = (event: DetailSplitterKeyboardEvent): void => {
+    if (event.key === 'Escape' && options.captureEscape) {
+      stopDrag(true); event.preventDefault(); event.stopPropagation?.(); return;
+    }
     const containerWidth = options.readContainerWidth();
     const step = event.shiftKey ? 64 : 16;
     let desired: number | undefined;
-    if (event.key === 'ArrowLeft') desired = options.readKeyboardStartWidth() + step;
-    if (event.key === 'ArrowRight') desired = options.readKeyboardStartWidth() - step;
+    if (event.key === 'ArrowLeft') desired = options.readKeyboardStartWidth() - step * (options.direction ?? -1);
+    if (event.key === 'ArrowRight') desired = options.readKeyboardStartWidth() + step * (options.direction ?? -1);
     if (event.key === 'Home') desired = 0;
     if (event.key === 'End') desired = containerWidth;
     if (desired === undefined) return;
     options.pauseFollowing();
     event.preventDefault();
-    options.setWidth(clampDetailWidth(desired, containerWidth));
+    event.stopPropagation?.();
+    options.setWidth(clamp(desired));
   };
 
   return {
@@ -160,11 +186,12 @@ function browserTargets(): DetailSplitterInteractionTargets {
         window.removeEventListener(type, listener as unknown as EventListener);
       },
     },
-    bodyClassList: document.body.classList,
+    bodyClassList: { add: (...names) => document.body.classList.add(...names), remove: (...names) => document.body.classList.remove(...names) },
+    keyboardEvents: typeof window === 'undefined' ? undefined : window,
   };
 }
 
-export function useDetailSplitter(options: DetailSplitterInteractionOptions): DetailSplitterHandlers {
+export function useDetailSplitter(options: DetailSplitterInteractionOptions): DetailSplitterHandlers & Pick<DetailSplitterInteraction, 'dispose'> {
   const optionsRef = useRef(options);
   useLayoutEffect(() => {
     optionsRef.current = options;
@@ -172,6 +199,8 @@ export function useDetailSplitter(options: DetailSplitterInteractionOptions): De
   const interactionRef = useRef<DetailSplitterInteraction | undefined>(undefined);
   if (interactionRef.current === undefined) {
     interactionRef.current = createDetailSplitterInteraction({
+      direction: options.direction, bodyClassName: options.bodyClassName, captureEscape: options.captureEscape,
+      clampWidth: (width, containerWidth) => (optionsRef.current.clampWidth ?? clampDetailWidth)(width, containerWidth),
       readContainerWidth: () => optionsRef.current.readContainerWidth(),
       readPointerStartWidth: () => optionsRef.current.readPointerStartWidth(),
       readKeyboardStartWidth: () => optionsRef.current.readKeyboardStartWidth(),

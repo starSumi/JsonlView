@@ -5,4 +5,31 @@
   background: var(--vscode-editor-background);
   font-size: var(--vscode-font-size, 13px);
   letter-spacing: 0;
+
+  --jv-json-key: var(
+    --vscode-symbolIcon-propertyForeground,
+    var(--vscode-textLink-foreground, var(--vscode-editor-foreground))
+  );
+  --jv-json-string: color-mix(
+    in srgb,
+    var(--vscode-symbolIcon-stringForeground, var(--vscode-editor-foreground)) 78%,
+    var(--vscode-editor-foreground)
+  );
+  --jv-json-number: var(
+    --vscode-symbolIcon-numberForeground,
+    var(--vscode-charts-green, var(--vscode-editor-foreground))
+  );
+  --jv-json-boolean: var(
+    --vscode-symbolIcon-booleanForeground,
+    var(--vscode-charts-blue, var(--vscode-editor-foreground))
+  );
+  --jv-json-null: var(
+    --vscode-symbolIcon-nullForeground,
+    var(--vscode-descriptionForeground, var(--vscode-editor-foreground))
+  );
+  --jv-json-punctuation: color-mix(
+    in srgb,
+    var(--vscode-editor-foreground) 52%,
+    transparent
+  );
 }

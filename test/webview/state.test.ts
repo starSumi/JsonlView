@@ -12,6 +12,21 @@ import {
 } from '../../src/webview/state';
 
 describe('persisted table query migration', () => {
+  it('restores explicit template mode without reinterpreting a legacy literal query', () => {
+    const query = 'text("error")';
+    expect(createInitialState({ query }).queryMode).toBe('text');
+    const state = workspaceReducer(createInitialState(), { type: 'SET_QUERY', query, queryMode: 'template' });
+    const restored = createInitialState(toPersistedState(state));
+    expect(restored.query).toBe(query);
+    expect(restored.queryMode).toBe('template');
+    expect(workspaceReducer(state, { type: 'SET_QUERY', query }).queryMode).toBe('text');
+  });
+
+  it('fails closed to literal mode for an unknown persisted mode', () => {
+    const old = { query: 'text("error")', queryMode: 'sql' } as unknown as PersistedWorkspaceState;
+    expect(createInitialState(old).queryMode).toBe('text');
+  });
+
   it('keeps legacy conversation state writable but restores the supported table view', () => {
     const initial = createInitialState({ query: 'answer', followMode: true, sortDirection: 'desc' });
     const next = workspaceReducer(initial, { type: 'SET_DISPLAY_MODE', mode: 'conversation' });
@@ -698,7 +713,7 @@ describe('workspace reducer', () => {
     expect(state.rebuildDetail?.ref.ordinal).toBe('2');
   });
 
-  it('keeps transient non-follow detail mounted when recovery publishes a generation', () => {
+  it.each(['g2', 'g3'])('keeps transient non-follow detail mounted through recovery to %s', (generation) => {
     let state = createInitialState();
     state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('OPENED', summary) });
     state = workspaceReducer(state, {
@@ -729,11 +744,26 @@ describe('workspace reducer', () => {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2 },
     });
+    if (generation === 'g3') {
+      const laterSummary = {
+        ...nextSummary,
+        snapshot: { ...nextSummary.snapshot, generation, epoch: 3, sizeBytes: '16384' },
+      };
+      state = workspaceReducer(state, {
+        type: 'MESSAGE_RECEIVED',
+        message: { ...envelope('OPENED', laterSummary), generation, epoch: 3 },
+      });
+    }
+    const reboundRef = { ...oldDetail.ref, generation };
     expect(state.selectedOrdinal).toBe('2');
+    expect(state.selectedRef).toEqual(reboundRef);
+    expect(state.rebuildSelection?.ref).toEqual(reboundRef);
+    expect(state.rebuildDetail?.ref).toEqual(reboundRef);
     expect(state.detail).toEqual(oldDetail);
+    expect(state.detailOpen).toBe(true);
     expect(state.detailStale).toBe(true);
 
-    const refreshedRows = rows.map((row) => ({ ...row, ref: { ...row.ref, generation: 'g2' } }));
+    const refreshedRows = rows.map((row) => ({ ...row, ref: { ...row.ref, generation } }));
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: {
@@ -741,7 +771,7 @@ describe('workspace reducer', () => {
           rows: refreshedRows, columns: [], anchorOrdinal: '1', hasBefore: false, hasAfter: false,
           indexedRecords: '3', totalRecords: '3',
         }),
-        generation: 'g2',
+        generation,
       },
     });
     expect(state.selectedOrdinal).toBe('2');

@@ -1,0 +1,209 @@
+.operations-console {
+  gap: 12px;
+}
+
+.operations-console__navigation {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  gap: 4px;
+  overflow-y: auto;
+}
+
+.operations-console__navigation [role='tab'] {
+  min-height: 30px;
+  padding: 4px 8px;
+  border: 0;
+  border-inline-start: 2px solid transparent;
+  text-align: start;
+  color: var(--vscode-descriptionForeground);
+  background: transparent;
+  cursor: pointer;
+}
+
+.operations-console__navigation [role='tab'][aria-selected='true'] {
+  border-inline-start-color: var(--vscode-tab-activeBorderTop, var(--vscode-focusBorder));
+  color: var(--vscode-editor-foreground);
+}
+
+.operations-console__navigation [role='tab']:focus-visible,
+.operations-console__setting:focus-within {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: 1px;
+}
+
+.operations-console__panel {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.operations-console__panel[hidden] {
+  display: none;
+}
+
+.operations-console__card {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  border: 1px solid var(--vscode-panel-border);
+  border-radius: 3px;
+  background: var(--vscode-editorWidget-background, var(--vscode-editor-background));
+}
+
+.operations-console__card h3,
+.operations-console__setting h4,
+.operations-console__card p,
+.operations-console__list,
+.operations-console__facts,
+.operations-console__scopes {
+  margin: 0;
+}
+
+.operations-console__card h3 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+}
+
+.operations-console__lead,
+.operations-console__note {
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  line-height: 1.45;
+}
+
+.operations-console__facts,
+.operations-console__scopes {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 6px;
+}
+
+.operations-console__fact {
+  display: flex;
+  min-width: 0;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+  padding-block: 4px;
+}
+
+.operations-console__fact dt {
+  color: var(--vscode-descriptionForeground);
+  overflow-wrap: anywhere;
+}
+
+.operations-console__fact dd {
+  margin: 0;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.operations-console__list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding-inline-start: 18px;
+  line-height: 1.45;
+}
+
+.operations-console__notice,
+.operations-console__status {
+  display: flex;
+  align-items: flex-start;
+  gap: 7px;
+  margin: 0;
+  padding: 8px;
+  border: 1px solid var(--vscode-panel-border);
+  color: var(--vscode-descriptionForeground);
+  line-height: 1.45;
+}
+
+.operations-console__status {
+  flex-wrap: wrap;
+  justify-content: space-between;
+}
+
+.operations-console__setting {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 5px;
+  padding-block: 8px;
+  border-bottom: 1px solid var(--vscode-panel-border);
+}
+
+.operations-console__settings {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+}
+
+.operations-console__setting h4 {
+  font-size: 11px;
+}
+
+.operations-console__setting > p {
+  color: var(--vscode-descriptionForeground);
+  font-size: 11px;
+  line-height: 1.4;
+}
+
+.operations-console__ownership > summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  cursor: pointer;
+}
+
+.operations-console__ownership[open] > summary {
+  margin-bottom: 2px;
+}
+
+@media (max-width: 240px) {
+  .operations-console__fact {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 2px;
+  }
+
+  .operations-console__fact dd {
+    text-align: left;
+  }
+}
+
+@media (forced-colors: active) {
+  .operations-console__card,
+  .operations-console__fact,
+  .operations-console__notice,
+  .operations-console__status {
+    border-color: CanvasText;
+  }
+
+  .operations-console__navigation [role='tab'][aria-selected='true'] {
+    border-inline-start-color: Highlight;
+  }
+
+  .operations-console__navigation [role='tab']:focus-visible,
+  .operations-console__setting:focus-within {
+    outline-color: Highlight;
+  }
+}
+
+.operations-console__heading {
+  margin: 0;
+  font-size: 14px;
+}
+
+.operations-console__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 7px;
+}

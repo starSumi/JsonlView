@@ -11,6 +11,7 @@ const host = vi.hoisted(() => ({
   from: (parts: object) => ({ authority: '', fragment: '', ...parts }),
 }));
 vi.mock('vscode', () => ({
+  TabInputCustom: class TabInputCustom { constructor(readonly uri: unknown, readonly viewType: string) {} },
   Uri: { from: host.from, joinPath: () => ({ path: '/extension/dist' }) },
   workspace: {
     getConfiguration: () => ({ get: () => 100 }),
@@ -26,7 +27,11 @@ vi.mock('vscode', () => ({
       return document;
     },
   },
-  window: { showTextDocument: host.show, showWarningMessage: vi.fn() },
+  window: { showTextDocument: host.show, showWarningMessage: vi.fn(),
+    tabGroups: { activeTabGroup: { activeTab: undefined, viewColumn: 1 },
+      onDidChangeTabs: () => ({ dispose() {} }), onDidChangeTabGroups: () => ({ dispose() {} }),
+    },
+  },
 }));
 vi.mock('../../src/extension/webview-html', () => ({ getWebviewHtml: () => '<html>ready</html>' }));
 import { JsonlViewProvider } from '../../src/extension/extension';
@@ -48,6 +53,8 @@ describe('native record-text production route', () => {
       uri: { toString: () => pathToFileURL(path).href }, session,
       get hasPanels() { return hasPanels; },
       addPanel: () => ({ dispose() { hasPanels = false; } }),
+      initialSessionNavigation: () => undefined,
+      onPendingReveal: () => ({ dispose() {} }),
     };
     const provider = new JsonlViewProvider({ extensionUri: {}, globalState: { get: () => 'asc' }, subscriptions: registrations } as never,
       { take: () => undefined } as never, () => undefined, undefined);

@@ -1,14 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
+import { JsonlEngineError } from '../../src/engine';
 import { DocumentController, type JsonlSessionPort, type MessageChannel } from '../../src/extension/document-controller';
+import { readOperationsConfiguration } from '../../src/extension/operations-configuration';
 import { DocumentGraphController } from '../../src/extension/document-graph';
 import type { ObservabilityEvent } from '../../src/extension/observability/observability-contract';
 import { lineageEvidence, lineageRow } from '../support/lineage-fixtures';
+import { OpsStore } from '../../src/extension/mcp/ops-store';
+import type { StudioMcpReply, StudioMcpRequest } from '../../src/shared/contracts/studio-mcp';
+import { STUDIO_MCP_ACTIONS } from '../../src/shared/contracts/studio-mcp';
+import type { StudioSessionsReply } from '../../src/shared/contracts/studio-sessions';
+import { validateWebviewRequest } from '../../src/shared/contracts/webview-request';
+import { VsCodeMessageClient } from '../../src/webview/protocol-client';
 import {
   PROTOCOL_VERSION,
   type ColumnSpec,
   type DocumentSummary,
   type ExtensionMessage,
   type RowPage,
+  type WebviewRequest,
 } from '../../src/shared/types';
 
 function summary(): DocumentSummary {
@@ -107,7 +116,418 @@ function queryDeferred<T>() {
   return { promise, resolve, reject };
 }
 
+describe('Operations document-owned requests', () => {
+  it('round trips the real client read and refuses duplicate IDs and stale epochs before inspection', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const sent: WebviewRequest[] = []; const replies: ExtensionMessage[] = [];
+    const client = new VsCodeMessageClient({ postMessage(message) { sent.push(message); } }, value.snapshot);
+    const hook = vi.fn(() => readOperationsConfiguration(() => undefined));
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onReadOperationsConfiguration: hook });
+    try {
+      const pending = client.send('GET_OPERATIONS_CONFIGURATION', { version: 1 });
+      const wire = sent[0]!;
+      expect(validateWebviewRequest(wire).ok).toBe(true);
+      await controller.handleMessage({ ...wire, epoch: 2 });
+      await controller.handleMessage({ ...wire, epoch: undefined });
+      expect(hook).not.toHaveBeenCalled();
+      await controller.handleMessage(wire);
+      expect(hook).toHaveBeenCalledOnce();
+      const reply = replies.find(message => message.type === 'OPERATIONS_CONFIGURATION');
+      expect(reply).toMatchObject({ requestId: pending.id, epoch: 3, delivery: 'reply' });
+      expect(client.accept(reply)?.type).toBe('OPERATIONS_CONFIGURATION');
+      await controller.handleMessage(wire);
+      expect(hook).toHaveBeenCalledOnce();
+      expect(replies.at(-1)).toMatchObject({ type: 'ERROR', payload: { code: 'OPERATIONS_ADMISSION_REFUSED' } });
+    } finally { controller.dispose(); }
+  });
+
+  it('aborts only the exact pending read and suppresses its eventual result', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const sent: WebviewRequest[] = []; const replies: ExtensionMessage[] = [];
+    const client = new VsCodeMessageClient({ postMessage(message) { sent.push(message); } }, value.snapshot);
+    const done = queryDeferred<ReturnType<typeof readOperationsConfiguration>>();
+    let signal: AbortSignal | undefined;
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onReadOperationsConfiguration: current => { signal = current; return done.promise; } });
+    try {
+      const pending = client.send('GET_OPERATIONS_CONFIGURATION', { version: 1 });
+      const running = controller.handleMessage(sent[0]);
+      expect(signal?.aborted).toBe(false);
+      client.cancelRequest(pending.id);
+      await controller.handleMessage(sent.at(-1));
+      expect(signal?.aborted).toBe(true);
+      done.resolve(readOperationsConfiguration(() => undefined));
+      await running;
+      expect(replies.filter(message => message.type === 'OPERATIONS_CONFIGURATION')).toEqual([]);
+    } finally { controller.dispose(); }
+  });
+
+  it('suppresses a completed inspection after the accepted document lifecycle advances', async () => {
+    let value = summary(); value.snapshot.epoch = 3;
+    const sent: WebviewRequest[] = []; const replies: ExtensionMessage[] = [];
+    const client = new VsCodeMessageClient({ postMessage(message) { sent.push(message); } }, value.snapshot);
+    const done = queryDeferred<ReturnType<typeof readOperationsConfiguration>>();
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onReadOperationsConfiguration: () => done.promise });
+    try {
+      client.send('GET_OPERATIONS_CONFIGURATION', { version: 1 });
+      const running = controller.handleMessage(sent[0]);
+      value = { ...value, snapshot: { ...value.snapshot, epoch: 4 } };
+      done.resolve(readOperationsConfiguration(() => undefined));
+      await running;
+      expect(replies).toEqual([]);
+    } finally { controller.dispose(); }
+  });
+
+  it('returns a fixed safe failure without exposing a thrown settings error', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const sent: WebviewRequest[] = []; const replies: ExtensionMessage[] = [];
+    const client = new VsCodeMessageClient({ postMessage(message) { sent.push(message); } }, value.snapshot);
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onReadOperationsConfiguration: () => { throw new Error('synthetic-private-setting'); } });
+    try {
+      client.send('GET_OPERATIONS_CONFIGURATION', { version: 1 });
+      await controller.handleMessage(sent[0]);
+      expect(replies).toHaveLength(1);
+      expect(replies[0]).toMatchObject({ type: 'ERROR', payload: {
+        code: 'OPERATIONS_READ_FAILED', message: 'Configuration is unavailable for this reader.',
+      } });
+      expect(JSON.stringify(replies)).not.toContain('synthetic-private-setting');
+    } finally { controller.dispose(); }
+  });
+});
+
 describe('request admission side effects', () => {
+  it.each(STUDIO_MCP_ACTIONS)('round trips the real client %s envelope through validation and the document hook', async action => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const sent: WebviewRequest[] = []; const replies: ExtensionMessage[] = [];
+    const client = new VsCodeMessageClient({ postMessage: message => { sent.push(message); } },
+      { documentId: 'document', generation: 'generation', epoch: 3 });
+    const hook = vi.fn(async (payload: StudioMcpRequest): Promise<StudioMcpReply> => {
+      const common = { version: 1 as const, outcome: 'accepted' as const, snapshot: new OpsStore().snapshot(),
+        access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } };
+      return payload.action === 'detail' ? { ...common, action: 'detail', localEventId: payload.localEventId, event: null }
+        : { ...common, action: payload.action };
+    });
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onStudioMcpRequest: hook });
+    try {
+      client.send('STUDIO_MCP_REQUEST', action === 'detail'
+        ? { version: 1, action, revision: 0, localEventId: 'event-1' } : { version: 1, action });
+      const wire = sent[0]!;
+      expect(validateWebviewRequest(wire).ok).toBe(true);
+      for (const invalid of [{ ...wire, direction: undefined }, { ...wire, direction: 'host-to-webview' },
+        { ...wire, path: 'synthetic' }, { ...wire, requestId: '' }, { ...wire, requestId: 'x'.repeat(129) },
+        { ...wire, payload: { ...wire.payload, path: 'synthetic' } }]) {
+        expect(validateWebviewRequest(invalid).ok).toBe(false);
+        await controller.handleMessage(invalid);
+      }
+      expect(hook).not.toHaveBeenCalled();
+      await controller.handleMessage(wire);
+      expect(hook).toHaveBeenCalledExactlyOnceWith(wire.payload, expect.any(AbortSignal), expect.any(Function));
+      expect(client.accept(replies.find(reply => reply.type === 'STUDIO_MCP_RESULT'))).toMatchObject({ payload: { action } });
+      await controller.handleMessage(wire);
+      expect(hook).toHaveBeenCalledOnce();
+    } finally { controller.dispose(); }
+  });
+
+  it('cancels a real client action through the document signal and suppresses its late hook reply', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const sent: WebviewRequest[] = []; const replies: ExtensionMessage[] = [];
+    const done = queryDeferred<StudioMcpReply>(); let signal: AbortSignal | undefined;
+    const client = new VsCodeMessageClient({ postMessage: message => { sent.push(message); } },
+      { documentId: 'document', generation: 'generation', epoch: 3 });
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onStudioMcpRequest: async (_payload, acquired) => { signal = acquired; return done.promise; } });
+    try {
+      const request = client.send('STUDIO_MCP_REQUEST', { version: 1, action: 'grant' });
+      const pending = controller.handleMessage(sent[0]);
+      expect(signal?.aborted).toBe(false);
+      expect(client.cancel('mcp-action')).toEqual([request.id]);
+      expect(validateWebviewRequest(sent[1]).ok).toBe(true);
+      await controller.handleMessage(sent[1]);
+      expect(signal?.aborted).toBe(true);
+      done.resolve({ version: 1, action: 'grant', outcome: 'accepted', snapshot: new OpsStore().snapshot(),
+        access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } });
+      await pending;
+      expect(replies.some(reply => reply.type === 'STUDIO_MCP_RESULT')).toBe(false);
+      expect(client.hasPending('mcp-action')).toBe(false);
+    } finally { controller.dispose(); }
+  });
+
+  it('admits the typed MCP bridge once and keeps observation cancellation separate from native grant ownership', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const grant = queryDeferred<StudioMcpReply>();
+    const signals = new Map<string, AbortSignal>(); const messages: ExtensionMessage[] = [];
+    const settlement = (action: Exclude<StudioMcpRequest['action'], 'detail'>): StudioMcpReply => ({ version: 1, action, outcome: 'accepted',
+      snapshot: new OpsStore().snapshot(), access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } });
+    const hook = vi.fn(async (action: StudioMcpRequest, signal: AbortSignal, current: () => boolean) => {
+      signals.set(action.action, signal); expect(current()).toBe(true);
+      return action.action === 'grant' ? grant.promise : settlement('refresh');
+    });
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { messages.push(message); return true; },
+    }, { onStudioMcpRequest: hook });
+    const action = { ...request('STUDIO_MCP_REQUEST', { version: 1, action: 'grant' }, 'grant'), direction: 'webview-to-host', delivery: 'request', epoch: 3 };
+    const pending = controller.handleMessage(action);
+    await controller.handleMessage(action);
+    await controller.handleMessage({ ...action, requestId: 'refresh', payload: { version: 1, action: 'refresh' } });
+    expect(hook).toHaveBeenCalledTimes(2);
+    expect(signals.get('grant')?.aborted).toBe(false);
+    grant.resolve(settlement('grant')); await pending;
+    await controller.handleMessage(action);
+    expect(hook).toHaveBeenCalledTimes(2);
+    expect(messages.filter(message => message.type === 'STUDIO_MCP_RESULT')).toHaveLength(2);
+    controller.dispose();
+  });
+
+  it.each(['cancel', 'dispose', 'epoch', 'generation'] as const)('suppresses a late MCP grant reply after %s', async change => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const done = queryDeferred<StudioMcpReply>(); const messages: ExtensionMessage[] = [];
+    let signal: AbortSignal | undefined; let current: (() => boolean) | undefined;
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { messages.push(message); return true; },
+    }, { onStudioMcpRequest: async (_request, acquired, live) => { signal = acquired; current = live; return done.promise; } });
+    const action = { ...request('STUDIO_MCP_REQUEST', { version: 1, action: 'grant' }, 'grant'), direction: 'webview-to-host', delivery: 'request', epoch: 3 };
+    const pending = controller.handleMessage(action);
+    if (change === 'cancel') await controller.handleMessage(request('CANCEL', { targetRequestId: 'grant' }));
+    if (change === 'dispose') controller.dispose();
+    if (change === 'epoch') value.snapshot.epoch = 4;
+    if (change === 'generation') value.snapshot.generation = 'next';
+    expect(current?.()).toBe(false);
+    done.resolve({ version: 1, action: 'grant', outcome: 'accepted', snapshot: new OpsStore().snapshot(),
+      access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } });
+    await pending;
+    expect(messages.some(message => message.type === 'STUDIO_MCP_RESULT')).toBe(false);
+    if (change === 'cancel' || change === 'dispose') expect(signal?.aborted).toBe(true);
+    controller.dispose();
+  });
+
+  it('refuses MCP stale identity, missing epoch, unknown fields and mismatched reply ownership before delivery', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const hook = vi.fn(async (): Promise<StudioMcpReply> => ({ version: 1, action: 'revoke', outcome: 'accepted', snapshot: new OpsStore().snapshot(),
+      access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } }));
+    const messages: ExtensionMessage[] = [];
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, { postMessage: async message => { messages.push(message); return true; } }, { onStudioMcpRequest: hook });
+    const action = { ...request('STUDIO_MCP_REQUEST', { version: 1, action: 'snapshot' }), direction: 'webview-to-host', delivery: 'request', epoch: 3 };
+    for (const invalid of [{ ...action, epoch: 2 }, { ...action, generation: 'old' }, { ...action, documentId: 'other' },
+      { ...action, epoch: undefined }, { ...action, payload: { version: 1, action: 'snapshot', args: {} } }, { ...action, token: 'synthetic' }]) {
+      await controller.handleMessage(invalid);
+    }
+    expect(hook).not.toHaveBeenCalled();
+    await controller.handleMessage(action);
+    expect(hook).toHaveBeenCalledOnce();
+    expect(messages.some(message => message.type === 'STUDIO_MCP_RESULT')).toBe(false);
+    controller.dispose();
+  });
+  it('confirms a material receipt only after successful delivery and rejects a completed duplicate', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const delivered = queryDeferred<boolean>();
+    const reply = { materialProtocolVersion: 1, type: 'operation', operationId: '12345678-1234-4234-9234-123456789abc',
+      state: 'verified', receiptId: '12345678-1234-4234-9234-123456789abc' } as const;
+    const onMaterialRequest = vi.fn(async () => reply);
+    const onMaterialDelivered = vi.fn();
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => message.type === 'MATERIAL_RESULT' ? delivered.promise : true,
+    }, { onMaterialRequest, onMaterialDelivered });
+    const action = { ...request('MATERIAL_SAVE_AS', { materialProtocolVersion: 1, type: 'save-as',
+      selected: { materialId: reply.operationId, expectedRevision: '1' } }, 'material'), epoch: 3 };
+    const pending = controller.handleMessage(action);
+    await vi.waitFor(() => expect(onMaterialRequest).toHaveBeenCalledTimes(1));
+    expect(onMaterialDelivered).not.toHaveBeenCalled();
+    delivered.resolve(true); await pending;
+    expect(onMaterialDelivered).toHaveBeenCalledWith(reply);
+    await controller.handleMessage(action);
+    expect(onMaterialRequest).toHaveBeenCalledTimes(1);
+    controller.dispose();
+  });
+
+  it.each(['cancel', 'dispose', 'epoch', 'generation', 'delivery-failed'] as const)('suppresses material delivery proof after %s', async change => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const result = queryDeferred<import('../../src/shared/contracts/material-wire').MaterialWireReply>();
+    const messages: ExtensionMessage[] = [];
+    const onMaterialDelivered = vi.fn();
+    let signal: AbortSignal | undefined;
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { messages.push(message); return change !== 'delivery-failed'; },
+    }, { onMaterialRequest: async (_request, currentSignal) => { signal = currentSignal; return result.promise; }, onMaterialDelivered });
+    const pending = controller.handleMessage({ ...request('MATERIAL_INSPECT', { materialProtocolVersion: 1, type: 'inspect',
+      operationId: '12345678-1234-4234-9234-123456789abc' }, 'material'), epoch: 3 });
+    if (change === 'cancel') await controller.handleMessage(request('CANCEL', { targetRequestId: 'material' }));
+    if (change === 'dispose') controller.dispose();
+    if (change === 'epoch') value.snapshot.epoch = 4;
+    if (change === 'generation') value.snapshot.generation = 'new-generation';
+    result.resolve({ materialProtocolVersion: 1, type: 'operation', operationId: '12345678-1234-4234-9234-123456789abc', state: 'cancelled' });
+    await pending;
+    expect(onMaterialDelivered).not.toHaveBeenCalled();
+    if (change !== 'delivery-failed') expect(messages.filter(message => message.type === 'MATERIAL_RESULT')).toHaveLength(0);
+    if (change === 'cancel' || change === 'dispose') expect(signal?.aborted).toBe(true);
+    controller.dispose();
+  });
+
+  it('keeps Sessions attention and direct-open actions independent from cached list cancellation', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const listing = queryDeferred<import('../../src/shared/contracts/studio-sessions').StudioSessionsReply>();
+    const signals = new Map<string, AbortSignal>();
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, { postMessage: async () => true }, {
+      onSessionsRequest: async (action, signal) => {
+        signals.set(action.type, signal);
+        return action.type === 'list' ? listing.promise : { version: 1, revision: action.revision, type: 'done', outcome: 'accepted' };
+      },
+    });
+    const scope = { provider: 'codex', sourceId: 'synthetic', sort: 'activity' };
+    const pending = controller.handleMessage({ ...request('SESSIONS_REQUEST', { version: 1, revision: 1, scope, type: 'list' }, 'list'), epoch: 3 });
+    await controller.handleMessage({ ...request('SESSIONS_REQUEST', { version: 1, revision: 1, scope, type: 'attention', active: true }, 'attention'), epoch: 3 });
+    await controller.handleMessage({ ...request('SESSIONS_REQUEST', { version: 1, revision: 1, scope, type: 'open',
+      selected: { sourceId: 'synthetic', generation: 'g', nativeId: 'row' } }, 'open'), epoch: 3 });
+    expect(signals.get('list')?.aborted).toBe(false);
+    listing.resolve({ version: 1, revision: 1, type: 'page', enabled: true, sources: [], rows: [] });
+    await pending; controller.dispose();
+  });
+
+  it('keeps overlapping Sessions read projections and a native action independently admitted', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const replies: ExtensionMessage[] = [];
+    const signals: AbortSignal[] = [];
+    const gates = Array.from({ length: 4 }, () => queryDeferred<StudioSessionsReply>());
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onSessionsRequest: async (_action, signal) => {
+      const index = signals.length; signals.push(signal); return gates[index]!.promise;
+    } });
+    const scope = { provider: 'all', sort: 'activity' };
+    const work = ['connect', 'collections-list', 'collections-list', 'previews-list'].map((type, index) =>
+      controller.handleMessage({ ...request('SESSIONS_REQUEST', { version: 1, revision: 1, scope, type,
+        ...(type === 'connect' ? { providerId: 'codex', operationId: '11111111-1111-4111-8111-111111111111' } : {}) }, `projection-${index}`), epoch: 3 }));
+    try {
+      // Real DocumentController -> RequestRegistry -> CancellationRegistry.startLatest.
+      expect(signals).toHaveLength(4);
+      expect(signals.map(signal => signal.aborted)).toEqual([false, false, false, false]);
+    } finally {
+      for (const gate of gates) gate.resolve({ version: 1, revision: 1, type: 'done', outcome: 'cancelled' });
+      await Promise.all(work); controller.dispose();
+    }
+    expect(replies.filter(reply => reply.type === 'SESSIONS_RESULT')).toHaveLength(4);
+  });
+
+  it.each(['cancel', 'dispose', 'epoch', 'generation'] as const)('fences independent Sessions read replies after %s', async change => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const replies: ExtensionMessage[] = []; const signals: AbortSignal[] = [];
+    const gates = Array.from({ length: 3 }, () => queryDeferred<StudioSessionsReply>());
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async message => { replies.push(message); return true; },
+    }, { onSessionsRequest: async (_action, signal) => {
+      const index = signals.length; signals.push(signal); return gates[index]!.promise;
+    } });
+    const work = ['collections-list', 'collections-list', 'previews-list'].map((type, index) => controller.handleMessage({
+      ...request('SESSIONS_REQUEST', { version: 1, revision: 1, scope: { provider: 'all', sort: 'activity' }, type }, `read-${index}`), epoch: 3,
+    }));
+    try {
+      if (change === 'cancel') {
+        await controller.handleMessage(request('CANCEL', { targetRequestId: 'read-1' }));
+        expect(signals.map(signal => signal.aborted)).toEqual([false, true, false]);
+      } else if (change === 'dispose') {
+        controller.dispose(); expect(signals.every(signal => signal.aborted)).toBe(true);
+      } else if (change === 'epoch') value.snapshot.epoch = 4;
+      else value.snapshot.generation = 'replacement';
+    } finally {
+      for (const gate of gates) gate.resolve({ version: 1, revision: 1, type: 'done', outcome: 'cancelled' });
+      await Promise.all(work); controller.dispose();
+    }
+    expect(replies.filter(reply => reply.type === 'SESSIONS_RESULT').map(reply => reply.requestId))
+      .toEqual(change === 'cancel' ? ['read-0', 'read-2'] : []);
+  });
+
+  it('registers Studio cancellation before effects and rejects duplicate action IDs after completion', async () => {
+    const result = queryDeferred<import('../../src/shared/contracts/intake').IntakeStatusReply>();
+    let signal: AbortSignal | undefined;
+    const onStudioIntake = vi.fn(async (_message, actionSignal: AbortSignal, current: () => boolean) => {
+      signal = actionSignal;
+      expect(current()).toBe(true);
+      return result.promise;
+    });
+    const messages: ExtensionMessage[] = [];
+    const controller = new DocumentController(fakeSession(), { postMessage: async (message) => { messages.push(message); return true; } }, { onStudioIntake });
+    const intake = request('STUDIO_INTAKE', { intakeProtocolVersion: 1, type: 'pick-files' }, 'intake');
+    const pending = controller.handleMessage(intake);
+    await controller.handleMessage(intake);
+    expect(onStudioIntake).toHaveBeenCalledTimes(1);
+    expect(signal?.aborted).toBe(false);
+    result.resolve({ intakeProtocolVersion: 1, type: 'status', state: 'success', text: 'Opened.' });
+    await pending;
+    await controller.handleMessage(intake);
+    expect(onStudioIntake).toHaveBeenCalledTimes(1);
+    expect(messages.filter((message) => message.type === 'STUDIO_INTAKE_RESULT')).toHaveLength(1);
+    controller.dispose();
+  });
+
+  it('supersedes Studio actions independently from an active row request', async () => {
+    const intakeResult = queryDeferred<import('../../src/shared/contracts/intake').IntakeStatusReply>();
+    const rowResult = queryDeferred<RowPage>();
+    let intakeSignal: AbortSignal | undefined;
+    let rowSignal: AbortSignal | undefined;
+    const messages: ExtensionMessage[] = [];
+    const controller = new DocumentController({ ...fakeSession(), getRows: async (_request, signal) => {
+      rowSignal = signal;
+      return rowResult.promise;
+    } }, { postMessage: async (message) => { messages.push(message); return true; } }, {
+      onStudioIntake: async (_message, signal) => { intakeSignal = signal; return intakeResult.promise; },
+      onStudioConnect: async () => ({ intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Finished.' }),
+    });
+    const rows = controller.handleMessage(request('GET_ROWS', { limit: 1 }, 'rows'));
+    const intake = controller.handleMessage(request('STUDIO_INTAKE', { intakeProtocolVersion: 1, type: 'pick-files' }, 'old-intake'));
+    await controller.handleMessage(request('STUDIO_CONNECT', {}, 'new-connect'));
+    expect(intakeSignal?.aborted).toBe(true);
+    expect(rowSignal?.aborted).toBe(false);
+    intakeResult.resolve({ intakeProtocolVersion: 1, type: 'status', state: 'success', text: 'Stale.' });
+    await intake;
+    rowResult.resolve(await fakeSession().getRows({ limit: 1 }, new AbortController().signal));
+    await rows;
+    expect(messages.filter((message) => message.type === 'STUDIO_INTAKE_RESULT').map((message) => message.requestId)).toEqual(['new-connect']);
+    expect(messages.some((message) => message.type === 'ROWS' && message.requestId === 'rows')).toBe(true);
+    controller.dispose();
+  });
+
+  it.each(['cancel', 'dispose', 'epoch', 'generation'] as const)('suppresses a late Studio result after %s', async (change) => {
+    const result = queryDeferred<import('../../src/shared/contracts/intake').IntakeStatusReply>();
+    const value = summary(); value.snapshot.epoch = 3;
+    let current: (() => boolean) | undefined;
+    let signal: AbortSignal | undefined;
+    const messages: ExtensionMessage[] = [];
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, {
+      postMessage: async (message) => { messages.push(message); return true; },
+    }, { onStudioConnect: async (actionSignal, isCurrent) => { signal = actionSignal; current = isCurrent; return result.promise; } });
+    const pending = controller.handleMessage({ ...request('STUDIO_CONNECT', {}, 'connect'), epoch: 3 });
+    expect(current?.()).toBe(true);
+    if (change === 'cancel') await controller.handleMessage(request('CANCEL', { targetRequestId: 'connect' }));
+    if (change === 'dispose') controller.dispose();
+    if (change === 'epoch') value.snapshot.epoch = 4;
+    if (change === 'generation') value.snapshot.generation = 'new-generation';
+    expect(current?.()).toBe(false);
+    if (change === 'cancel' || change === 'dispose') expect(signal?.aborted).toBe(true);
+    result.resolve({ intakeProtocolVersion: 1, type: 'status', state: 'success', text: 'Late result.' });
+    await pending;
+    expect(messages.filter((message) => message.type === 'STUDIO_INTAKE_RESULT')).toEqual([]);
+    controller.dispose();
+  });
+
+  it('refuses omitted Studio epochs and wrong document IDs without invoking a picker', async () => {
+    const value = summary(); value.snapshot.epoch = 3;
+    const onStudioConnect = vi.fn();
+    const controller = new DocumentController({ ...fakeSession(), getSummary: () => value }, { postMessage: async () => true }, { onStudioConnect });
+    await controller.handleMessage(request('STUDIO_CONNECT'));
+    await controller.handleMessage({ ...request('STUDIO_CONNECT'), documentId: 'other', epoch: 3 });
+    expect(onStudioConnect).not.toHaveBeenCalled();
+    controller.dispose();
+  });
+
   it('keeps the admitted rebuild publishable after rejecting its duplicate id', async () => {
     const result = queryDeferred<DocumentSummary>();
     const rebuild = vi.fn(async () => result.promise);
@@ -752,7 +1172,7 @@ describe('document controller', () => {
     const session = {
       ...fakeSession(),
       getDetail: async () => {
-        throw Object.assign(new Error('The JSONL source has no stable baseline; rebuild after the writer settles.'), { code: 'SOURCE_CHANGED' });
+        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source has no stable baseline; rebuild after the writer settles.', { sourceUpdating: true });
       },
     };
     const controller = new DocumentController(session, {
@@ -1050,7 +1470,7 @@ describe('document controller', () => {
     const initial = summary();
     initial.snapshot.epoch = 1;
     const session = { ...fakeSession(), getSummary: () => initial, getRows: async () => {
-      throw Object.assign(new Error('source settling'), { code: 'UNEXPECTED_EOF' });
+      throw new JsonlEngineError('UNEXPECTED_EOF', 'source settling');
     } };
     const messages: ExtensionMessage[] = [];
     const controller = new DocumentController(session, { postMessage: async (message) => { messages.push(message); return true; } }, {
@@ -1060,6 +1480,30 @@ describe('document controller', () => {
     rowsRequest.epoch = 1;
     await controller.handleMessage(rowsRequest);
     expect(messages).toEqual([]);
+  });
+
+  it.each([true, false])('settles an initial snapshot mismatch with recovery published=%s', async (published) => {
+    const messages: ExtensionMessage[] = [];
+    const events: ObservabilityEvent[] = [];
+    const initial = summary();
+    const recover = vi.fn(async () => published);
+    const session = { ...fakeSession(), getSummary: () => initial, getRows: async () => {
+      throw new JsonlEngineError('SOURCE_CHANGED', 'private path and record details');
+    } };
+    const controller = new DocumentController(session, { postMessage: async (message) => { messages.push(message); return true; } }, {
+      onInitialSnapshotMismatch: recover,
+      onQueryOperation: (event) => { events.push(event); },
+    });
+
+    await controller.handleMessage(request('GET_ROWS', { limit: 100 }));
+
+    expect(recover).toHaveBeenCalledWith(initial.snapshot, expect.any(AbortSignal));
+    if (published) expect(messages).toEqual([]);
+    else expect(messages).toMatchObject([{ type: 'ERROR', payload: { code: 'SNAPSHOT_MISMATCH', recoverable: true } }]);
+    expect(events).toContainEqual(expect.objectContaining({ attributes: expect.objectContaining({
+      error_code: 'SOURCE_CHANGED', snapshot_recovery: published ? 'published' : 'not-published',
+    }) }));
+    expect(JSON.stringify({ messages, events })).not.toContain('private path');
   });
 
   it('honors a cancellation that arrives from the previous generation', async () => {

@@ -35,7 +35,7 @@ describe('navigator reveal protocol', () => {
     expect(client.accept(message)).toEqual(message);
     client.acknowledgeReveal(message, { anchorOrdinal: '42', renderedOrdinal: '42', outcome: 'shown' });
     expect(outbound).toEqual([{ protocolVersion: PROTOCOL_VERSION, type: 'REVEAL_ACK', documentId: 'doc-1', generation: 'g-1', epoch: 3,
-      delivery: 'reply', requestId: 'reveal-1', payload: { anchorOrdinal: '42', renderedOrdinal: '42', outcome: 'shown' } }]);
+      direction: 'webview-to-host', delivery: 'reply', requestId: 'reveal-1', payload: { anchorOrdinal: '42', renderedOrdinal: '42', outcome: 'shown' } }]);
     expect(client.hasPending('ready')).toBe(false);
     client.setSession({ documentId: 'doc-1', generation: 'g-2', epoch: 4 });
     client.acknowledgeReveal(message, { anchorOrdinal: '42', renderedOrdinal: '42', outcome: 'shown' });

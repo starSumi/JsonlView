@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { DocumentSummary, ExtensionMessage, WebviewRequest } from '../../src/shared/types';
 import { PROTOCOL_VERSION } from '../../src/shared/types';
 import { isExtensionMessage, VsCodeMessageClient, shouldAcceptMessage } from '../../src/webview/protocol-client';
+import { OpsStore } from '../../src/extension/mcp/ops-store';
 
 const summary: DocumentSummary = {
   snapshot: {
@@ -33,6 +34,22 @@ it('sends the native text action without retaining a one-way pending request', (
   expect(client.hasPending('ready')).toBe(false);
 });
 
+it('acknowledges current resource adoption without replacing READY or manufacturing a record reveal', () => {
+  const sent: WebviewRequest[] = [];
+  const client = new VsCodeMessageClient({ postMessage: value => { sent.push(value); } }, { documentId: 'doc', generation: 'g2', epoch: 2 });
+  const ready = client.send('READY', {});
+  const adoption = message('OPEN_EMBEDDED_SESSIONS', '', 'g2', { version: 1, intentId: 'resource-1', presentation: {
+    section: 'document', leftPaneWidth: 272, origin: { route: 'previews', previewId: '00000000-0000-4000-8000-000000000001' },
+  } }, 'broadcast');
+  client.acknowledgeStudioPresentation({ ...adoption, epoch: 1 });
+  expect(sent).toHaveLength(1);
+  client.acknowledgeStudioPresentation({ ...adoption, epoch: 2 });
+  expect(sent.at(-1)).toMatchObject({ type: 'STUDIO_PRESENTATION_ACK', documentId: 'doc', generation: 'g2', epoch: 2,
+    delivery: 'request', payload: { intentId: 'resource-1' } });
+  expect(sent.some(value => value.type === 'REVEAL_ACK')).toBe(false);
+  expect(client.cancel('ready')).toEqual([ready.id]);
+});
+
 function message<T extends ExtensionMessage['type']>(
   type: T,
   requestId: string,
@@ -52,6 +69,126 @@ function message<T extends ExtensionMessage['type']>(
 }
 
 describe('VS Code message client', () => {
+  it('correlates MCP action, exact identity and explicit direction before retiring the request', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const pending = client.send('STUDIO_MCP_REQUEST', { version: 1, action: 'grant' });
+    const result = { ...message('STUDIO_MCP_RESULT', pending.id, 'g2', { version: 1, action: 'grant', outcome: 'accepted',
+      snapshot: new OpsStore().snapshot(), access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } }), epoch: 3, direction: 'host-to-webview' };
+    for (const invalid of [{ ...result, epoch: 2 }, { ...result, epoch: undefined }, { ...result, direction: undefined },
+      { ...result, documentId: 'other' }, { ...result, generation: 'old' }, { ...result, payload: { ...result.payload, action: 'revoke' } },
+      { ...result, payload: { ...result.payload, snapshot: { ...result.payload.snapshot, path: 'synthetic' } } }, { ...result, token: 'synthetic' }]) {
+      expect(client.accept(invalid)).toBeUndefined();
+    }
+    expect(client.hasPending('mcp-action')).toBe(true);
+    expect(client.accept(result)).toEqual(result);
+    expect(client.hasPending('mcp-action')).toBe(false);
+    expect(client.accept(result)).toBeUndefined();
+  });
+
+  it('settles MCP detail revision gaps only with full resync and never lets refresh cancel grant or reader work', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    client.send('GET_ROWS', { limit: 1 }); client.send('STUDIO_MCP_REQUEST', { version: 1, action: 'grant' });
+    const detail = client.send('STUDIO_MCP_REQUEST', { version: 1, action: 'detail', revision: 4, localEventId: 'event-1' });
+    const reply = { ...message('STUDIO_MCP_RESULT', detail.id, 'g2', { version: 1, action: 'detail', localEventId: 'event-1', event: null,
+      outcome: 'evicted', snapshot: new OpsStore().snapshot(), access: { revision: 0, trusted: true, grantedCount: 0, contentEnabledCount: 0 } }), epoch: 3, direction: 'host-to-webview' };
+    expect(client.accept(reply)).toBeUndefined();
+    expect(client.accept({ ...reply, payload: { ...reply.payload, outcome: 'resync' } })).toBeDefined();
+    client.send('STUDIO_MCP_REQUEST', { version: 1, action: 'refresh' }); client.cancel('mcp-observation');
+    expect(client.hasPending('mcp-action')).toBe(true); expect(client.hasPending('rows')).toBe(true);
+    client.setSession({ documentId: 'doc', generation: 'new', epoch: 4 });
+    expect(client.hasPending('mcp-action')).toBe(false);
+    expect(client.accept(reply)).toBeUndefined();
+  });
+
+  it('opens SPA diagnostics only for an exact current Host broadcast', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const open = { ...message('OPEN_STUDIO_MCP', '', 'g2', { version: 1 }, 'broadcast'), direction: 'host-to-webview', epoch: 3 };
+    expect(client.accept(open)).toEqual(open);
+    for (const invalid of [{ ...open, epoch: 2 }, { ...open, generation: 'old' }, { ...open, direction: undefined },
+      { ...open, payload: { version: 1, drawer: 'arbitrary' } }, { ...open, delivery: 'reply', requestId: 'unknown' }]) expect(client.accept(invalid)).toBeUndefined();
+  });
+  it('accepts only fixed current-document MCP invalidations without completing pending query or grant work', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    client.send('GET_ROWS', { limit: 1 }); client.send('STUDIO_MCP_REQUEST', { version: 1, action: 'grant' });
+    const change = { ...message('STUDIO_MCP_CHANGED', '', 'g2', { version: 1, revision: 12 }, 'broadcast'), direction: 'host-to-webview', epoch: 3 };
+    expect(client.accept(change)).toEqual(change);
+    for (const invalid of [{ ...change, epoch: 2 }, { ...change, epoch: undefined }, { ...change, documentId: 'other' },
+      { ...change, generation: 'old' }, { ...change, direction: undefined }, { ...change, delivery: 'reply', requestId: 'unknown' },
+      { ...change, payload: { version: 1, revision: -1 } }, { ...change, payload: { version: 1, revision: 12, event: {} } },
+      { ...change, payload: { version: 1, revision: Number.MAX_SAFE_INTEGER + 1 } }]) expect(client.accept(invalid)).toBeUndefined();
+    expect(client.hasPending('rows')).toBe(true); expect(client.hasPending('mcp-action')).toBe(true);
+  });
+  it('correlates material action, operation identity and exact epoch before completing a request', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const operationId = '12345678-1234-4234-9234-123456789abc';
+    const action = client.send('MATERIAL_INSPECT', { materialProtocolVersion: 1, type: 'inspect', operationId });
+    const terminal = { ...message('MATERIAL_RESULT', action.id, 'g2', { materialProtocolVersion: 1, type: 'operation', operationId, state: 'cancelled' }), epoch: 3 };
+    expect(client.accept({ ...terminal, epoch: undefined })).toBeUndefined();
+    expect(client.accept({ ...terminal, epoch: 2 })).toBeUndefined();
+    expect(client.accept({ ...terminal, payload: { materialProtocolVersion: 1, type: 'opened' } })).toBeUndefined();
+    expect(client.accept({ ...terminal, payload: { ...terminal.payload, operationId: '22345678-1234-4234-9234-123456789abc' } })).toBeUndefined();
+    expect(client.hasPending('materials-action')).toBe(true);
+    expect(client.accept(terminal)).toEqual(terminal);
+    expect(client.hasPending('materials-action')).toBe(false);
+    expect(client.accept(terminal)).toBeUndefined();
+  });
+
+  it('cancels one Sessions projection without retiring independent reads or a native action', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const common = { version: 1, revision: 4, scope: { provider: 'all', sort: 'activity' } } as const;
+    const action = client.send('SESSIONS_REQUEST', { ...common, type: 'refresh' });
+    const collections = client.send('SESSIONS_REQUEST', { ...common, type: 'collections-list' });
+    const destinations = client.send('SESSIONS_REQUEST', { ...common, type: 'collections-list' }, { collectionDestination: true });
+    const previews = client.send('SESSIONS_REQUEST', { ...common, type: 'previews-list' });
+    expect(client.cancel('sessions-collections')).toEqual([collections.id]);
+    expect(client.hasPending('sessions-action')).toBe(true);
+    expect(client.hasPending('sessions-collection-destinations')).toBe(true);
+    expect(client.hasPending('sessions-previews')).toBe(true);
+    const terminal = (id: string) => ({ ...message('SESSIONS_RESULT', id, 'g2', { version: 1, revision: 4, type: 'done', outcome: 'cancelled' }), epoch: 3 });
+    expect(client.accept(terminal(collections.id))).toBeUndefined();
+    for (const id of [destinations.id, previews.id, action.id]) {
+      expect(client.accept({ ...terminal(id), epoch: 2 })).toBeUndefined();
+      expect(client.accept({ ...terminal(id), payload: { ...terminal(id).payload, revision: 3 } })).toBeUndefined();
+      expect(client.accept(terminal(id))).toBeDefined();
+      expect(client.accept(terminal(id))).toBeUndefined();
+    }
+    expect(client.hasPending('sessions-action')).toBe(false);
+    expect(client.hasPending('sessions-collection-destinations')).toBe(false);
+    expect(client.hasPending('sessions-previews')).toBe(false);
+  });
+
+  it('rejects an old Sessions revision without losing the pending current page', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const request = client.send('SESSIONS_REQUEST', { version: 1, revision: 4, scope: { provider: 'codex', sort: 'title' }, type: 'list' });
+    const page = { ...message('SESSIONS_RESULT', request.id, 'g2', { version: 1, revision: 4, type: 'page', enabled: true, sources: [], rows: [] }), epoch: 3 };
+    expect(client.accept({ ...page, payload: { ...page.payload, revision: 3 } })).toBeUndefined();
+    expect(client.hasPending('sessions')).toBe(true);
+    expect(client.accept(page)).toEqual(page);
+    expect(client.accept({ ...message('SESSIONS_CHANGED', '', 'g2', { version: 1 }, 'broadcast'), epoch: 2 })).toBeUndefined();
+  });
+
+  it('correlates Studio status independently of handshake and rows and cancels only Studio work', () => {
+    const sent: WebviewRequest[] = [];
+    const client = new VsCodeMessageClient({ postMessage: (value) => { sent.push(value); } }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const ready = client.send('READY', {});
+    const rows = client.send('GET_ROWS', { limit: 1 });
+    const studio = client.send('STUDIO_INTAKE', { intakeProtocolVersion: 1, type: 'pick-files' });
+    const status = { ...message('STUDIO_INTAKE_RESULT', studio.id, 'g2', { intakeProtocolVersion: 1, type: 'status', state: 'success', text: 'Opened.' }), epoch: 3 };
+    expect(client.accept({ ...status, requestId: rows.id })).toBeUndefined();
+    expect(client.accept({ ...status, requestId: ready.id })).toBeUndefined();
+    expect(client.accept({ ...status, epoch: 2 })).toBeUndefined();
+    expect(client.accept({ ...status, payload: { ...status.payload, grant: true } })).toBeUndefined();
+    expect(isExtensionMessage({ ...status, delivery: 'broadcast', requestId: '' })).toBe(false);
+    expect(client.accept(status)).toEqual(status);
+    expect(client.hasPending('studio')).toBe(false);
+    expect(client.hasPending('ready')).toBe(true);
+    expect(client.hasPending('rows')).toBe(true);
+    const connect = client.send('STUDIO_CONNECT', {});
+    expect(client.cancel('studio')).toEqual([connect.id]);
+    expect(client.hasPending('rows')).toBe(true);
+    expect(client.hasPending('ready')).toBe(true);
+    expect(sent.at(-1)).toMatchObject({ type: 'CANCEL', payload: { targetRequestId: connect.id } });
+  });
   it('accepts cold and unsolicited preview metadata only for the current document generation and epoch', () => {
     const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
     const status = { ...message('PREVIEW_STATUS', '', 'g2', { status: 'temporary', recordCount: 2, sizeBytes: 32, savedCopy: false }, 'broadcast'), epoch: 3 };
@@ -204,6 +341,17 @@ describe('VS Code message client', () => {
     expect(client.accept(visibility)).toEqual(visibility);
     expect(client.accept({ ...visibility, generation: 'g1' })).toBeUndefined();
     expect(client.accept({ ...visibility, requestId: 'unexpected-request' })).toBeUndefined();
+  });
+
+  it('accepts the embedded Sessions intent only as an unsolicited current-generation broadcast', () => {
+    const client = new VsCodeMessageClient({ postMessage() {} }, { documentId: 'doc', generation: 'g2', epoch: 3 });
+    const openSessions = { protocolVersion: PROTOCOL_VERSION, direction: 'host-to-webview',
+      type: 'OPEN_EMBEDDED_SESSIONS', documentId: 'doc', generation: 'g2', epoch: 3, requestId: '', delivery: 'broadcast',
+      payload: { version: 1 } };
+
+    expect(client.accept(openSessions)).toEqual(openSessions);
+    expect(client.accept({ ...openSessions, generation: 'g1' })).toBeUndefined();
+    expect(client.accept({ ...openSessions, requestId: 'unexpected-request', delivery: 'reply' })).toBeUndefined();
   });
 
   it('completes a follow request when its correlated progress arrives', () => {

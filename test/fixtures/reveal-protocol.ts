@@ -39,6 +39,7 @@ export function createRevealProtocolFixture() {
     acknowledgements,
     receipts,
     deliver: async (intent: PendingRevealIntent) => {
+      if (intent.kind !== 'session-reveal') throw new Error('This fixture accepts only real session-row reveal tickets.');
       const target = { sourceId: intent.sourceId, nativeId: intent.nativeId, anchorOrdinal: intent.anchorOrdinal };
       const result = await controller.revealRow(target, intent.isAuthorized);
       receipts.push(result);

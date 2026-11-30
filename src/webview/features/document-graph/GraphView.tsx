@@ -44,7 +44,7 @@ export function GraphView({ state, onRefresh, onSelect, onQuery, onSource, onRev
       <p className="graph-status" role="status" aria-live="polite">{statusText(state)}</p>
       {readable && layout !== undefined ? <div className="graph-content">
         {/* biome-ignore lint/a11y/noNoninteractiveTabindex: The overflow viewport is focusable for native keyboard scrolling; record actions remain native buttons. */}
-        <section className="graph-scroll" tabIndex={0} aria-label="Hierarchy canvas">
+        <section className="graph-scroll jv-scroll-pane" tabIndex={0} aria-label="Hierarchy canvas">
         <div className="graph-canvas" style={{ width: layout.width, height: layout.height }}>
           <svg className="graph-connectors" width={layout.width} height={layout.height} viewBox={`0 0 ${layout.width} ${layout.height}`} aria-hidden="true">
             <title>Observed relationships</title>
@@ -61,7 +61,7 @@ export function GraphView({ state, onRefresh, onSelect, onQuery, onSource, onRev
               <button type="button" className="graph-node-open" disabled={node.recordRef === undefined} aria-pressed={node.nodeId === state.selectedId} aria-label={`Reveal physical record ${node.recordRef?.ordinal ?? 'unavailable'}: ${node.displayLabel}`} title="Reveal this physical record in Table" onFocus={() => onSelect(node)} onClick={() => { onSelect(node); onReveal(node); }}><span>{node.displayLabel}</span><LocateFixed size={14} aria-hidden /></button>
             </li>)}</ul>
         </div>
-      </section><aside className="graph-inspector" aria-label="Graph record inspection">
+      </section><aside className="graph-inspector jv-scroll-pane" aria-label="Graph record inspection">
         <strong>Record inspection</strong>{selected === undefined ? <p>Focus a node to inspect its identity. Activate it to reveal the physical record.</p> : <>
           <p>{selected.displayLabel}</p><dl><dt>Kind</dt><dd>{selected.kind} · {selected.rawKind}</dd><dt>Physical record</dt><dd>{selected.recordRef?.ordinal ?? 'Reference unavailable'}</dd><dt>Profile</dt><dd>{selected.qualifiedRef.providerId}</dd><dt>Generation</dt><dd>{selected.recordRef?.generation ?? 'Unavailable'}</dd></dl>
           <strong>Observed relationships</strong><ul>{snapshot?.edges.filter((edge) => edge.fromNodeId === selected.nodeId || edge.toNodeId === selected.nodeId).map((edge) => <li key={edge.edgeId}>{edge.kind} · {edge.evidencePaths.map((path) => path.canonical).join(', ')}</li>)}</ul>

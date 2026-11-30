@@ -1,0 +1,90 @@
+.dataset-distribution-cards {
+  min-width: 0;
+  color: var(--vscode-foreground);
+  font: inherit;
+}
+
+.dataset-distribution-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 8px;
+  align-items: start;
+}
+
+.dataset-distribution-card {
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--vscode-panel-border, var(--vscode-widget-border));
+  border-radius: 3px;
+  background: var(--vscode-editor-background);
+  overflow-wrap: anywhere;
+}
+
+.dataset-distribution-card h4 { margin: 0; font: inherit; font-weight: 600; }
+.dataset-distribution-card p { margin: 4px 0; }
+.dataset-distribution-scope,
+.dataset-distribution-note { color: var(--vscode-descriptionForeground); overflow-wrap: anywhere; }
+.dataset-distribution-chart,
+.dataset-header-microchart {
+  display: block;
+  width: 100%;
+  height: auto;
+  min-width: 0;
+  color: var(--vscode-charts-blue, var(--vscode-textLink-foreground));
+}
+
+.dataset-header-microchart { max-width: 240px; }
+.dataset-distribution-chart rect,
+.dataset-header-microchart rect { fill: currentColor; }
+.dataset-distribution-chart text,
+.dataset-header-microchart text {
+  fill: var(--vscode-descriptionForeground);
+  font-family: var(--vscode-font-family, sans-serif);
+  font-size: 9px;
+}
+
+.dataset-header-category-control {
+  display: block;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+}
+.dataset-header-category-control:focus-visible {
+  outline: 2px solid var(--vscode-focusBorder);
+  outline-offset: -2px;
+}
+
+.dataset-distribution-card dl { display: flex; flex-wrap: wrap; gap: 2px 12px; margin: 4px 0; }
+.dataset-distribution-card dl > div { display: flex; gap: 4px; }
+.dataset-distribution-card dt { color: var(--vscode-descriptionForeground); }
+.dataset-distribution-card dd { margin: 0; font-variant-numeric: tabular-nums; }
+.dataset-distribution-values { list-style: none; padding: 0; margin: 4px 0 0; }
+.dataset-distribution-values li { margin-top: 4px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.dataset-distribution-values button {
+  max-width: 100%;
+  padding: 2px 4px;
+  border: 1px solid var(--vscode-button-border, var(--vscode-widget-border));
+  border-radius: 3px;
+  background: var(--vscode-button-secondaryBackground, var(--vscode-editor-background));
+  color: var(--vscode-button-secondaryForeground, var(--vscode-foreground));
+  text-align: left;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dataset-distribution-values button:hover { background: var(--vscode-button-secondaryHoverBackground); }
+.dataset-distribution-values button:focus-visible { outline: 1px solid var(--vscode-focusBorder); outline-offset: 2px; }
+@media (forced-colors: active) {
+  .dataset-distribution-chart rect,
+  .dataset-header-microchart rect { fill: CanvasText; }
+  /* The empty native hit target stays transparent over the system-colored bar. */
+  .dataset-header-category-control { forced-color-adjust: none; }
+  .dataset-header-category-control:focus-visible { outline-color: Highlight; }
+}

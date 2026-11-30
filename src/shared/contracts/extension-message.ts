@@ -15,6 +15,8 @@ import type {
   RowScanStats,
 } from './record';
 import type { ExtensionMessage } from './envelope';
+import { isStudioSessionsChangedPayload } from './studio-sessions';
+import { isNativeDocumentActivation } from './native-document-navigation';
 import type { InsightSummary } from './query';
 import type { SnapshotIdentity } from './identity';
 import {
@@ -26,15 +28,25 @@ import {
 } from './record';
 import { isMessageDirection, validateProtocolEnvelope } from './envelope';
 import { isDatasetRuntimeProvenance } from './dataset-provenance';
+import { isScannerCapabilityV1 } from './capabilities';
 import { isDatasetRecordSummary } from './dataset-summary';
 import { isBfclV3RecordSummary } from './bfcl-v3-insights';
 import { isOpenTelemetryRecordSummary } from './otel-insights';
+import { isAgentTimingProjectionV1 } from './timing';
+import { isWaterfallPreferenceSnapshot } from './waterfall-preference';
 import { isNavigatorBridgeResult } from './navigator-bridge';
 import { isSourceRegistrationFacts } from './source-registration';
 import { isRevealOrdinal } from './reveal';
 import { isDocumentGraphReply, isGraphRevealReceipt } from './document-graph';
 import { copyGraphRecordRef } from '../graph-record-ref';
 import { LINEAGE_LOOKUP_MAX_BYTES, LINEAGE_LOOKUP_MAX_RECORDS, type LineageLookupReply } from './lineage';
+import { isIntakeStatusReply } from './intake';
+import { isMaterialWireReply } from './material-wire';
+import { isStudioSessionsReply, isStudioNavigationPresentation } from './studio-sessions';
+import { isStudioMcpChanged, isStudioMcpReply } from './studio-mcp';
+import { opsKeys } from './mcp-ops';
+import { isOperationsConfigurationReply } from './operations';
+import { canParseMaterialView } from './materials-guards';
 
 const AGENT_EVENT_KINDS: ReadonlySet<string> = new Set([
   'session', 'turn', 'message', 'log', 'span', 'task', 'action', 'observation',
@@ -64,6 +76,22 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
   if (delivery === 'reply' && envelope.envelope.requestId.length === 0) return false;
 
   switch (envelope.envelope.type) {
+    case 'WATERFALL_PREFERENCE':
+      return envelope.envelope.direction === 'host-to-webview'
+        && (envelope.envelope.delivery === 'reply' || envelope.envelope.delivery === 'broadcast')
+        && opsKeys(envelope.envelope as unknown as Record<string, unknown>,
+          ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'payload'], ['epoch'])
+        && isWaterfallPreferenceSnapshot(envelope.envelope.payload);
+    case 'SESSIONS_CHANGED':
+      return delivery === 'broadcast' && isStudioSessionsChangedPayload(envelope.envelope.payload);
+    case 'SESSIONS_RESULT':
+      return delivery === 'reply' && isStudioSessionsReply(envelope.envelope.payload);
+    case 'MATERIAL_CONTEXT':
+      return delivery === 'broadcast' && Object.keys(envelope.envelope.payload).length === 1 && canParseMaterialView(envelope.envelope.payload.material);
+    case 'STUDIO_INTAKE_RESULT':
+      return delivery === 'reply' && isIntakeStatusReply(envelope.envelope.payload);
+    case 'MATERIAL_RESULT':
+      return delivery === 'reply' && isMaterialWireReply(envelope.envelope.payload);
     case 'LINEAGE_LOOKUP_RESULT':
       return isLineageLookupReply(envelope.envelope.payload, envelope.envelope.generation);
     case 'GRAPH':
@@ -125,6 +153,41 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
       return isObject(envelope.envelope.payload)
         && Object.keys(envelope.envelope.payload).length === 1
         && typeof envelope.envelope.payload.visible === 'boolean';
+    case 'STUDIO_MCP_RESULT':
+      return envelope.envelope.direction === 'host-to-webview' && envelope.envelope.delivery === 'reply'
+        && envelope.envelope.epoch !== undefined
+        && opsKeys(envelope.envelope as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'epoch', 'payload'])
+        && isStudioMcpReply(envelope.envelope.payload);
+    case 'OPERATIONS_CONFIGURATION':
+      return envelope.envelope.direction === 'host-to-webview' && delivery === 'reply'
+        && envelope.envelope.delivery === 'reply' && envelope.envelope.requestId.length > 0
+        && opsKeys(envelope.envelope as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'payload'], ['epoch'])
+        && isOperationsConfigurationReply(envelope.envelope.payload);
+    case 'STUDIO_MCP_CHANGED':
+      return envelope.envelope.direction === 'host-to-webview' && envelope.envelope.delivery === 'broadcast'
+        && envelope.envelope.epoch !== undefined
+        && opsKeys(envelope.envelope as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'epoch', 'payload'])
+        && isStudioMcpChanged(envelope.envelope.payload);
+    case 'OPEN_STUDIO_MCP':
+      return envelope.envelope.direction === 'host-to-webview' && envelope.envelope.delivery === 'broadcast'
+        && envelope.envelope.epoch !== undefined && delivery === 'broadcast'
+        && opsKeys(envelope.envelope as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'epoch', 'payload'])
+        && Object.keys(envelope.envelope.payload).length === 1
+        && envelope.envelope.payload.version === 1;
+    case 'OPEN_NATIVE_DOCUMENT':
+      return delivery === 'broadcast' && envelope.envelope.direction === 'host-to-webview'
+        && opsKeys(envelope.envelope as unknown as Record<string, unknown>, ['protocolVersion', 'direction', 'delivery', 'type', 'documentId', 'generation', 'requestId', 'payload'], ['epoch'])
+        && isNativeDocumentActivation(envelope.envelope.payload);
+    case 'OPEN_EMBEDDED_SESSIONS':
+      return delivery === 'broadcast' && opsKeys(envelope.envelope.payload, ['version'], ['presentation', 'intentId'])
+        && envelope.envelope.payload.version === 1
+        && (!Object.hasOwn(envelope.envelope.payload, 'presentation') || isStudioNavigationPresentation(envelope.envelope.payload.presentation))
+        && (!(isStudioNavigationPresentation(envelope.envelope.payload.presentation) && envelope.envelope.payload.presentation.section === 'document')
+          || (Object.hasOwn(envelope.envelope.payload, 'intentId') && envelope.envelope.direction === 'host-to-webview'
+            && envelope.envelope.delivery === 'broadcast'))
+        && (!Object.hasOwn(envelope.envelope.payload, 'intentId') || (typeof envelope.envelope.payload.intentId === 'string'
+          && envelope.envelope.payload.intentId.length > 0 && envelope.envelope.payload.intentId.length <= 128
+          && isStudioNavigationPresentation(envelope.envelope.payload.presentation)));
     case 'SOURCE_REGISTRATION_RESULT':
       return isSourceRegistrationFacts(envelope.envelope.payload);
     default:
@@ -133,7 +196,8 @@ export function isExtensionMessage(value: unknown): value is ExtensionMessage {
 }
 
 const BROADCAST_MESSAGE_TYPES: ReadonlySet<string> = new Set([
-  'OPENED', 'PREVIEW_STATUS', 'INDEX_PROGRESS', 'PROFILE_CHANGED', 'SOURCE_INVALIDATED', 'ERROR', 'NAVIGATOR_VISIBILITY',
+  'WATERFALL_PREFERENCE',
+  'OPENED', 'PREVIEW_STATUS', 'INDEX_PROGRESS', 'PROFILE_CHANGED', 'SOURCE_INVALIDATED', 'ERROR', 'NAVIGATOR_VISIBILITY', 'OPEN_EMBEDDED_SESSIONS', 'OPEN_NATIVE_DOCUMENT', 'SESSIONS_CHANGED', 'MATERIAL_CONTEXT', 'OPEN_STUDIO_MCP', 'STUDIO_MCP_CHANGED',
 ]);
 
 export function isLineageLookupReply(value: unknown, generation: string): value is LineageLookupReply {
@@ -164,6 +228,7 @@ function isDocumentSummary(value: unknown): value is DocumentSummary {
     && (value.profileVersion === undefined || isString(value.profileVersion))
     && (value.profileEpoch === undefined || isSafeNonNegativeInteger(value.profileEpoch))
     && (value.datasetProvenance === undefined || isDatasetRuntimeProvenance(value.datasetProvenance))
+    && (value.scanner === undefined || isScannerCapabilityV1(value.scanner))
     && isArray(value.profileSuggestions, isProfileSuggestion)
     && isDecimal(value.indexedBytes)
     && isDecimal(value.indexedRecords)
@@ -268,6 +333,7 @@ function isAgentRowProjection(value: unknown): value is AgentRowProjection {
     && isString(value.profileId)
     && AGENT_EVENT_KINDS.has(String(value.eventKind))
     && (value.timestamp === undefined || isString(value.timestamp))
+    && (value.timing === undefined || isAgentTimingProjectionV1(value.timing))
     && (value.actor === undefined || isString(value.actor))
     && (value.sessionId === undefined || isString(value.sessionId))
     && (value.turnId === undefined || isString(value.turnId))

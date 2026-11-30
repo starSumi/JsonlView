@@ -1,10 +1,15 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, rename, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMcpTrajectoryHandlers, MCP_TRAJECTORY_SPINE_TEMPLATE, MCP_TRAJECTORY_TOOL_NAME, sourceIdFromSpineUri } from '../../../src/extension/mcp/trajectory-tools';
 import { MCP_READ_ONLY_TOOL_NAME, McpReadOnlyServer, type McpReadOnlyResourceRequest, type McpReadOnlyServerOptions } from '../../../src/extension/mcp/read-only-server';
 import { createMcpRustQueryHandler, RustQueryBridge } from '../../../src/extension/rust-query-bridge';
+import { createMcpRustQueryHandler as createPortableQuery, RustQueryBridge as PortableBridge } from '../../../packages/mcp-server/src/rust-query-bridge';
+import { createTrajectoryPositionIndex } from '../../../packages/mcp-server/src/trajectory-position-index';
+import { trajectorySnapshotId } from '../../../packages/mcp-server/src/trajectory-source';
+import { AgentProfileRegistry } from '../../../src/profiles/profile-registry';
+import { pinStdioFileGrant } from '../../../src/extension/mcp/stdio-file-grant';
 import { TrajectorySliceQuery } from '../../../src/extension/trajectory/slice-query';
 import { TRAJECTORY_REQUEST_SCHEMA, type TrajectorySliceResult } from '../../../src/shared/contracts/trajectory-slice';
 
@@ -55,6 +60,141 @@ async function fixture() {
 }
 
 describe('production MCP trajectory routing', () => {
+  it.each(['sqlite', 'unavailable', 'fault'] as const)('rebuilds the Profile checkpoint after withdrawal and regrant (%s)', async (storage) => {
+    const { root, path } = await fixture();
+    const sources = new Map([['source', path]]);
+    const registry = new AgentProfileRegistry();
+    const detect = vi.spyOn(registry, 'detect');
+    let epoch: number | undefined = 1;
+    const positionIndex = storage === 'sqlite' ? createTrajectoryPositionIndex() : createTrajectoryPositionIndex(() => {
+      if (storage === 'fault') throw new Error('Synthetic SQLite open failure');
+      return undefined;
+    });
+    const put = vi.spyOn(positionIndex, 'put');
+    const get = vi.spyOn(positionIndex, 'get');
+    const handlers = createMcpTrajectoryHandlers({ sources, allowedRoots: [root], registry, positionIndex,
+      authorization: () => epoch === undefined ? undefined : { path, epoch },
+      legacyQuery: createMcpRustQueryHandler(new RustQueryBridge(), sources, { preferPortable: true }) });
+    const server = start({ ...handlers, cancellationMode: 'cooperative', onStop: positionIndex.close });
+    const page = response(await tool(server, 1, args({ limit: 1 }))).result?.structuredContent;
+    if (page?.status !== 'partial') throw new Error('Expected Profile continuation');
+    const continuePage = async (id: number) => response(await tool(server, id, args({ cursor: page.cursor }))).result?.structuredContent;
+    const warm = await continuePage(2);
+    expect(warm).toMatchObject({ status: 'complete', records: [{ ordinal: '2', text: 'last' }], usage: { examinedRecords: 2 } });
+    expect(put).toHaveLastReturnedWith(storage === 'sqlite');
+    expect(get).toHaveLastReturnedWith(storage === 'sqlite'
+      ? expect.objectContaining({ offset: expect.any(BigInt) }) : undefined);
+    epoch = undefined;
+    expect(await continuePage(3)).toMatchObject({ status: 'error', error: { code: 'SOURCE_NOT_AUTHORIZED' } });
+    expect(get).toHaveBeenCalledTimes(2);
+    expect(detect).toHaveBeenCalledTimes(1);
+    epoch = 2;
+    expect(await continuePage(4)).toMatchObject({ status: 'complete', records: [{ ordinal: '2', text: 'last' }] });
+    expect(get).toHaveLastReturnedWith(undefined);
+    expect(detect).toHaveBeenCalledTimes(2);
+    server.stop();
+    await server.whenStopped();
+    expect(positionIndex.get(put.mock.calls[0]![0])).toBeUndefined();
+  });
+
+  it('bounds the SQLite positions and retains a recently used checkpoint', () => {
+    const index = createTrajectoryPositionIndex();
+    const initial = { offset: 9_007_199_254_740_993n, profile: { id: 'generic', version: '1' } };
+    try {
+      expect(index.put('recent', initial, 2)).toBe(true);
+      expect(index.put('older', initial, 2)).toBe(true);
+      expect(index.get('recent')).toEqual(initial);
+      expect(index.put('new', initial, 2)).toBe(true);
+      expect(index.get('older')).toBeUndefined();
+      expect(index.get('recent')).toEqual(initial);
+    } finally { index.close(); }
+    expect(index.put('after-close', initial, 2)).toBe(false);
+  });
+
+  it('reduces warm continuation reads and rescans after a v1-equivalent rewrite', async () => {
+    const { root, path } = await fixture();
+    const initialTime = 1_700_000_000;
+    const makeRow = (text: string, padding: number) => JSON.stringify({
+      type: 'user', sessionId: 'synthetic', uuid: 'synthetic-row',
+      message: { role: 'user', content: text }, padding: 'x'.repeat(padding),
+    }) + '\n';
+    const prefix = makeRow('prefix', 8_192).repeat(10);
+    const original = prefix + makeRow('before', 8_192) + makeRow('old', 8_192);
+    const replacement = prefix + makeRow('before', 8_193) + makeRow('new', 8_191);
+    await writeFile(path, original);
+    await utimes(path, initialTime, initialTime);
+    const before = await stat(path, { bigint: true });
+    const sources = new Map([['source', path]]);
+    const positionIndex = createTrajectoryPositionIndex();
+    const get = vi.spyOn(positionIndex, 'get');
+    const config = { sources, allowedRoots: [root], legacyQuery: createMcpRustQueryHandler(new RustQueryBridge(), sources, { preferPortable: true }) };
+    const indexed = start({ ...createMcpTrajectoryHandlers({ ...config, positionIndex }), onStop: positionIndex.close });
+    const cold = start(createMcpTrajectoryHandlers(config));
+    const page = response(await tool(indexed, 1, args({ limit: 11 }))).result?.structuredContent;
+    if (page?.status !== 'partial') throw new Error('Expected a trajectory continuation');
+    const resume = async (server: McpReadOnlyServer, requestId: number) => {
+      const result = response(await tool(server, requestId, args({ cursor: page.cursor }))).result?.structuredContent;
+      if (result?.status !== 'complete') throw new Error(`Expected a complete continuation, got ${JSON.stringify(result)}`);
+      return result;
+    };
+    const warmPage = await resume(indexed, 2);
+    expect(get).toHaveLastReturnedWith(expect.objectContaining({ offset: expect.any(BigInt) }));
+    const coldPage = await resume(cold, 3);
+    const lastRowBytes = Buffer.byteLength(makeRow('old', 8_192));
+    expect(coldPage.records).toEqual(warmPage.records);
+    expect(coldPage.usage.examinedBytes).toBe(String(Buffer.byteLength(original)));
+    expect(warmPage.usage.examinedBytes).toBe(String(lastRowBytes));
+
+    await writeFile(path, replacement);
+    await utimes(path, initialTime, initialTime);
+    const after = await stat(path, { bigint: true });
+    expect(trajectorySnapshotId('source', after)).toBe(trajectorySnapshotId('source', before));
+    expect(after.ctimeNs).not.toBe(before.ctimeNs);
+    const rewrittenPage = await resume(indexed, 4);
+    expect(get).toHaveLastReturnedWith(undefined);
+    expect(rewrittenPage.records).toMatchObject([{ ordinal: '11', byteStart: String(Buffer.byteLength(original) - lastRowBytes + 1), text: 'new' }]);
+    expect(rewrittenPage.usage.examinedBytes).toBe(String(Buffer.byteLength(replacement)));
+  });
+
+  it('pins the same public stdio grant for raw, slice and spine while allowing direct rotation', async () => {
+    const { root, path } = await fixture();
+    const original = join(root, 'rotated-original.jsonl');
+    const sibling = join(root, 'ungranted.jsonl');
+    const row = (text: string) => JSON.stringify({ type: 'user', sessionId: 'synthetic', uuid: `synthetic-${text}`,
+      message: { role: 'user', content: text } }) + '\n';
+    await writeFile(sibling, row('ungranted-marker'));
+    expect(pinStdioFileGrant(root)).toBeUndefined();
+    expect(pinStdioFileGrant(join(root, 'missing.jsonl'))).toBeUndefined();
+    const grant = pinStdioFileGrant(path);
+    if (grant === undefined) throw new Error('Expected synthetic regular file grant');
+    const sources = new Map([['source', grant.path]]);
+    const authorized = (id: string) => id === 'source' ? grant.current() : undefined;
+    const handlers = createMcpTrajectoryHandlers({ sources, allowedRoots: [grant.root],
+      authorization: (id) => { const current = authorized(id); return current === undefined ? undefined : { path: current, epoch: 0 }; },
+      legacyQuery: createPortableQuery(new PortableBridge({ allowedRoots: [grant.root] }), sources, {
+        preferPortable: true, isSourceAuthorized: (id, sourcePath) => authorized(id) === sourcePath,
+      }) });
+    const server = start({ ...handlers, cancellationMode: 'cooperative' });
+    const raw = (id: number) => call(server, id, 'tools/call', modern({ name: MCP_READ_ONLY_TOOL_NAME,
+      arguments: { sourceId: 'source', limit: 1 } }));
+    const spine = (id: number) => call(server, id, 'resources/read', modern({ uri: 'jsonlview://source/source/spine' }));
+    const page = response(await tool(server, 1, args({ limit: 1 }))).result?.structuredContent;
+    if (page?.status !== 'partial') throw new Error('Expected a generation-bound trajectory cursor');
+    await rename(path, original);
+    await symlink(sibling, path, 'file');
+    expect(response(await raw(2)).error?.data?.code).toBe('query_failed');
+    expect(response(await tool(server, 3, args())).result?.structuredContent).toMatchObject({ error: { code: 'SOURCE_NOT_AUTHORIZED' } });
+    expect((await spine(4))).toContain('SOURCE_NOT_AUTHORIZED');
+    await rm(path);
+    await writeFile(path, row('rotated-marker') + row('rotated-second') + row('rotated-third'));
+    expect(await raw(5)).toContain('rotated-marker');
+    expect(response(await tool(server, 6, args({ cursor: page.cursor }))).result?.structuredContent)
+      .toMatchObject({ error: { code: 'STALE_CURSOR' } });
+    expect(await tool(server, 7, args())).toContain('rotated-marker');
+    expect(JSON.parse(response(await spine(8)).result?.contents?.[0]?.text ?? 'null'))
+      .toMatchObject({ status: 'complete', entries: [{ text: 'rotated-marker' }, { text: 'rotated-second' }, { text: 'rotated-third' }] });
+  });
+
   it.each(['2026-07-28', '2025-11-25'] as const)('serves discovery, raw records, slice cursors and bounded spine through %s JSON-RPC', async (version) => {
     const { server } = await fixture();
     const params = (value: Record<string, unknown> = {}) => version === '2026-07-28' ? modern(value) : value;

@@ -18,6 +18,66 @@ describe('bounded interactive JSON tree model', () => {
     expect(withNested.rows.find((row) => row.label === 'answer')?.preview).toBe('42');
   });
 
+  it.each(['\\ud800', '\\udbff', '\\udc00', '\\udfff'])('preserves a parsed lone surrogate key and its value when expanding %s', escapeText => {
+    const source = `{"${escapeText}":{"value":"${escapeText}"}}`;
+    const value = JSON.parse(source) as Record<string, { value: string }>;
+    const key = Object.keys(value)[0]!;
+    const root = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID]));
+    const row = root.rows[1]!;
+
+    expect(row.label).toBe(key);
+    expect(row.expanded).toBe(false);
+    const expanded = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID, row.id]));
+    expect(expanded.rows.map(item => item.label)).toEqual(['$', key, 'value']);
+    expect(expanded.rows[1]?.expanded).toBe(true);
+    expect(expanded.rows[2]?.copyValue).toBe(key);
+    expect(JSON.stringify(value)).toBe(source);
+    expect(buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID])).rows).toEqual(root.rows);
+  });
+
+  it.each(['', 'ordinary', 'a/b:key', '%ud800', '\\ud800', '"\\ud800"', '\ufffd', '\ud83d\ude00', 'a\u0000b', "!'()*"])(
+    'retains the existing row identity for the encodable key %j', key => {
+      const value = { [key]: [true] };
+      const root = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID]));
+      const row = root.rows[1]!;
+      expect(row.label).toBe(key);
+      expect(row.id).toBe(`$/key:${encodeURIComponent(key)}`);
+      const expanded = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID, row.id]));
+      expect(expanded.rows[2]?.id).toBe(`${row.id}/index:0`);
+      expect(expanded.rows[2]?.copyValue).toBe('true');
+    },
+  );
+
+  it('keeps surrogate, replacement, percent-like, escape-like and path-shaped siblings independently expandable', () => {
+    const keys = ['\ud800', '\udfff', '%ud800', '%udfff', '\\ud800', '\\udfff', '\ufffd', '/', ':', '%2F', 'key:x', 'index:0',
+      '[0]', '', 'a/b', 'a%2Fb', 'a\\b', '\ud83d\ude00', '\ud800a', 'a\ud800', '\ud800\ud800', '\ud800\udc00', '\udc00\ud800'];
+    const value = JSON.parse(JSON.stringify(Object.fromEntries(keys.map((key, index) => [key, { leaf: index }])))) as Record<string, unknown>;
+    const root = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID]));
+    const siblings = root.rows.slice(1);
+    expect(siblings.map(row => row.label)).toEqual(keys);
+    expect(new Set(siblings.map(row => row.id)).size).toBe(keys.length);
+
+    for (const [index, selected] of siblings.entries()) {
+      const expanded = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID, selected.id]));
+      expect(expanded.rows.filter(row => row.depth === 1).map(row => row.id)).toEqual(siblings.map(row => row.id));
+      expect(expanded.rows.filter(row => row.depth === 1 && row.expanded).map(row => row.label)).toEqual([selected.label]);
+      expect(expanded.rows.filter(row => row.depth === 2).map(row => row.copyValue)).toEqual([String(index)]);
+    }
+    expect(Object.keys(value)).toEqual(keys);
+  });
+
+  it('gives every lone UTF-16 surrogate a distinct identity without changing labels or copy values', () => {
+    const keys = Array.from({ length: 0x800 }, (_, index) => String.fromCharCode(0xd800 + index));
+    const value = JSON.parse(JSON.stringify(Object.fromEntries(keys.map(key => [key, key])))) as Record<string, string>;
+    const tree = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID]), { maxChildren: keys.length, maxNodes: keys.length + 1 });
+    const rows = tree.rows.slice(1);
+
+    expect(rows.map(row => row.label)).toEqual(keys);
+    expect(rows.map(row => row.copyValue)).toEqual(keys);
+    expect(new Set(rows.map(row => row.id)).size).toBe(keys.length);
+    expect(Object.keys(value)).toEqual(keys);
+  });
+
   it('enforces visible node and child budgets', () => {
     const value = { values: Array.from({ length: 1_000 }, (_, index) => ({ index })) };
     const root = buildVisibleJsonTree(value, new Set([JSON_TREE_ROOT_ID]));

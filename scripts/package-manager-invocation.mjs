@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { basename, dirname, extname, resolve } from 'node:path';
 
 export function resolveNpmInvocation() {
@@ -39,9 +39,30 @@ export function resolvePnpmInvocation() {
   if (process.platform !== 'win32') return { command: 'pnpm', prefix: [] };
   const executable = findWindowsExecutable('pnpm');
   if (executable !== undefined) return { command: executable, prefix: [] };
+  const shimExecutable = findWindowsShimExecutable('pnpm');
+  if (shimExecutable !== undefined) return { command: shimExecutable, prefix: [] };
   const bundledCli = findWindowsBundledCli('pnpm');
   if (bundledCli !== undefined) return { command: process.execPath, prefix: [bundledCli] };
   throw new Error('pnpm CLI could not be resolved without invoking a shell shim');
+}
+
+function findWindowsShimExecutable(name) {
+  try {
+    const output = execFileSync('where.exe', [name], { encoding: 'utf8', windowsHide: true });
+    for (const entry of output.split(/\r?\n/).map((value) => value.trim()).filter(Boolean)) {
+      if (!/\.(?:cmd|bat)$/i.test(entry) || !isRegularFile(entry)) continue;
+      let source;
+      try { source = readFileSync(entry, 'utf8'); } catch { continue; }
+      const target = source.match(/&\s*"([^"]+\.exe)"/i)?.[1];
+      if (target === undefined) continue;
+      const expanded = target.replace(/%~dp0/ig, dirname(entry));
+      const candidate = resolve(expanded);
+      if (isRegularFile(candidate)) return candidate;
+    }
+  } catch {
+    return undefined;
+  }
+  return undefined;
 }
 
 function findWindowsExecutable(name) {

@@ -16,6 +16,7 @@ export {
   inspectLlamaFactoryDataset,
 } from './dataset-adapter';
 export { DATASET_HEAD_PLAN, DatasetHeadInspection, pendingDatasetProvenance } from './dataset-runtime';
+export { DATASET_PROFILE_ID, DatasetProfile } from './dataset-profile';
 export {
   aggregateBfclV3Summaries,
   isBfclV3Candidate,

@@ -33,13 +33,16 @@ await build({
     }));
     const columns = [{ id: '__ordinal', label: '#', source: 'system' },
       { id: 'value', label: 'Value', source: 'record' }];
-    window.receipt = { selected: [] };
+    window.receipt = { selected: [], anchors: [], tails: [], widthChanges: [] };
     function Fixture() {
       const [selectedOrdinal, setSelectedOrdinal] = useState('0');
-      return <div style={{ display: 'flex', flexDirection: 'column', height: '360px', width: '720px' }}><RecordTable sessionId="dom-smoke"
+      return <div id="record-table-fixture"><div style={{ display: 'flex', flexDirection: 'column', height: '360px', width: '720px' }}><RecordTable sessionId="dom-smoke"
         rows={rows} columns={columns} selectedOrdinal={selectedOrdinal} loading={false}
         onSelect={ref => { window.receipt.selected.push(ref.ordinal); setSelectedOrdinal(ref.ordinal); }}
-        columnWidths={{}} onColumnWidthChange={() => {}} onColumnOrderChange={() => {}} /></div>;
+        viewportMode="reading" onViewportAnchor={ref => { window.receipt.anchors.push(ref.ordinal); }}
+        onTailVisible={ref => { window.receipt.tails.push(ref.ordinal); }}
+        columnWidths={{ value: 420 }} onColumnWidthChange={(id, width) => { window.receipt.widthChanges.push({ id, width }); }}
+        onColumnOrderChange={() => {}} /></div></div>;
     }
     createRoot(document.getElementById('root')).render(<Fixture />);
   ` },
@@ -106,7 +109,68 @@ try {
   await until(() => evaluate('window.receipt.selected.at(-1) === "700"'));
   assert.equal(await evaluate(`document.querySelector('[data-row-ordinal="700"]').getAttribute('aria-selected')`), 'true');
 
-  const receipt = { initial, farRow, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
+  await evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll'); grid.scrollTop=21_007;
+    grid.dispatchEvent(new Event('scroll')); })()`);
+  // Establish the physical reading anchor through the real input owner before hiding.
+  await click(`document.querySelector('[data-row-ordinal="700"] [role="gridcell"]')`);
+  await until(() => evaluate('window.receipt.anchors.at(-1) === "700" && document.querySelector(".data-grid-scroll").scrollTop === 21007'));
+  const snapshot = () => evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll');
+    const viewport=grid.getBoundingClientRect();
+    const first=[...grid.querySelectorAll('[data-row-ordinal]')].map(row => ({ row, box:row.getBoundingClientRect() }))
+      .filter(({box}) => box.bottom > viewport.top+30 && box.top < viewport.bottom).sort((a,b) => a.box.top-b.box.top)[0];
+    return { retained:grid===window.retainedGrid, scrollTop:grid.scrollTop, clientWidth:grid.clientWidth,
+      clientHeight:grid.clientHeight, scrollHeight:grid.scrollHeight, firstOrdinal:first?.row.dataset.rowOrdinal,
+      offset:first ? Math.round((viewport.top+30-first.box.top)*100)/100 : null,
+      reportedWidths:[...grid.querySelectorAll('.column-resizer')].map(node => Number(node.getAttribute('aria-valuenow'))),
+      actualWidths:[...grid.querySelectorAll('[data-column-id]')].map(node => node.getBoundingClientRect().width),
+      anchors:window.receipt.anchors.slice(window.anchorStart), tails:window.receipt.tails, scrollCalls:window.receipt.scrollCalls,
+      inputs:window.receipt.hiddenInputs, widthChanges:window.receipt.widthChanges }; })()`);
+  await evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll');
+    const header=grid.querySelector('.data-grid-header');
+    window.retainedGrid=grid; window.anchorStart=window.receipt.anchors.length;
+    window.receipt.scrollCalls=[]; window.receipt.resizeEvents=[]; window.receipt.hiddenInputs=0;
+    const nativeScrollTo=grid.scrollTo;
+    grid.scrollTo=function(...args) { window.receipt.scrollCalls.push({ hidden:!!grid.closest('[hidden]'), top:args[0]?.top });
+      return nativeScrollTo.apply(this,args); };
+    for (const type of ['pointerdown','wheel','keydown']) document.addEventListener(type,()=>window.receipt.hiddenInputs++,true);
+    window.hiddenObserver=new ResizeObserver(entries => { for (const entry of entries) {
+      const node=entry.target; window.receipt.resizeEvents.push({ target:node===grid ? 'grid' : 'header',
+        width:node.clientWidth, height:node.clientHeight, scrollHeight:node.scrollHeight });
+    } });
+    window.hiddenObserver.observe(grid); window.hiddenObserver.observe(header); })()`);
+  const beforeHide = await snapshot();
+  assert.equal(beforeHide.firstOrdinal, '700');
+  assert.equal(beforeHide.offset, 7);
+  assert.equal(beforeHide.reportedWidths[1], 420);
+  await evaluate('document.getElementById("record-table-fixture").hidden=true');
+  await until(() => evaluate(`window.receipt.resizeEvents.some(e => e.target==='grid' && e.width===0 && e.height===0 && e.scrollHeight===0)
+    && window.receipt.resizeEvents.some(e => e.target==='header' && e.width===0 && e.height===0)`));
+  await evaluate('new Promise(done => requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))))');
+  const whileHidden = await snapshot();
+  await evaluate('document.getElementById("record-table-fixture").hidden=false');
+  await until(() => evaluate('document.querySelector(".data-grid-scroll").clientHeight === 360'));
+  await evaluate('new Promise(done => requestAnimationFrame(()=>requestAnimationFrame(()=>requestAnimationFrame(done))))');
+  const afterReveal = await snapshot();
+  const resizeEvents = await evaluate('window.hiddenObserver.disconnect(); window.receipt.resizeEvents');
+  const hiddenCycle = { beforeHide, whileHidden, afterReveal, resizeEvents };
+  await writeFile(join(output, 'hidden-cycle.json'), JSON.stringify(hiddenCycle, null, 2));
+  assert.equal(whileHidden.retained, true);
+  assert.deepEqual(whileHidden.anchors, [], 'hidden zero geometry must not report a first-row anchor');
+  assert.deepEqual(whileHidden.tails, []);
+  assert.deepEqual(whileHidden.reportedWidths, beforeHide.reportedWidths, 'hidden header measurement must preserve widths');
+  assert.equal(afterReveal.retained, true);
+  assert.equal(afterReveal.scrollTop, beforeHide.scrollTop);
+  assert.equal(afterReveal.firstOrdinal, beforeHide.firstOrdinal);
+  assert.equal(afterReveal.offset, beforeHide.offset);
+  assert.equal(afterReveal.anchors.at(-1), beforeHide.firstOrdinal);
+  assert.ok(afterReveal.anchors.every(ordinal => ordinal === beforeHide.firstOrdinal));
+  assert.deepEqual(afterReveal.reportedWidths, beforeHide.reportedWidths);
+  assert.deepEqual(afterReveal.actualWidths, beforeHide.actualWidths);
+  assert.deepEqual(afterReveal.widthChanges, []);
+  assert.deepEqual(afterReveal.scrollCalls, []);
+  assert.equal(afterReveal.inputs, 0);
+
+  const receipt = { initial, farRow, hiddenCycle, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
     scope: 'real React DOM mount with @tanstack/react-virtual; synthetic rows; not a VS Code host acceptance' };
   await writeFile(join(output, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));

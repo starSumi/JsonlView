@@ -9,6 +9,7 @@ import {
   TopQueryStudio,
   type TopQueryStudioProps,
 } from '../../src/webview/features/record-query/TopQueryStudio';
+import { QUERY_TEMPLATES } from '../../src/webview/features/record-query/query-template';
 
 function render(overrides: Partial<TopQueryStudioProps> = {}): string {
   const props: TopQueryStudioProps = {
@@ -25,6 +26,7 @@ function render(overrides: Partial<TopQueryStudioProps> = {}): string {
       onFilterValueChange: vi.fn(), onFilterCaseSensitiveChange: vi.fn(), onFilterSubmit: vi.fn(), onFilterClear: vi.fn(),
     },
     history: [], pending: false, disabled: false, onToggle: vi.fn(), onTogglePin: vi.fn(), onSizeChange: vi.fn(),
+    draftOwner: { startupId: 'test-runtime', documentId: 'doc', generation: 'g1', epoch: 1 }, draftOwnerActive: true,
     onToggleMaximize: vi.fn(), onClose: vi.fn(), onRun: vi.fn(), onCancel: vi.fn(), onHistorySelect: vi.fn(),
     ...overrides,
   };
@@ -95,11 +97,11 @@ describe('Top Query Studio projection', () => {
     const markup = render({
       open: true,
       pending: true,
-      history: [{ id: 'deadbeef', query: 'error', filters: [], label: 'error' }],
+      history: [{ id: 'deadbeef', query: 'error', queryMode: 'text', filters: [], label: 'error' }],
     });
     expect(markup).toContain('data-query-studio="true"');
     expect(markup).toContain('aria-label="Expanded query studio"');
-    expect(markup).toContain('Scanning…');
+    expect(markup).toContain('Scanning a bounded window…');
     expect(markup).toContain('role="status" aria-live="polite"');
     expect(markup).not.toContain('aria-label="Run query"');
     expect(markup).toContain('Cancel');
@@ -124,8 +126,37 @@ describe('Top Query Studio projection', () => {
     expect(onSearchChange).toHaveBeenCalledWith(preset.query);
     expect(onSearchSubmit).not.toHaveBeenCalled();
 
-    const markup = render({ open: true });
-    expect(markup).toContain(`data-query-studio-preset="${preset.id}"`);
-    expect(markup).toContain(preset.label);
+    const markup = render({ open: true, queryMode: 'template' });
+    for (const template of QUERY_TEMPLATES) {
+      expect(markup).toContain(`data-query-studio-template="${template.id}"`);
+      expect(markup).toContain(template.label);
+    }
+  });
+
+  it('renders the docked placement without a second header trigger or popover lifecycle', () => {
+    const markup = render({ open: true, placement: 'docked', onPlacementChange: () => {} });
+    expect(markup).toContain('data-query-placement="docked"');
+    expect(markup).toContain('aria-label="Float Query Studio"');
+    expect(markup).not.toContain('popover="manual"');
+    expect(markup).not.toContain('data-query-studio-toggle');
+    expect(markup).not.toContain('aria-label="Keep open"');
+    expect(markup).not.toContain('Query Studio size controls');
+    expect(markup.match(/aria-label="Search records"/g)).toHaveLength(1);
+  });
+
+  it('keeps a workspace-owned Query free of placement actions without a placement owner', () => {
+    const markup = render({ open: true, placement: 'docked' });
+    expect(markup).not.toContain('aria-label="Float Query Studio"');
+    expect(markup).not.toContain('aria-label="Keep open"');
+    expect(markup.match(/aria-label="Search records"/g)).toHaveLength(1);
+    expect(markup).toContain('aria-label="Close Query Studio"');
+  });
+
+  it('offers a keyboard drag handle and Dock in nonmodal floating placement', () => {
+    const markup = render({ open: true, placement: 'floating', maximized: true, onPlacementChange: () => {} });
+    expect(markup).toContain('aria-label="Move Query Studio with arrow keys"');
+    expect(markup).toContain('aria-label="Dock Query Studio"');
+    expect(markup).toContain('popover="manual"');
+    expect(markup).not.toContain('aria-modal="true"');
   });
 });

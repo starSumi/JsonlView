@@ -74,6 +74,21 @@ export class CollectionsStore implements CollectionsPort {
     });
   }
 
+  public getCollection(collectionId: string): UserCollection | undefined {
+    validId(collectionId);
+    return this.read(() => this.collectionById(collectionId));
+  }
+
+  public getEntry(collectionId: string, entryId: string): CollectionEntryReference | undefined {
+    validId(collectionId); validId(entryId);
+    this.assertOpen();
+    try {
+      const row = this.db.prepare(`SELECT e.*, m.collection_id FROM collection_membership m
+        JOIN collection_entry e ON e.entry_id = m.entry_id WHERE m.collection_id = ? AND e.entry_id = ?`).get(collectionId, entryId) as unknown as EntryRow | undefined;
+      return row === undefined ? undefined : toEntry(row);
+    } catch (error) { throw fixedError(error); }
+  }
+
   public listArchivedSessionReferences(identities: readonly CollectionReferenceIdentity[]): readonly CollectionReferenceIdentity[] {
     if (!Array.isArray(identities) || identities.length > 500) throw new CollectionsError('INVALID_ARGUMENT');
     if (identities.length === 0) return [];
@@ -126,12 +141,26 @@ export class CollectionsStore implements CollectionsPort {
   public validateMutation(command: CollectionsMutationCommand): void {
     validateCollectionsMutationCommand(command);
     this.read(() => {
+      const prior = this.db.prepare('SELECT command_hash FROM collections_mutation_receipt WHERE request_id = ?').get(command.requestId) as { command_hash: string } | undefined;
+      if (prior !== undefined) {
+        if (prior.command_hash !== commandHash(command)) throw new CollectionsError('MUTATION_CONFLICT');
+        return;
+      }
       if (this.revision() !== command.expectedRevision) throw new CollectionsError('REVISION_CONFLICT');
       this.validateEntryMutation(command);
     });
   }
 
   public listPendingMutations(): readonly CollectionsMutationCommand[] { return this.read(() => this.journal.list()); }
+  public mutationReceipt(command: CollectionsMutationCommand): CollectionsMutationReceipt | undefined {
+    validateCollectionsMutationCommand(command);
+    return this.read(() => {
+      const prior = this.db.prepare('SELECT * FROM collections_mutation_receipt WHERE request_id = ?').get(command.requestId) as ReceiptRow | undefined;
+      if (prior === undefined) return undefined;
+      if (prior.command_hash !== commandHash(command)) throw new CollectionsError('MUTATION_CONFLICT');
+      return fromReceipt(prior);
+    });
+  }
   public acceptPendingMutation(command: CollectionsMutationCommand): void { this.importLegacyMutations([command]); }
   public importLegacyMutations(commands: readonly CollectionsMutationCommand[]): void { this.journalWrite(() => this.journal.accept(commands)); }
   public completePendingMutation(command: CollectionsMutationCommand): void { this.journalWrite(() => this.journal.complete(command)); }
@@ -241,8 +270,9 @@ export class CollectionsStore implements CollectionsPort {
       case 'setLocalArchive': {
         const current = this.entryById(command.payload.entryId);
         if (current.reference_kind !== 'session') throw new CollectionsError('INVALID_ARGUMENT');
-        const changed = current.local_archived_at_ms !== command.payload.archivedAtMs;
-        if (changed) this.db.prepare('UPDATE collection_entry SET local_archived_at_ms = ? WHERE entry_id = ?').run(command.payload.archivedAtMs, current.entry_id);
+        const archivedAtMs = 'archived' in command.payload ? command.payload.archived ? Date.now() : null : command.payload.archivedAtMs;
+        const changed = (current.local_archived_at_ms !== null) !== (archivedAtMs !== null);
+        if (changed) this.db.prepare('UPDATE collection_entry SET local_archived_at_ms = ? WHERE entry_id = ?').run(archivedAtMs, current.entry_id);
         return { value: changed, changed };
       }
       case 'rebindEntry': {
@@ -334,8 +364,10 @@ export function validateCollectionsMutationCommand(command: CollectionsMutationC
     validId(command.payload.entryId);
     if (command.payload.displayAlias !== null) validateName(command.payload.displayAlias);
   } else if (command.action === 'setLocalArchive') {
-    if (!hasExactKeys(command.payload, ['entryId', 'archivedAtMs']) || typeof command.payload.entryId !== 'string'
-      || (command.payload.archivedAtMs !== null && (!Number.isSafeInteger(command.payload.archivedAtMs) || command.payload.archivedAtMs < 0))) throw new CollectionsError('INVALID_ARGUMENT');
+    const payload = command.payload as { readonly entryId: string; readonly archived?: unknown; readonly archivedAtMs?: unknown };
+    const timestampPayload = hasExactKeys(payload, ['entryId', 'archivedAtMs']) && (payload.archivedAtMs === null || (Number.isSafeInteger(payload.archivedAtMs) && Number(payload.archivedAtMs) >= 0));
+    const intentPayload = hasExactKeys(payload, ['entryId', 'archived']) && typeof payload.archived === 'boolean';
+    if ((!timestampPayload && !intentPayload) || typeof payload.entryId !== 'string') throw new CollectionsError('INVALID_ARGUMENT');
     validId(command.payload.entryId);
   } else if (command.action === 'rebindEntry') {
     if (!hasExactKeys(command.payload, ['entryId', 'identity']) || typeof command.payload.entryId !== 'string'

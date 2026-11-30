@@ -69,20 +69,46 @@ function tabbableElements(dialog: HTMLElement): HTMLElement[] {
     && element.getClientRects().length > 0);
 }
 
-export function useModalFocus({ modal, dialogRef, initialFocusRef, onClose }: {
+export function useModalFocus({ modal, dialogRef, initialFocusRef, onClose, restoreNonModalFocus = false, focusScope }: {
   modal: boolean;
   dialogRef: RefObject<HTMLElement | null>;
   initialFocusRef: RefObject<HTMLElement | null>;
   onClose: () => void;
+  restoreNonModalFocus?: boolean;
+  focusScope?: RefObject<string> | undefined;
 }): void {
   const closeRef = useRef(onClose);
   const modalRef = useRef(modal);
+  const scope = focusScope?.current;
   closeRef.current = onClose;
   modalRef.current = modal;
   useLayoutEffect(() => {
     const dialog = dialogRef.current;
-    if (!modal || !dialog) return;
+    if (!dialog) return;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : undefined;
+    const returnFocus = (): void => {
+      const fallback = document.querySelector<HTMLElement>('[role="grid"], .workspace-tabs [aria-selected="true"]');
+      // A closing surface's descendants can still be connected during layout cleanup.
+      const target = opener?.isConnected && !dialog.contains(opener) && opener !== document.body && !opener.matches(':disabled')
+        && opener.getClientRects().length > 0 && !opener.closest('[hidden], [inert]')
+        ? opener : fallback;
+      if (target?.isConnected && !dialog.contains(target) && !target.matches(':disabled')
+        && target.getClientRects().length > 0 && !target.closest('[hidden], [inert]')) target.focus({ preventScroll: true });
+    };
+    if (!modal) {
+      if (!restoreNonModalFocus) return;
+      let focusWasInside = dialog.contains(document.activeElement);
+      const observeFocus = (event: FocusEvent): void => {
+        focusWasInside = event.target instanceof Node && dialog.contains(event.target);
+      };
+      document.addEventListener('focusin', observeFocus);
+      return () => {
+        document.removeEventListener('focusin', observeFocus);
+        if (modalRef.current || focusScope?.current !== scope) return;
+        const active = document.activeElement;
+        if (dialog.contains(active) || (active === document.body && focusWasInside)) returnFocus();
+      };
+    }
     const restoreBackground = makeBackgroundInert(dialog);
     const focusStart = (): void => { (initialFocusRef.current ?? dialog).focus({ preventScroll: true }); };
     const onKeyDown = (event: KeyboardEvent): void => {
@@ -112,12 +138,7 @@ export function useModalFocus({ modal, dialogRef, initialFocusRef, onClose }: {
       restoreBackground();
       // Resizing to a wide aside keeps the user's focus in its content.
       if (!modalRef.current && dialog.isConnected) return;
-      const fallback = document.querySelector<HTMLElement>('[role="grid"], .workspace-tabs [aria-selected="true"]');
-      // A closing dialog's descendants can still be connected during layout cleanup.
-      const target = opener?.isConnected && !dialog.contains(opener) && opener !== document.body && !opener.matches(':disabled')
-        && opener.getClientRects().length > 0 && !opener.closest('[hidden], [inert]')
-        ? opener : fallback;
-      if (target?.isConnected && !target.closest('[hidden], [inert]')) target.focus({ preventScroll: true });
+      returnFocus();
     };
-  }, [modal, dialogRef, initialFocusRef]);
+  }, [modal, dialogRef, initialFocusRef, restoreNonModalFocus, focusScope, scope]);
 }

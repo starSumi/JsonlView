@@ -99,6 +99,24 @@ body.is-resizing-detail .detail-splitter {
   display: none;
 }
 
+.record-page-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
+}
+
+.record-page-body.has-page-waterfall > .data-grid-scroll {
+  flex: 1 1 var(--record-table-min-height);
+  min-height: 0;
+}
+
+.record-page-body.has-page-waterfall > .page-waterfall:not(.is-collapsed) {
+  max-height: min(50%, max(25px, calc(100% - var(--record-table-min-height))));
+}
+
 .problems-view {
   display: flex;
   flex: 1 1 auto;

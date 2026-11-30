@@ -77,7 +77,7 @@ export function TimelineView({ rows, selectedOrdinal, onSelect }: TimelineViewPr
   }
 
   return (
-    <div className="timeline-scroll" ref={scrollRef}>
+    <div className="timeline-scroll jv-scroll-pane" ref={scrollRef}>
       <ul className="virtual-space timeline-list" style={{ height: virtualizer.getTotalSize() }} aria-label="Event timeline">
         {virtualizer.getVirtualItems().map((item) => {
           const row = rows[item.index];
@@ -193,7 +193,7 @@ export function SchemaView({ fields, total, loading }: SchemaViewProps): React.J
   };
 
   return (
-    <div className="schema-scroll" ref={scrollRef} role="treegrid" aria-label="Observed JSON schema tree" aria-rowcount={total}>
+    <div className="schema-scroll jv-scroll-pane" ref={scrollRef} role="treegrid" aria-label="Observed JSON schema tree" aria-rowcount={total}>
       {/* biome-ignore lint/a11y/useFocusableInteractive: Schema treegrid keyboard and focus contract is a separate C2 task */}
       {/* biome-ignore lint/a11y/useSemanticElements: Schema treegrid keeps its virtualized CSS row surface until the separate C2 task */}
       <div className="schema-tree-header" role="row">
@@ -322,7 +322,7 @@ export function ProblemsView({ problems, onSelectOrdinal, complete, hasAfter, on
           {hasAfter && onContinue ? <button type="button" onClick={onContinue} disabled={loading}>Continue scan</button> : null}
         </div>
       ) : null}
-      <div className="problems-scroll" ref={scrollRef}>
+      <div className="problems-scroll jv-scroll-pane" ref={scrollRef}>
         <ul className="virtual-space problems-list" style={{ height: virtualizer.getTotalSize() }} aria-label="JSONL problems">
           {virtualizer.getVirtualItems().map((item) => {
             const problem = problems[item.index];

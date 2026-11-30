@@ -1,5 +1,5 @@
 import type React from 'react';
-import { Check, CircleAlert, LoaderCircle, PanelLeft, RefreshCw } from 'lucide-react';
+import { Check, CircleAlert, LoaderCircle, RefreshCw } from 'lucide-react';
 import { formatBytes } from '@webview/format';
 
 export interface WorkspaceHeaderProps {
@@ -11,14 +11,21 @@ export interface WorkspaceHeaderProps {
   indexedRecords: string;
   validRecords: string;
   problemRecords: string;
+  scannerLabel?: 'Node' | 'Native' | undefined;
   complete: boolean;
   phase: string;
   appendPending: boolean;
   rebuildAvailable: boolean;
   rebuildBusy: boolean;
-  navigatorVisible: boolean;
+  /** Actual shared left-pane visibility, including source routes and docked Query. */
+  sessionsVisible: boolean;
+  leftPaneControls?: 'studio-drawer' | 'query-studio' | 'sessions-workbench-left';
+  detailVisible: boolean;
+  detailDisabled: boolean;
+  shellLayoutControls?: boolean | undefined;
   onRebuild: () => void;
-  onOpenNavigator: () => void;
+  onToggleSessions: () => void;
+  onToggleDetail: () => void;
 }
 
 export function WorkspaceHeader({ children, navigation, secondary, ...status }: WorkspaceHeaderProps): React.JSX.Element {
@@ -31,10 +38,11 @@ export function WorkspaceHeader({ children, navigation, secondary, ...status }: 
   return (
     <header className="workspace-header">
       <div className="workspace-header-primary">
-        <button type="button" className="icon-button navigator-action" title={status.navigatorVisible ? 'Session Navigator is open' : 'Open Session Navigator'}
-          aria-label="Session Navigator" aria-expanded={status.navigatorVisible} onClick={status.onOpenNavigator}>
-          <span className="navigator-glyph" aria-hidden="true"><PanelLeft size={16} /></span>
-        </button>
+        {status.shellLayoutControls !== false ? <button type="button" className="icon-button navigator-action" title={status.sessionsVisible ? 'Close left pane' : 'Open Agent Sessions'}
+          aria-label={status.sessionsVisible ? 'Close left pane' : 'Open Agent Sessions'}
+          aria-controls={status.leftPaneControls ?? 'studio-drawer'} aria-expanded={status.sessionsVisible} onClick={status.onToggleSessions}>
+          <span className="layout-glyph layout-glyph-left" data-expanded={status.sessionsVisible} aria-hidden="true" />
+        </button> : null}
         {navigation}
         <div className="toolbar workspace-controls">
           {children}
@@ -52,6 +60,13 @@ export function WorkspaceHeader({ children, navigation, secondary, ...status }: 
           </button>
         ) : null}
         </div>
+        {status.shellLayoutControls !== false ? <button type="button" className="icon-button detail-layout-action" data-detail-toggle="true"
+          title={status.detailVisible ? 'Close last opened record detail' : 'Open last opened record detail'}
+          aria-label={status.detailVisible ? 'Close last opened record detail' : 'Open last opened record detail'}
+          aria-controls="record-detail" aria-expanded={status.detailVisible} disabled={status.detailDisabled}
+          onClick={status.onToggleDetail}>
+          <span className="layout-glyph layout-glyph-right" data-expanded={status.detailVisible} aria-hidden="true" />
+        </button> : null}
       </div>
       <div className={`workspace-header-secondary${secondary ? ' has-query' : ''}`}>
         <div className="status-strip" role="status" aria-live="polite">
@@ -79,6 +94,7 @@ export function WorkspaceHeader({ children, navigation, secondary, ...status }: 
             {!status.complete ? <LoaderCircle size={13} className="spin" aria-hidden /> : null}
             {status.phase}
           </span>
+          {status.scannerLabel ? <span className="status-metric status-scanner">Last reported scanner: {status.scannerLabel}</span> : null}
           <span className="progress-track" role="progressbar" aria-label={`${progress.toFixed(0)}% indexed`}
             aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(progress)}
             aria-valuetext={`${Math.round(progress)}% indexed`}>

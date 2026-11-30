@@ -1,0 +1,2 @@
+if (outer) { if (middle) { if (inner) act(); } }
+try { cleanup(); } catch {}

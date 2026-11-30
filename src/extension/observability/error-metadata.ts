@@ -3,10 +3,13 @@ const ERROR_NAMES = new Set([
   'EvalError', 'AggregateError', 'AbortError', 'InvalidStateError', 'SecurityError',
   'NotAllowedError', 'TimeoutError', 'NetworkError', 'StartupTimeout',
   'AcpRpcError', 'AcpSessionTimeoutError', 'AcpSessionCancelledError',
+  'JsonlEngineError',
 ]);
 const ERROR_CODES = new Set([
   'ABORT_ERR', 'ERR_CANCELED', 'EACCES', 'EBUSY', 'EEXIST', 'EIO', 'EISDIR',
   'EMFILE', 'ENFILE', 'ENOENT', 'ENOMEM', 'ENOSPC', 'ENOTDIR', 'EPERM', 'EROFS', 'ETIMEDOUT',
+  'ABORTED', 'DISPOSED', 'INVALID_ARGUMENT', 'INVALID_RECORD_REF', 'NOT_A_FILE', 'SOURCE_TOO_LARGE',
+  'QUEUE_FULL', 'READ_BUDGET_EXCEEDED', 'SOURCE_CHANGED', 'STALE_GENERATION', 'UNEXPECTED_EOF',
 ]);
 
 export interface ErrorMetadata {
@@ -16,6 +19,10 @@ export interface ErrorMetadata {
 
 export function isSafeErrorName(value: unknown): value is string {
   return typeof value === 'string' && (value === 'UnknownError' || ERROR_NAMES.has(value));
+}
+
+export function isSafeErrorCode(value: unknown): value is string {
+  return typeof value === 'string' && ERROR_CODES.has(value);
 }
 
 /** Inspect only data descriptors: never run an error getter or coerce a thrown value. */
@@ -41,6 +48,6 @@ export function classifyErrorMetadata(error: unknown): ErrorMetadata {
   const code = dataProperty(error, 'code');
   return {
     errorName: isSafeErrorName(name) ? name : 'UnknownError',
-    ...(typeof code === 'string' && ERROR_CODES.has(code) ? { errorCode: code } : {}),
+    ...(isSafeErrorCode(code) ? { errorCode: code } : {}),
   };
 }

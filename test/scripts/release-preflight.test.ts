@@ -9,7 +9,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error release-preflight.mjs has no emitted declaration file.
 import { collectSourceProvenanceFailures, compareNativeCandidateDigests, compareNpmCandidateIdentity, comparePackageIdentities, compareSourceProvenance, findCredentialKinds, findForbiddenDistributionPaths, findUnexpectedVsixDistributionPaths, findUnreferencedNpmAssets, findUnreferencedVsixAssets, normalizeRepositoryIdentity, projectVsixPairCheck, validatePackageIdentity, validateSourceProvenance, verifyNpmCandidateIntegrity, verifyVsixArtifactIntegrity } from '../../scripts/release-preflight.mjs';
 // @ts-expect-error JavaScript release helper has no emitted declaration file.
-import { bundleFromCandidateInventory, bundleInventoryDigest, compareBundleInventories } from '../../scripts/bundle-integrity.mjs';
+import { bundleFromCandidateInventory, bundleInventoryDigest, compareBundleInventories, DISTRIBUTION_FILES } from '../../scripts/bundle-integrity.mjs';
 // @ts-expect-error verify-native-provenance.mjs has no emitted declaration file.
 import { validateProvenanceSourceBinding } from '../../scripts/verify-native-provenance.mjs';
 // @ts-expect-error vsix-native-integrity.mjs has no emitted declaration file.
@@ -26,6 +26,7 @@ import { resolveNpmInvocation, resolvePnpmInvocation } from '../../scripts/packa
 import { computeVsixPairSha256 } from '../../scripts/verify-vsix-targets.mjs';
 
 const temporaryDirectories: string[] = [];
+const distributionFiles = DISTRIBUTION_FILES as readonly string[];
 
 afterEach(async () => {
   await Promise.all(temporaryDirectories.splice(0).map((directory) => rm(directory, { recursive: true, force: true })));
@@ -435,15 +436,15 @@ describe('release candidate integrity', () => {
   });
 
   it('rejects npm and VSIX candidates built from different production bundles', () => {
-    const npmFiles = ['execution-bundle-inventory.json', 'execution-identity.json', 'extension.cjs', 'mcp-server.cjs', 'webview.css', 'webview.js'].map((path, index) => ({
+    const npmFiles = distributionFiles.map((path, index) => ({
       path,
       bytes: index + 1,
       sha256: String(index + 1).repeat(64),
     }));
     const vsixFiles = npmFiles.map((file) => ({ ...file }));
     vsixFiles[0] = { ...vsixFiles[0]!, sha256: 'f'.repeat(64) };
-    const npmBundle = { files: npmFiles, bytes: 21, sha256: bundleInventoryDigest(npmFiles) };
-    const vsixBundle = { files: vsixFiles, bytes: 21, sha256: bundleInventoryDigest(vsixFiles) };
+    const npmBundle = { files: npmFiles, bytes: npmFiles.reduce((sum, file) => sum + file.bytes, 0), sha256: bundleInventoryDigest(npmFiles) };
+    const vsixBundle = { files: vsixFiles, bytes: vsixFiles.reduce((sum, file) => sum + file.bytes, 0), sha256: bundleInventoryDigest(vsixFiles) };
 
     expect(compareBundleInventories(npmBundle, npmBundle)).toEqual([]);
     expect(compareBundleInventories(npmBundle, vsixBundle)).toContain('bundle inventory digests differ');
@@ -501,17 +502,28 @@ describe('release candidate integrity', () => {
 
   it('rejects missing, duplicate, and unexpected VSIX production bundle entries', async () => {
     const directory = await createTemporaryDirectory();
-    const validEntries = [
-      { name: 'extension/dist/execution-bundle-inventory.json', contents: Buffer.from('{}', 'utf8') },
-      { name: 'extension/dist/execution-identity.json', contents: Buffer.from('{}', 'utf8') },
-      { name: 'extension/dist/extension.cjs', contents: Buffer.from('extension', 'utf8') },
-      { name: 'extension/dist/mcp-server.cjs', contents: Buffer.from('mcp-server', 'utf8') },
-      { name: 'extension/dist/webview.css', contents: Buffer.from('css', 'utf8') },
-      { name: 'extension/dist/webview.js', contents: Buffer.from('webview', 'utf8') },
-    ];
+    const content = new Map([
+      ['execution-bundle-inventory.json', '{}'],
+      ['execution-identity.json', '{}'],
+      ['extension.cjs', 'extension'],
+      ['mcp-server.cjs', 'mcp-server'],
+      ['sessions-workbench.css', 'workbench-css'],
+      ['sessions-workbench.js', 'workbench-js'],
+      ['webview.css', 'css'],
+      ['webview.js', 'webview'],
+    ]);
+    const validEntries = distributionFiles.map((path: string) => ({
+      name: `extension/dist/${path}`,
+      contents: Buffer.from(content.get(path) ?? '', 'utf8'),
+    }));
     const valid = join(directory, 'valid-bundle.vsix');
     await writeFile(valid, createStoredZip(validEntries));
-    await expect(inventoryEmbeddedVsixBundle(valid)).resolves.toMatchObject({ files: expect.any(Array) });
+    const embeddedBundle = await inventoryEmbeddedVsixBundle(valid);
+    expect(embeddedBundle.files.map((file: { path: string }) => file.path)).toEqual(distributionFiles);
+    expect(embeddedBundle.files.map((file: { path: string }) => file.path)).toEqual(expect.arrayContaining([
+      'sessions-workbench.js',
+      'sessions-workbench.css',
+    ]));
 
     const duplicate = join(directory, 'duplicate-bundle.vsix');
     await writeFile(duplicate, createStoredZip([...validEntries, validEntries[2]!]));
@@ -525,7 +537,7 @@ describe('release candidate integrity', () => {
     await expect(inventoryEmbeddedVsixBundle(unexpected)).rejects.toThrow(/unexpected/i);
 
     const missing = join(directory, 'missing-bundle.vsix');
-    await writeFile(missing, createStoredZip(validEntries.slice(0, 2)));
+    await writeFile(missing, createStoredZip(validEntries.filter((entry) => !entry.name.endsWith('/sessions-workbench.js'))));
     await expect(inventoryEmbeddedVsixBundle(missing)).rejects.toThrow(/missing/i);
   });
 });

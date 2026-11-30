@@ -1,0 +1,121 @@
+/* Opt-in appearance only: overflow, gutters and viewport measurement stay with
+   the existing container. Native DOM scrolling and virtualized rows are unchanged. */
+:where(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover) {
+  --jv-sb-thumb: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.38));
+  --jv-sb-thumb-hover: var(--vscode-scrollbarSlider-hoverBackground, rgba(128, 128, 128, 0.58));
+  --jv-sb-thumb-active: var(--vscode-scrollbarSlider-activeBackground, rgba(128, 128, 128, 0.75));
+  --jv-sb-idle: var(--jv-sb-thumb);
+  --jv-sb-horizontal: var(--jv-sb-thumb);
+  /* Reset inherited standard colors before Chromium's axis-specific styling. */
+  scrollbar-width: auto;
+  scrollbar-color: auto;
+}
+
+.jv-scroll-hover {
+  --jv-sb-w: 5px;
+  --jv-sb-h: 4px;
+  --jv-sb-idle: transparent;
+}
+
+.jv-scroll-grid {
+  --jv-sb-w: 8px;
+  --jv-sb-h: 8px;
+  --jv-sb-horizontal: transparent;
+}
+
+.jv-scroll-pane,
+.jv-scroll-popover {
+  --jv-sb-w: 6px;
+  --jv-sb-h: 6px;
+}
+
+.jv-scroll-popover {
+  overscroll-behavior: contain;
+}
+
+/* Container state changes the effective colors consumed by the native parts.
+   Keeping discovery on the owner also updates parts when no thumb is hovered. */
+.jv-scroll-hover:hover {
+  --jv-sb-idle: var(--jv-sb-thumb);
+}
+
+.jv-scroll-grid:hover {
+  --jv-sb-horizontal: var(--jv-sb-thumb);
+}
+
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover):focus-within {
+  --jv-sb-idle: var(--jv-sb-thumb-hover);
+  --jv-sb-horizontal: var(--jv-sb-thumb-hover);
+}
+
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover)::-webkit-scrollbar {
+  width: var(--jv-sb-w);
+  height: var(--jv-sb-h);
+}
+
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover)::-webkit-scrollbar-track,
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover)::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover)::-webkit-scrollbar-thumb {
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background-color: var(--jv-sb-idle);
+  background-clip: padding-box;
+}
+
+.jv-scroll-grid::-webkit-scrollbar-thumb {
+  border-width: 2px;
+}
+
+.jv-scroll-grid::-webkit-scrollbar-thumb:horizontal {
+  background-color: var(--jv-sb-horizontal);
+}
+
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover)::-webkit-scrollbar-thumb:hover,
+.jv-scroll-grid::-webkit-scrollbar-thumb:horizontal:hover {
+  background-color: var(--jv-sb-thumb-hover);
+}
+
+:is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover)::-webkit-scrollbar-thumb:active,
+.jv-scroll-grid::-webkit-scrollbar-thumb:horizontal:active {
+  border-width: 1px;
+  background-color: var(--jv-sb-thumb-active);
+}
+
+/* Standard scrollbars cannot express separate axis visibility or exact pixels.
+   Keep non-auto standard properties out of the Chromium customization path. */
+@supports not selector(::-webkit-scrollbar) {
+  @media (forced-colors: none) {
+    :is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover) {
+      scrollbar-width: thin;
+      scrollbar-color: var(--jv-sb-thumb) transparent;
+    }
+
+    .jv-scroll-hover {
+      scrollbar-color: transparent transparent;
+    }
+
+    :is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover):is(:hover, :focus-within) {
+      scrollbar-color: var(--jv-sb-thumb-hover) transparent;
+    }
+
+    :is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover):active {
+      scrollbar-color: var(--jv-sb-thumb-active) transparent;
+    }
+  }
+}
+
+/* Change the values used by every state, including idle horizontal thumbs.
+   A more specific hover/focus/active selector therefore retains system colors.
+   Standard fallback stays auto in forced colors so the UA owns its contrast. */
+@media (forced-colors: active) {
+  :is(.jv-scroll-hover, .jv-scroll-grid, .jv-scroll-pane, .jv-scroll-popover) {
+    --jv-sb-thumb: CanvasText;
+    --jv-sb-thumb-hover: Highlight;
+    --jv-sb-thumb-active: Highlight;
+    --jv-sb-idle: CanvasText;
+    --jv-sb-horizontal: CanvasText;
+  }
+}

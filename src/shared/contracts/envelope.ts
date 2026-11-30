@@ -6,6 +6,12 @@ import { isProtocolDirection, MAX_PROTOCOL_DOCUMENT_ID_LENGTH, MAX_PROTOCOL_GENE
   PROTOCOL_VERSION, type ProtocolDelivery, type ProtocolDirection, type ProtocolIdentity } from './identity';
 import type { NavigatorBridgeResultV1, SourceRegistrationFactsV1 } from './navigation';
 import type { RevealAckPayload } from './reveal';
+import type { IntakeStatusReply, SourceDropMessage } from './intake';
+import type { MaterialWireReply, MaterialWireRequest } from './material-wire';
+import type { StudioSessionsReply, StudioSessionsRequest, StudioNavigationPresentation, StudioPresentationAck, StudioSessionsChangedPayload } from './studio-sessions';
+import type { StudioMcpChanged, StudioMcpReply, StudioMcpRequest } from './studio-mcp';
+import type { OperationsConfigurationReply, OperationsConfigurationRequest } from './operations';
+import type { WaterfallPreferenceSnapshot, WaterfallViewPreferenceV1 } from './waterfall-preference';
 
 export type { ProtocolDelivery, ProtocolDirection, ProtocolIdentity };
 
@@ -36,6 +42,7 @@ export type ProtocolEnvelopeValidation =
   | { ok: false; error: string };
 
 export type WebviewRequest =
+  | ProtocolEnvelope<'SET_WATERFALL_PREFERENCE', WaterfallViewPreferenceV1>
   | ProtocolEnvelope<'LOOKUP_LINEAGE_RECORD', LineageLookupRequest>
   | ProtocolEnvelope<'GET_GRAPH', Record<string, never>>
   | ProtocolEnvelope<'REVEAL_GRAPH_RECORD', GraphRevealRequest>
@@ -55,16 +62,37 @@ export type WebviewRequest =
   | ProtocolEnvelope<'SET_ROW_ORDER', { direction: RowSort['direction'] }>
   | ProtocolEnvelope<'OPEN_SESSION_NAVIGATOR', Record<string, never>>
   | ProtocolEnvelope<'SAVE_PREVIEW_AS', Record<string, never>>
+  | ProtocolEnvelope<'STUDIO_INTAKE', SourceDropMessage>
+  | ProtocolEnvelope<'STUDIO_CONNECT', Record<string, never>>
+  | ProtocolEnvelope<'MATERIAL_LIST', MaterialWireRequest & { type: 'list' }>
+  | ProtocolEnvelope<'MATERIAL_OPEN', MaterialWireRequest & { type: 'open' }>
+  | ProtocolEnvelope<'MATERIAL_SAVE_AS', MaterialWireRequest & { type: 'save-as' }>
+  | ProtocolEnvelope<'MATERIAL_INSPECT', MaterialWireRequest & { type: 'inspect' }>
+  | ProtocolEnvelope<'MATERIAL_ACK', MaterialWireRequest & { type: 'ack' }>
+  | ProtocolEnvelope<'SESSIONS_REQUEST', StudioSessionsRequest>
+  | ProtocolEnvelope<'STUDIO_PRESENTATION_ACK', StudioPresentationAck>
+  | ProtocolEnvelope<'STUDIO_MCP_REQUEST', StudioMcpRequest>
+  | ProtocolEnvelope<'GET_OPERATIONS_CONFIGURATION', OperationsConfigurationRequest>
   | ProtocolEnvelope<'DIAGNOSE_ERROR', { code: string; message: string; action?: 'explain' | 'copy' }>
   | ProtocolEnvelope<'CANCEL', { targetRequestId: string }>
   | ProtocolEnvelope<'REBUILD_INDEX', Record<string, never>>;
 
 export type ExtensionMessage =
+  | ProtocolEnvelope<'WATERFALL_PREFERENCE', WaterfallPreferenceSnapshot>
   | ProtocolEnvelope<'LINEAGE_LOOKUP_RESULT', LineageLookupReply>
   | ProtocolEnvelope<'GRAPH', DocumentGraphReply>
   | ProtocolEnvelope<'GRAPH_REVEAL_RESULT', GraphRevealReceipt>
   | ProtocolEnvelope<'OPENED', DocumentSummary>
   | ProtocolEnvelope<'PREVIEW_STATUS', TemporaryPreviewStatus>
+  | ProtocolEnvelope<'STUDIO_INTAKE_RESULT', IntakeStatusReply>
+  | ProtocolEnvelope<'MATERIAL_RESULT', MaterialWireReply>
+  | ProtocolEnvelope<'SESSIONS_RESULT', StudioSessionsReply>
+  | ProtocolEnvelope<'STUDIO_MCP_RESULT', StudioMcpReply>
+  | ProtocolEnvelope<'OPERATIONS_CONFIGURATION', OperationsConfigurationReply>
+  | ProtocolEnvelope<'OPEN_STUDIO_MCP', { version: 1 }>
+  | ProtocolEnvelope<'STUDIO_MCP_CHANGED', StudioMcpChanged>
+  | ProtocolEnvelope<'SESSIONS_CHANGED', StudioSessionsChangedPayload>
+  | ProtocolEnvelope<'MATERIAL_CONTEXT', { material: import('./materials').MaterialView }>
   | ProtocolEnvelope<'ROWS', RowPage>
   | ProtocolEnvelope<'PROBLEMS', ProblemPage>
   | ProtocolEnvelope<'DETAIL', RecordDetail>
@@ -78,10 +106,13 @@ export type ExtensionMessage =
   | ProtocolEnvelope<'ERROR', { code: string; message: string; recoverable: boolean }>
   | ProtocolEnvelope<'NAVIGATOR_STATUS', NavigatorBridgeResultV1>
   | ProtocolEnvelope<'NAVIGATOR_VISIBILITY', { visible: boolean }>
+  | ProtocolEnvelope<'OPEN_EMBEDDED_SESSIONS', { version: 1; presentation?: StudioNavigationPresentation; intentId?: string }>
+  | ProtocolEnvelope<'OPEN_NATIVE_DOCUMENT', import('./native-document-navigation').NativeDocumentActivation>
   | ProtocolEnvelope<'SOURCE_REGISTRATION_RESULT', SourceRegistrationFactsV1>;
 
 export type HostBroadcastMessageType =
-  | 'OPENED' | 'PREVIEW_STATUS' | 'INDEX_PROGRESS' | 'PROFILE_CHANGED' | 'SOURCE_INVALIDATED' | 'ERROR' | 'NAVIGATOR_VISIBILITY';
+  | 'WATERFALL_PREFERENCE'
+  | 'OPENED' | 'PREVIEW_STATUS' | 'INDEX_PROGRESS' | 'PROFILE_CHANGED' | 'SOURCE_INVALIDATED' | 'ERROR' | 'NAVIGATOR_VISIBILITY' | 'OPEN_EMBEDDED_SESSIONS' | 'OPEN_NATIVE_DOCUMENT' | 'SESSIONS_CHANGED' | 'MATERIAL_CONTEXT' | 'OPEN_STUDIO_MCP' | 'STUDIO_MCP_CHANGED';
 export type HostDeliveryFor<TType extends ExtensionMessage['type']> = TType extends 'REVEAL' ? 'request'
   : TType extends HostBroadcastMessageType ? 'reply' | 'broadcast' : 'reply';
 
@@ -100,6 +131,8 @@ export type WebviewOutboundRequest =
  * runtime lookup is also fail-closed for untrusted values.
  */
 const MESSAGE_DIRECTIONS = {
+  SET_WATERFALL_PREFERENCE: 'webview-to-host',
+  WATERFALL_PREFERENCE: 'host-to-webview',
   LOOKUP_LINEAGE_RECORD: 'webview-to-host',
   GET_GRAPH: 'webview-to-host',
   REVEAL_GRAPH_RECORD: 'webview-to-host',
@@ -116,6 +149,17 @@ const MESSAGE_DIRECTIONS = {
   SET_ROW_ORDER: 'webview-to-host',
   OPEN_SESSION_NAVIGATOR: 'webview-to-host',
   SAVE_PREVIEW_AS: 'webview-to-host',
+  STUDIO_INTAKE: 'webview-to-host',
+  STUDIO_CONNECT: 'webview-to-host',
+  MATERIAL_LIST: 'webview-to-host',
+  MATERIAL_OPEN: 'webview-to-host',
+  MATERIAL_SAVE_AS: 'webview-to-host',
+  MATERIAL_INSPECT: 'webview-to-host',
+  MATERIAL_ACK: 'webview-to-host',
+  SESSIONS_REQUEST: 'webview-to-host',
+  STUDIO_PRESENTATION_ACK: 'webview-to-host',
+  STUDIO_MCP_REQUEST: 'webview-to-host',
+  GET_OPERATIONS_CONFIGURATION: 'webview-to-host',
   DIAGNOSE_ERROR: 'webview-to-host',
   CANCEL: 'webview-to-host',
   REBUILD_INDEX: 'webview-to-host',
@@ -124,6 +168,15 @@ const MESSAGE_DIRECTIONS = {
   GRAPH_REVEAL_RESULT: 'host-to-webview',
   OPENED: 'host-to-webview',
   PREVIEW_STATUS: 'host-to-webview',
+  STUDIO_INTAKE_RESULT: 'host-to-webview',
+  MATERIAL_RESULT: 'host-to-webview',
+  SESSIONS_RESULT: 'host-to-webview',
+  STUDIO_MCP_RESULT: 'host-to-webview',
+  OPERATIONS_CONFIGURATION: 'host-to-webview',
+  OPEN_STUDIO_MCP: 'host-to-webview',
+  STUDIO_MCP_CHANGED: 'host-to-webview',
+  SESSIONS_CHANGED: 'host-to-webview',
+  MATERIAL_CONTEXT: 'host-to-webview',
   ROWS: 'host-to-webview',
   PROBLEMS: 'host-to-webview',
   DETAIL: 'host-to-webview',
@@ -137,6 +190,8 @@ const MESSAGE_DIRECTIONS = {
   ERROR: 'host-to-webview',
   NAVIGATOR_STATUS: 'host-to-webview',
   NAVIGATOR_VISIBILITY: 'host-to-webview',
+  OPEN_EMBEDDED_SESSIONS: 'host-to-webview',
+  OPEN_NATIVE_DOCUMENT: 'host-to-webview',
   SOURCE_REGISTRATION_RESULT: 'host-to-webview',
 } satisfies Record<WebviewRequest['type'] | ExtensionMessage['type'], ProtocolDirection>;
 

@@ -1,4 +1,4 @@
-import { mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, realpath, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -8,12 +8,27 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 const host = vi.hoisted(() => ({ dialog: vi.fn(), open: vi.fn(), error: vi.fn(), info: vi.fn(),
   commands: new Map<string, (node: unknown) => unknown>(),
   writeTarget: '', failWrite: false, replaceTarget: false, overwriteBeforeRead: false, beforeWrite: undefined as undefined | (() => Promise<void>),
+  pauseReadClose: undefined as undefined | { path: string; wait: () => Promise<void> },
+  changedDirectory: '', afterExclusiveOpen: undefined as undefined | (() => void),
 }));
 vi.mock('node:fs/promises', async (original) => {
   const actual = await original<typeof import('node:fs/promises')>();
-  return { ...actual, open: async (...args: Parameters<typeof actual.open>) => {
+  return { ...actual, lstat: async (path: string) => {
+    const stats = await actual.lstat(path);
+    if (path === host.changedDirectory) stats.ino = stats.ino === 0 ? 1 : 0;
+    return stats;
+  }, open: async (...args: Parameters<typeof actual.open>) => {
     const handle = await actual.open(...args);
+    const pause = host.pauseReadClose;
+    if (pause && args[0] === pause.path && args[1] === 'r') {
+      return new Proxy(handle, { get(target, property) {
+        if (property === 'close') return async () => { await target.close(); await pause.wait(); };
+        const value: unknown = Reflect.get(target, property);
+        return typeof value === 'function' ? value.bind(target) : value;
+      } });
+    }
     if (args[0] !== host.writeTarget || args[1] !== 'wx+') return handle;
+    host.afterExclusiveOpen?.();
     return new Proxy(handle, { get(target, property) {
       if (property === 'read' && host.overwriteBeforeRead) return async (...values: unknown[]) => {
         host.overwriteBeforeRead = false;
@@ -46,7 +61,6 @@ vi.mock('vscode', () => ({
   commands: { executeCommand: host.open, registerCommand: (id: string, handler: (node: unknown) => unknown) => { host.commands.set(id, handler); return { dispose() {} }; } },
 }));
 import { derivePreviewFilename, SessionPreviews } from '../../src/experimental/session-navigator/session-previews';
-import { RecentPreviewsTreeProvider } from '../../src/experimental/session-navigator/recent-previews';
 
 let previews: SessionPreviews;
 let directory: string;
@@ -57,6 +71,8 @@ beforeEach(async () => {
   host.open.mockReset().mockResolvedValue(undefined);
   host.error.mockReset(); host.info.mockReset();
   host.commands.clear(); host.writeTarget = ''; host.failWrite = false; host.replaceTarget = false; host.overwriteBeforeRead = false; host.beforeWrite = undefined;
+  host.pauseReadClose = undefined;
+  host.changedDirectory = ''; host.afterExclusiveOpen = undefined;
 });
 afterEach(async () => { await previews.dispose(); await rm(directory, { recursive: true, force: true }); });
 const signal = (): AbortSignal => new AbortController().signal;
@@ -67,13 +83,35 @@ it('keeps metadata only and reopens a preview during this session', async () => 
   expect(JSON.stringify(previews.list())).not.toContain('秘密');
   await previews.reopen(preview!.id);
   expect(host.open).toHaveBeenCalledWith('vscode.openWith', preview!.sourceUri, 'jsonlView.editor');
-  const tree = new RecentPreviewsTreeProvider(previews); tree.register();
-  const [node] = tree.getChildren();
-  expect(tree.getTreeItem(node!).description).toContain('1 records');
-  await host.commands.get('jsonlView.previews.open')!({ id: node!.id });
+  expect(await previews.reopen(preview!.id)).toBe(true);
   expect(host.open).toHaveBeenCalledTimes(2);
-  await host.commands.get('jsonlView.previews.open')!({ id: 'forged', sourceUri: uri(join(directory, 'other')) });
-  expect(host.open).toHaveBeenCalledTimes(2); tree.dispose();
+  expect(await previews.reopen('forged')).toBe(false);
+  expect(host.open).toHaveBeenCalledTimes(2);
+});
+
+it('checks request ownership after the owned file read and before opening the editor', async () => {
+  const text = '{"synthetic":true}\n';
+  const preview = (await previews.create(text, 1, signal()))!;
+  let markReadClosed!: () => void;
+  let resumeRead!: () => void;
+  const readClosed = new Promise<void>(resolve => { markReadClosed = resolve; });
+  const releaseRead = new Promise<void>(resolve => { resumeRead = resolve; });
+  const controller = new AbortController();
+  const beforeOpen = vi.fn();
+  host.pauseReadClose = { path: preview.sourceUri.fsPath, wait: async () => {
+    markReadClosed();
+    await releaseRead;
+  } };
+  const reopening = previews.reopen(preview.id, beforeOpen, () => !controller.signal.aborted);
+  await Promise.race([readClosed, reopening.then(() => { throw new Error('Expected read barrier before opening'); })]);
+  controller.abort();
+  resumeRead();
+  expect(await reopening).toBe(false);
+  expect(beforeOpen).not.toHaveBeenCalled();
+  expect(host.open).not.toHaveBeenCalled();
+  expect(await readFile(preview.sourceUri.fsPath, 'utf8')).toBe(text);
+  host.pauseReadClose = undefined;
+  expect(await previews.reopen(preview.id)).toBe(true);
 });
 
 it('cancels without losing the original and saves exact UTF-8 Unicode and CRLF bytes', async () => {
@@ -221,13 +259,22 @@ it.each([false, true])('retains a partial or replaced target when its ownership 
   expect(previews.get(preview.sourceUri)?.status).toBe('temporary');
 });
 
-it('removes a failed target only while its empty creation identity is unchanged', async () => {
+it('retains an empty failed Save As target and refuses a retry at that path', async () => {
   const preview = (await previews.create('{}', 1, signal()))!;
-  const target = uri(join(directory, 'empty-failure.jsonl')); host.dialog.mockResolvedValue(target);
+  const target = uri(join(await realpath(directory), 'empty-failure.jsonl')); host.dialog.mockResolvedValue(target);
   host.writeTarget = target.fsPath; host.beforeWrite = async () => { throw new Error('synthetic write unavailable'); };
+  const saved = vi.fn();
+  previews.onDidSave(saved);
   expect(await previews.saveAs(preview.sourceUri)).toBe('failed');
-  await expect(readFile(target.fsPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  expect(await readFile(target.fsPath)).toHaveLength(0);
+  expect(previews.get(preview.sourceUri)?.status).toBe('temporary');
+  host.beforeWrite = undefined;
+  expect(await previews.saveAs(preview.sourceUri)).toBe('failed');
   expect(await readFile(preview.sourceUri.fsPath, 'utf8')).toBe('{}');
+  expect(host.open).not.toHaveBeenCalled();
+  expect(saved).not.toHaveBeenCalled();
+  await previews.dispose();
+  expect(await readFile(target.fsPath)).toHaveLength(0);
 });
 
 it('preserves an external same-inode overwrite when destination verification fails', async () => {
@@ -249,6 +296,27 @@ it('drains a dispatched write on disposal and preserves its saved destination', 
   const disposing = previews.dispose(); finish();
   expect(await saving).toBe('saved'); await disposing;
   expect(await readFile(target.fsPath, 'utf8')).toBe('{}'); expect(host.open).not.toHaveBeenCalled();
+});
+
+it.each(['before creation', 'after creation', 'during write'] as const)('rejects destination parent drift %s without opening or publishing', async (phase) => {
+  const preview = (await previews.create('{}', 1, signal()))!;
+  const parent = await realpath(directory);
+  const target = uri(join(parent, 'changed-parent.jsonl'));
+  const saved = vi.fn();
+  previews.onDidSave(saved);
+  host.dialog.mockResolvedValue(target);
+  host.writeTarget = target.fsPath;
+  const changeParent = (): void => { host.changedDirectory = parent; };
+  if (phase === 'before creation') host.pauseReadClose = { path: preview.sourceUri.fsPath, wait: async () => { changeParent(); } };
+  else if (phase === 'after creation') host.afterExclusiveOpen = changeParent;
+  else host.beforeWrite = async () => { changeParent(); };
+  expect(await previews.saveAs(preview.sourceUri)).toBe('failed');
+  if (phase === 'before creation') await expect(readFile(target.fsPath)).rejects.toMatchObject({ code: 'ENOENT' });
+  else expect(await readFile(target.fsPath, 'utf8')).toBe(phase === 'after creation' ? '' : '{}');
+  expect(await readFile(preview.sourceUri.fsPath, 'utf8')).toBe('{}');
+  expect(previews.get(preview.sourceUri)?.status).toBe('temporary');
+  expect(saved).not.toHaveBeenCalled();
+  expect(host.open).not.toHaveBeenCalled();
 });
 
 it('refuses changed sources and destinations inside its owned temporary directory', async () => {

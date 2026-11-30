@@ -23,6 +23,9 @@ export interface UseNativePopoverAnchorOptions {
   readonly toggleRef: React.RefObject<HTMLElement | null>;
   readonly onSizeChange: (size: NativePopoverAnchorSize) => void;
   readonly clampSize: (size: NativePopoverAnchorSize) => NativePopoverAnchorSize;
+  readonly nativePopover?: boolean;
+  readonly anchorToToggle?: boolean;
+  readonly focusOnOpen?: boolean;
 }
 
 export interface NativePopoverAnchorResult {
@@ -84,6 +87,9 @@ export function useNativePopoverAnchor({
   toggleRef,
   onSizeChange,
   clampSize,
+  nativePopover = true,
+  anchorToToggle = true,
+  focusOnOpen = true,
 }: UseNativePopoverAnchorOptions): NativePopoverAnchorResult {
   const onSizeChangeRef = useRef(onSizeChange);
   const clampSizeRef = useRef(clampSize);
@@ -97,7 +103,7 @@ export function useNativePopoverAnchor({
   useLayoutEffect(() => {
     const panel = studioRef.current as NativePopoverElement | null;
     if (panel === null) return;
-    if (!open) {
+    if (!open || !nativePopover) {
       syncNativePopover(panel, false);
       clearNativeResizeSize(panel);
       return;
@@ -108,10 +114,10 @@ export function useNativePopoverAnchor({
       syncNativePopover(panel, false);
       clearNativeResizeSize(panel);
     };
-  }, [open, studioRef]);
+  }, [nativePopover, open, studioRef]);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open || !anchorToToggle) return;
     const panel = studioRef.current;
     if (panel === null) return;
 
@@ -139,10 +145,10 @@ export function useNativePopoverAnchor({
       window.removeEventListener('resize', scheduleUpdate);
       window.removeEventListener('scroll', scheduleUpdate, { capture: true });
     };
-  }, [open, studioRef, toggleRef]);
+  }, [anchorToToggle, open, studioRef, toggleRef]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !nativePopover) return;
     const panel = studioRef.current;
     if (panel === null) return;
 
@@ -183,15 +189,15 @@ export function useNativePopoverAnchor({
         observerFrameRef.current = undefined;
       }
     };
-  }, [maximized, open, studioRef]);
+  }, [maximized, nativePopover, open, studioRef]);
 
   useEffect(() => {
-    if (!open) return;
+    if (!open || !focusOnOpen) return;
     const panel = studioRef.current;
     if (panel === null) return;
     const control = panel.querySelector<HTMLElement>('input:not([disabled]), select:not([disabled]), button:not([disabled]), textarea:not([disabled])');
     (control ?? panel).focus({ preventScroll: true });
-  }, [open, studioRef]);
+  }, [focusOnOpen, open, studioRef]);
 
   return {
     style: {

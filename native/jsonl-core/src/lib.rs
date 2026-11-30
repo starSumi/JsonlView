@@ -1,11 +1,15 @@
 use memchr::memchr_iter;
-use napi::bindgen_prelude::{Error, Status, Uint8Array, Uint32Array};
+use napi::bindgen_prelude::{Status, Uint8Array, Uint32Array};
 use napi_derive::napi;
+
+pub use ffi_boundary::BoundaryStatus;
+use ffi_boundary::{boundary_error, guard};
 
 pub const ABI_VERSION: u32 = 2;
 pub const CAPABILITY_SCAN_LF: u32 = 1 << 0;
 pub const CAPABILITY_MCP_MANAGER: u32 = 1 << 1;
 pub const CAPABILITY_QUERY_RECORDS: u32 = 1 << 2;
+pub const CAPABILITY_METADATA_PATH_LEASE: u32 = 1 << 3;
 pub const MAX_SCAN_OFFSETS: u32 = 16 * 1024;
 
 #[derive(Debug, PartialEq, Eq)]
@@ -55,47 +59,66 @@ pub fn scan_lf_into_core(
     Ok(written)
 }
 
-#[napi(js_name = "abiVersion")]
-pub fn abi_version() -> u32 {
-    ABI_VERSION
+#[napi(js_name = "abiVersion", catch_unwind)]
+pub fn abi_version() -> napi::Result<u32, BoundaryStatus> {
+    guard(|| Ok(ABI_VERSION))
 }
 
-#[napi]
-pub fn capabilities() -> u32 {
-    CAPABILITY_SCAN_LF | CAPABILITY_MCP_MANAGER | CAPABILITY_QUERY_RECORDS
+#[napi(catch_unwind)]
+pub fn capabilities() -> napi::Result<u32, BoundaryStatus> {
+    guard(|| {
+        let base = CAPABILITY_SCAN_LF | CAPABILITY_MCP_MANAGER | CAPABILITY_QUERY_RECORDS;
+        Ok(if cfg!(windows) {
+            base | CAPABILITY_METADATA_PATH_LEASE
+        } else {
+            base
+        })
+    })
 }
 
-#[napi(js_name = "mcpManagerCapability")]
-pub fn mcp_manager_capability() -> u32 {
-    CAPABILITY_MCP_MANAGER
+#[napi(js_name = "metadataPathLeaseCapability", catch_unwind)]
+pub fn metadata_path_lease_capability() -> napi::Result<u32, BoundaryStatus> {
+    guard(|| Ok(CAPABILITY_METADATA_PATH_LEASE))
 }
 
-#[napi(js_name = "scanLf")]
-pub fn scan_lf(input: Uint8Array, start: u32, limit: u32) -> napi::Result<Uint32Array> {
-    let limit = validate_scan_limit(limit).map_err(|_| {
-        Error::new(
-            Status::InvalidArg,
-            "limit exceeds the bounded scanner output",
-        )
-    })?;
-    if input.len() > u32::MAX as usize {
-        return Err(Error::new(
-            Status::InvalidArg,
-            "input exceeds the u32 offset domain",
-        ));
-    }
-    if start as usize > input.len() {
-        return Err(Error::new(Status::InvalidArg, "start is outside the input"));
-    }
-    let mut offsets = Vec::with_capacity(limit);
-    for relative in memchr_iter(b'\n', &input[start as usize..]).take(limit) {
-        offsets.push(
-            u32::try_from(start as usize + relative).map_err(|_| {
-                Error::new(Status::InvalidArg, "input exceeds the u32 offset domain")
-            })?,
-        );
-    }
-    Ok(Uint32Array::from(offsets))
+#[napi(js_name = "mcpManagerCapability", catch_unwind)]
+pub fn mcp_manager_capability() -> napi::Result<u32, BoundaryStatus> {
+    guard(|| Ok(CAPABILITY_MCP_MANAGER))
+}
+
+#[napi(js_name = "scanLf", catch_unwind)]
+pub fn scan_lf(
+    input: Uint8Array,
+    start: u32,
+    limit: u32,
+) -> napi::Result<Uint32Array, BoundaryStatus> {
+    guard(|| {
+        let limit = validate_scan_limit(limit).map_err(|_| {
+            boundary_error(
+                Status::InvalidArg,
+                "limit exceeds the bounded scanner output",
+            )
+        })?;
+        if input.len() > u32::MAX as usize {
+            return Err(boundary_error(
+                Status::InvalidArg,
+                "input exceeds the u32 offset domain",
+            ));
+        }
+        if start as usize > input.len() {
+            return Err(boundary_error(
+                Status::InvalidArg,
+                "start is outside the input",
+            ));
+        }
+        let mut offsets = Vec::with_capacity(limit);
+        for relative in memchr_iter(b'\n', &input[start as usize..]).take(limit) {
+            offsets.push(u32::try_from(start as usize + relative).map_err(|_| {
+                boundary_error(Status::InvalidArg, "input exceeds the u32 offset domain")
+            })?);
+        }
+        Ok(Uint32Array::from(offsets))
+    })
 }
 
 #[cfg(test)]
@@ -181,7 +204,10 @@ mod tests {
     }
 }
 
+mod ffi_boundary;
 mod mcp_manager;
+mod metadata_path_lease;
 mod query_core;
 
+pub use metadata_path_lease::MetadataPathLease;
 pub use query_core::{query_jsonl, query_records};

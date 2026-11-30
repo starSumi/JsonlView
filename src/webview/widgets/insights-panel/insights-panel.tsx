@@ -32,7 +32,7 @@ export function InsightsPanel({
   return (
     <div className={`insights-shell${showAggregates ? '' : ' insights-shell-single'}`}>
       {showAggregates ? <InsightsToolbar {...toolbar} /> : null}
-      <div className="insights-content">
+      <div className="insights-content jv-scroll-pane">
         {showAggregates ? (
           <InsightsView
             categories={toolbar.result?.categories ?? []}
@@ -52,12 +52,12 @@ export function InsightsPanel({
           </div>
         ) : null}
         {bfclSummary !== undefined ? (
-          <div className="bfcl-insights-scroll">
+          <div className="bfcl-insights-scroll jv-scroll-pane">
             <BfclInsights summary={bfclSummary} />
           </div>
         ) : null}
         {opentelemetrySummary !== undefined ? (
-          <div className="bfcl-insights-scroll">
+          <div className="bfcl-insights-scroll jv-scroll-pane">
             <OpenTelemetryInsights summary={opentelemetrySummary} />
           </div>
         ) : null}

@@ -14,6 +14,7 @@ export interface NewlineScannerCalibration {
 export interface NewlineScannerDiagnostics {
   requestedMode: NewlineScannerMode;
   activeMode: ActiveNewlineScanner;
+  lastBatchBackend?: Exclude<ActiveNewlineScanner, 'pending'>;
   maxScanBytes: number;
   lastNodeStrategy?: NodeNewlineStrategy;
   nativePath?: string;

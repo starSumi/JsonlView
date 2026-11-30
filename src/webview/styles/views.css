@@ -6,14 +6,23 @@
 }
 
 .workspace-header-primary {
+  position: relative;
   flex: 0 0 34px;
   gap: 6px;
   overflow: hidden;
-  padding: 0 8px 0 4px;
+  padding: 0 42px 0 4px;
 }
 
 .workspace-header-primary > .navigator-action {
   order: 0;
+  flex: 0 0 28px;
+}
+
+.workspace-header-primary > .detail-layout-action {
+  position: absolute;
+  top: 3px;
+  right: 8px;
+  z-index: 1;
   flex: 0 0 28px;
 }
 
@@ -58,7 +67,6 @@
   overflow-x: auto;
   overflow-y: hidden;
   overscroll-behavior-inline: contain;
-  scrollbar-width: thin;
   justify-content: flex-end;
   padding: 2px 0 0;
   border: 0;
@@ -298,36 +306,12 @@ button.row-order-control:hover:not(:disabled):not([aria-pressed='true']) {
   max-height: 320px;
   overflow-x: hidden;
   overflow-y: auto;
-  overscroll-behavior: contain;
   scrollbar-gutter: stable;
-  scrollbar-width: thin;
-  scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
   padding: 5px;
   border: 1px solid var(--vscode-menu-border, var(--vscode-panel-border));
   border-radius: 4px;
   box-shadow: 0 4px 12px var(--vscode-widget-shadow);
   background: var(--vscode-menu-background);
-}
-
-.columns-popover::-webkit-scrollbar {
-  width: 8px;
-}
-
-.columns-popover::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.columns-popover::-webkit-scrollbar-thumb {
-  min-height: 24px;
-  border: 2px solid transparent;
-  border-radius: 4px;
-  background: var(--vscode-scrollbarSlider-background);
-  background-clip: padding-box;
-}
-
-.columns-popover::-webkit-scrollbar-thumb:hover {
-  background: var(--vscode-scrollbarSlider-hoverBackground);
-  background-clip: padding-box;
 }
 
 .columns-popover label {
@@ -802,71 +786,6 @@ button.row-order-control:hover:not(:disabled):not([aria-pressed='true']) {
   contain: layout paint style;
 }
 
-/* Keep WebView scrollbars compact while preserving a visible hover target. */
-.data-grid-scroll,
-.timeline-scroll,
-.schema-scroll,
-.problems-scroll,
-.filter-popover {
-  scrollbar-width: thin;
-  scrollbar-color: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.45)) transparent;
-}
-
-/* Standard scrollbar properties suppress Chromium's axis-specific pseudo styling. */
-.data-grid-scroll {
-  scrollbar-width: auto;
-  scrollbar-color: auto;
-}
-
-.data-grid-scroll::-webkit-scrollbar,
-.timeline-scroll::-webkit-scrollbar,
-.schema-scroll::-webkit-scrollbar,
-.problems-scroll::-webkit-scrollbar,
-.filter-popover::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
-
-.data-grid-scroll::-webkit-scrollbar-track,
-.timeline-scroll::-webkit-scrollbar-track,
-.schema-scroll::-webkit-scrollbar-track,
-.problems-scroll::-webkit-scrollbar-track,
-.filter-popover::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.data-grid-scroll::-webkit-scrollbar-thumb,
-.timeline-scroll::-webkit-scrollbar-thumb,
-.schema-scroll::-webkit-scrollbar-thumb,
-.problems-scroll::-webkit-scrollbar-thumb,
-.filter-popover::-webkit-scrollbar-thumb {
-  min-height: 28px;
-  border: 2px solid transparent;
-  border-radius: 4px;
-  background: var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.45));
-  background-clip: padding-box;
-}
-
-.data-grid-scroll::-webkit-scrollbar-thumb:horizontal {
-  background: transparent;
-}
-
-.data-grid-scroll:hover::-webkit-scrollbar-thumb:horizontal,
-.data-grid-scroll:focus-within::-webkit-scrollbar-thumb:horizontal,
-.data-grid-scroll::-webkit-scrollbar-thumb:horizontal:hover {
-  background: var(--vscode-scrollbarSlider-hoverBackground, var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.65)));
-}
-
-.data-grid-scroll::-webkit-scrollbar-thumb:hover,
-.timeline-scroll::-webkit-scrollbar-thumb:hover,
-.schema-scroll::-webkit-scrollbar-thumb:hover,
-.problems-scroll::-webkit-scrollbar-thumb:hover,
-.filter-popover::-webkit-scrollbar-thumb:hover {
-  border-width: 1px;
-  background: var(--vscode-scrollbarSlider-hoverBackground, var(--vscode-scrollbarSlider-background, rgba(128, 128, 128, 0.65)));
-  background-clip: padding-box;
-}
-
 .data-grid-header,
 .data-grid-row {
   display: grid;
@@ -901,6 +820,19 @@ button.row-order-control:hover:not(:disabled):not([aria-pressed='true']) {
   color: var(--vscode-descriptionForeground);
   font-size: 12px;
   font-weight: 600;
+}
+
+.data-grid-header[data-dataset-columns] .data-grid-heading {
+  align-items: flex-start;
+  padding-top: 6px;
+}
+
+.data-grid-heading-chart {
+  position: absolute;
+  inset: 27px 8px 4px;
+  min-width: 0;
+  font-weight: 400;
+  overflow: hidden;
 }
 
 /*
@@ -2166,20 +2098,20 @@ button.row-order-control:hover:not(:disabled):not([aria-pressed='true']) {
 }
 
 .kind-string {
-  color: var(--vscode-debugTokenExpression-string, var(--vscode-symbolIcon-stringForeground));
+  color: var(--jv-json-string);
 }
 
 .kind-integer,
 .kind-number {
-  color: var(--vscode-debugTokenExpression-number, var(--vscode-symbolIcon-numberForeground));
+  color: var(--jv-json-number);
 }
 
 .kind-boolean {
-  color: var(--vscode-debugTokenExpression-boolean, var(--vscode-symbolIcon-booleanForeground));
+  color: var(--jv-json-boolean);
 }
 
 .kind-null {
-  color: var(--vscode-symbolIcon-nullForeground, var(--vscode-descriptionForeground));
+  color: var(--jv-json-null);
 }
 
 .tree-budget-notice {
@@ -2390,27 +2322,59 @@ button.row-order-control:hover:not(:disabled):not([aria-pressed='true']) {
 }
 
 .json-token-key {
-  color: var(--vscode-symbolIcon-propertyForeground, var(--vscode-debugTokenExpression-name));
+  color: var(--jv-json-key);
 }
 
 .json-token-string {
-  color: var(--vscode-debugTokenExpression-string, var(--vscode-symbolIcon-stringForeground));
+  color: var(--jv-json-string);
 }
 
 .json-token-number {
-  color: var(--vscode-debugTokenExpression-number, var(--vscode-symbolIcon-numberForeground));
+  color: var(--jv-json-number);
 }
 
 .json-token-boolean {
-  color: var(--vscode-debugTokenExpression-boolean, var(--vscode-symbolIcon-booleanForeground));
+  color: var(--jv-json-boolean);
 }
 
 .json-token-null {
-  color: var(--vscode-symbolIcon-nullForeground, var(--vscode-descriptionForeground));
+  color: var(--jv-json-null);
+  font-style: italic;
 }
 
 .json-token-punctuation {
-  color: var(--vscode-descriptionForeground);
+  color: var(--jv-json-punctuation);
+}
+
+.data-grid-cell .cell-text[data-json-kind='integer'],
+.data-grid-cell .cell-text[data-json-kind='number'] {
+  color: var(--jv-json-number);
+}
+
+.data-grid-cell .cell-text[data-json-kind='boolean'] {
+  color: var(--jv-json-boolean);
+}
+
+.data-grid-cell .cell-text[data-json-kind='null'] {
+  color: var(--jv-json-null);
+  font-style: italic;
+}
+
+.data-grid-row.is-selected .cell-text[data-json-kind],
+.data-grid-row.is-selected .json-token-key,
+.data-grid-row.is-selected .json-token-string,
+.data-grid-row.is-selected .json-token-number,
+.data-grid-row.is-selected .json-token-boolean,
+.data-grid-row.is-selected .json-token-null,
+.data-grid-row.is-selected .json-token-punctuation,
+.data-grid-cell.is-active-cell .cell-text[data-json-kind],
+.data-grid-cell.is-active-cell .json-token-key,
+.data-grid-cell.is-active-cell .json-token-string,
+.data-grid-cell.is-active-cell .json-token-number,
+.data-grid-cell.is-active-cell .json-token-boolean,
+.data-grid-cell.is-active-cell .json-token-null,
+.data-grid-cell.is-active-cell .json-token-punctuation {
+  color: inherit;
 }
 
 .bounded-notice {

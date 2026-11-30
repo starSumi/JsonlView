@@ -15,6 +15,17 @@ const snapshot: SnapshotIdentity = {
 };
 
 describe('getWebviewHtml', () => {
+  it('adds an escaped optional native activation seed without changing legacy HTML or CSP', () => {
+    const webview = { cspSource: 'vscode-webview://unit-test', asWebviewUri: (uri: unknown) => uri };
+    const extensionUri = { path: '/jsonl-view', with: ({ path }: { path: string }) => ({ toString: () => path }) };
+    const activation = { version: 1, viewId: 'ad640cbd-7fd7-4d68-83d7-c434572eb771', revision: 2 } as const;
+    const html = getWebviewHtml(webview as never, extensionUri as never, snapshot, 100, 'asc', 'native-boot', undefined, undefined, activation);
+    const encoded = html.match(/data-native-document-activation="([^"]+)"/u)![1]!;
+    expect(JSON.parse(encoded.replaceAll('&quot;', '"'))).toEqual(activation);
+    expect(html).toContain("default-src 'none'");
+    expect(getWebviewHtml(webview as never, extensionUri as never, snapshot)).not.toContain('data-native-document-activation=');
+  });
+
   it('keeps executable code nonce-bound while allowing virtualization style attributes', () => {
     const webview = {
       cspSource: 'vscode-webview://unit-test',

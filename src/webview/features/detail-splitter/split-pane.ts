@@ -2,7 +2,6 @@ export const DEFAULT_DETAIL_WIDTH = 480;
 export const MIN_DETAIL_WIDTH = 320;
 export const MIN_PRIMARY_WIDTH = 460;
 export const SPLITTER_WIDTH = 5;
-export const MAX_DETAIL_RATIO = 0.4;
 export const DETAIL_OVERLAY_BREAKPOINT = 800;
 
 export function isOverlayDetailWorkspace(containerWidth: number): boolean {
@@ -17,7 +16,7 @@ export function maxDetailWidth(containerWidth: number): number {
     MIN_DETAIL_WIDTH,
     Math.floor(safeContainerWidth) - MIN_PRIMARY_WIDTH - SPLITTER_WIDTH,
   );
-  return Math.min(availableMaximum, Math.max(MIN_DETAIL_WIDTH, Math.floor(safeContainerWidth * MAX_DETAIL_RATIO)));
+  return availableMaximum;
 }
 
 export function detailWidthValueText(width: number): string {

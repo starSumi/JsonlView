@@ -118,6 +118,11 @@ export interface RawJsonlExportDependencies {
   readonly fileSystem?: RawJsonlExportFileSystem;
   /** Injected only for deterministic temporary-name tests. Must be unique and opaque. */
   readonly createTemporaryId?: () => string;
+  /** Reserve exact paths durably before exclusive creation. */
+  readonly onBeforeCreate?: (paths: { readonly temporaryPath: string; readonly destinationPath: string }) => Promise<void>;
+  /** Journal created identity before the first source byte is copied. */
+  readonly onCreated?: (created: { readonly temporaryPath: string; readonly destinationPath: string;
+    readonly identity: RawJsonlExportFileIdentity }) => Promise<void>;
   /** Durable scoped-operation intent, persisted before publication can start. */
   readonly onPrepared?: (prepared: RawJsonlPreparedCommit) => Promise<void>;
   /** The journal owner releases this file only after settling its durable receipt. */
@@ -151,7 +156,7 @@ export async function exportRawJsonl(
   const makeTemporaryId = dependencies.createTemporaryId ?? randomUUID;
   const budget = request.maxBytes === undefined
     ? RAW_JSONL_EXPORT_MAX_BYTES
-    : request.maxBytes > RAW_JSONL_EXPORT_MAX_BYTES ? RAW_JSONL_EXPORT_MAX_BYTES : request.maxBytes;
+    : boundedBudget(request.maxBytes);
   if (budget < 0n || BigInt(sourceSnapshot.byteLength) > budget) throw new RawJsonlExportError('source-too-large');
 
   const destination = await resolveDestination(fileSystem, request.destinationPath);
@@ -177,6 +182,11 @@ export async function exportRawJsonl(
     if (sourceIdentity.size !== sourceSnapshot.byteLength) throw new RawJsonlExportError('source-changed');
 
     temporaryPath = join(destination.directory, `.jsonlview-export-${makeTemporaryId()}.tmp`);
+    if (dependencies.onBeforeCreate !== undefined || dependencies.onCreated !== undefined) {
+      retainTemporary = dependencies.retainPreparedTemporary === true;
+      await dependencies.onBeforeCreate?.({ temporaryPath, destinationPath: destination.path });
+      throwIfCancelled(request.signal);
+    }
     try {
       temporaryHandle = await fileSystem.open(temporaryPath, 'wx', 0o600);
       temporaryCreated = true;
@@ -188,6 +198,9 @@ export async function exportRawJsonl(
       if (isFileSystemError(error, 'EEXIST')) throw new RawJsonlExportError('temporary-create-failed');
       throw new RawJsonlExportError('temporary-create-failed');
     }
+
+    await dependencies.onCreated?.({ temporaryPath, destinationPath: destination.path, identity: temporaryIdentity });
+    throwIfCancelled(request.signal);
 
     const buffer = new Uint8Array(RAW_JSONL_EXPORT_CHUNK_BYTES);
     let sourcePosition = 0;
@@ -297,6 +310,11 @@ export async function exportRawJsonl(
   }
 }
 
+function boundedBudget(candidate: bigint): bigint {
+  if (candidate > RAW_JSONL_EXPORT_MAX_BYTES) return RAW_JSONL_EXPORT_MAX_BYTES;
+  return candidate;
+}
+
 function validateRequest(request: RawJsonlExportRequest, dependencies: RawJsonlExportDependencies): RawJsonlSourceSnapshot {
   if (!isRecord(request) || !isRecord(request.source) || typeof request.destinationPath !== 'string'
     || request.destinationPath.trim().length === 0 || typeof dependencies?.authorizeAndResolveSource !== 'function'
@@ -364,6 +382,11 @@ async function resolveDestination(
   } catch {
     throw new RawJsonlExportError('destination-invalid');
   }
+}
+
+/** Resolve the existing parent through the same owner used by the copy engine. */
+export async function resolveRawJsonlDestination(requestedPath: string): Promise<string> {
+  return (await resolveDestination(nodeRawJsonlExportFileSystem, requestedPath)).path;
 }
 
 async function verifyFile(
@@ -607,11 +630,7 @@ export async function fingerprintRawJsonlSource(
 export const nodeRawJsonlExportFileSystem: RawJsonlExportFileSystem = {
   async open(path, flags, mode) {
     let handle: FileHandle;
-    try {
       handle = mode === undefined ? await open(path, flags) : await open(path, flags, mode);
-    } catch (error) {
-      throw error;
-    }
     return {
       async read(buffer, offset, length, position) {
         const result = await handle.read(buffer, offset, length, position);

@@ -117,7 +117,7 @@ export function LineageRail({ projection, unavailableReason, onSelectRecord, onR
               if (event.key === 'ArrowRight' && !expanded.has(entry.key) || event.key === 'ArrowLeft' && expanded.has(entry.key)) { event.preventDefault(); toggle(entry.key); }
             }}>{expanded.has(entry.key) ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />}
             <GitBranch size={13} aria-hidden />{entry.label}</button>
-          {expanded.has(entry.key) ? <fieldset id={`lineage-${entry.key}`} className="lineage-branch-records" aria-label="Tool call branches">
+          {expanded.has(entry.key) ? <fieldset id={`lineage-${entry.key}`} className="lineage-branch-records jv-scroll-pane" aria-label="Tool call branches">
             <p className="lineage-muted">Shared parent evidence; concurrency is not established.</p>{entry.records.map((item) => <div key={item.key}>{record(item)}</div>)}
           </fieldset> : null}</div>}</li>)}
       {rail.gaps.filter((gap) => gap.relation === 'tool-partner').map((gap) => <li className="lineage-gap" key={`tool:${gap.node.ref.ordinal}`}>
@@ -129,7 +129,7 @@ export function LineageRail({ projection, unavailableReason, onSelectRecord, onR
     {peek !== undefined ? <aside className="lineage-peek" aria-label={`Record #${peek.ref.ordinal} preview`}>
       <div className="lineage-peek-header"><strong>Record #{peek.ref.ordinal}</strong><span>Bounded projection</span>
         <button type="button" className="icon-button" aria-label="Close record preview" onClick={() => setPeek(undefined)}><X size={13} aria-hidden /></button></div>
-      <p>{peek.profile?.summary ?? peek.genericSummary}</p><dl><dt>Kind</dt><dd>{peek.profile?.eventKind ?? peek.ref.parseState}</dd>
+      <p className="jv-scroll-pane">{peek.profile?.summary ?? peek.genericSummary}</p><dl><dt>Kind</dt><dd>{peek.profile?.eventKind ?? peek.ref.parseState}</dd>
         {peek.profile?.messageId ? <><dt>ID</dt><dd>{peek.profile.messageId}</dd></> : null}
         {peek.profile?.parentId ? <><dt>Parent</dt><dd>{peek.profile.parentId}</dd></> : null}</dl>
       <div className="lineage-peek-actions"><button type="button" onClick={() => onSelectRecord?.(peek.ref)} disabled={onSelectRecord === undefined}>Open full detail</button>

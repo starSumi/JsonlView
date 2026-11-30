@@ -7,7 +7,7 @@ import { promisify } from 'node:util';
 import { artifactDirectory } from './artifact-directory.mjs';
 import { compareBundleInventories, copyFrozenBundle, inventoryFrozenBundle } from './bundle-integrity.mjs';
 import { compareNpmFileInventories, inspectNpmTarball } from './npm-tarball-integrity.mjs';
-import { assertOutsideTree, assertPathsDoNotOverlap } from './path-boundary.mjs';
+import { assertOutsideTree, assertPathsDoNotOverlap, isWithin } from './path-boundary.mjs';
 import { validateProjectLicense } from './license-policy.mjs';
 import { resolveNpmInvocation, resolvePnpmInvocation } from './package-manager-invocation.mjs';
 import { getReleaseTargets } from './release-targets.mjs';
@@ -197,19 +197,8 @@ try {
   for (const relativePath of NPM_PUBLIC_DOCUMENTS) {
     await cp(resolve(root, relativePath), resolve(output, relativePath));
   }
-  // Keep the static public asset allowlist synchronized with README. A new
-  // README image must be reviewed before it becomes a package payload.
   const readme = await readFile(resolve(root, 'README.md'), 'utf8');
-  const referencedAssets = extractReferencedAssets(readme);
-  if (JSON.stringify(referencedAssets) !== JSON.stringify(NPM_PUBLIC_ASSETS)) {
-    throw new Error('README public assets differ from the reviewed npm/VSIX allowlist.');
-  }
-  for (const asset of NPM_PUBLIC_ASSETS) {
-    const sourceAsset = resolve(root, asset);
-    const stagedAsset = resolve(output, asset);
-    await mkdir(dirname(stagedAsset), { recursive: true });
-    await cp(sourceAsset, stagedAsset);
-  }
+  await stageNpmPublicAssets(root, output, readme);
   await cp(resolve(root, 'third_party/licenses'), resolve(output, 'third_party/licenses'), { recursive: true });
   const projectedReadme = projectArtifactReadme(readme, {
     repositoryUrl: sourcePackage.repository?.url,
@@ -485,6 +474,26 @@ async function createAndInspectTarball(directory, destination, replace, expected
     return copied;
   } finally {
     await rm(packDirectory, { recursive: true, force: true });
+  }
+}
+
+export async function stageNpmPublicAssets(sourceDirectory, stagingDirectory, readme) {
+  // A README can display any subset of the shared public assets.
+  for (const asset of extractReferencedAssets(readme)) {
+    if (!NPM_PUBLIC_ASSETS.includes(asset)) {
+      throw new Error(`npm README asset is outside the explicit public allowlist: ${asset}`);
+    }
+  }
+  const sourceRoot = resolve(sourceDirectory);
+  for (const asset of NPM_PUBLIC_ASSETS) {
+    const sourceAsset = resolve(sourceRoot, asset);
+    if (!isWithin(sourceRoot, sourceAsset) || sourceAsset === sourceRoot) {
+      throw new Error(`npm showcase asset must stay inside the product checkout: ${asset}`);
+    }
+    await assertCandidateFile(sourceAsset, 'npm showcase asset');
+    const stagedAsset = resolve(stagingDirectory, asset);
+    await mkdir(dirname(stagedAsset), { recursive: true });
+    await cp(sourceAsset, stagedAsset);
   }
 }
 

@@ -14,6 +14,16 @@ function envelope(type: string, payload: Record<string, unknown>): Record<string
 }
 
 describe('webview message validation', () => {
+  it('accepts exact Studio intake actions and refuses forged or oversized payloads', () => {
+    const payload = { intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"ok":true}\r\n' };
+    expect(validateWebviewRequest(envelope('STUDIO_INTAKE', payload)).ok).toBe(true);
+    expect(validateWebviewRequest(envelope('STUDIO_INTAKE', { ...payload, path: 'file:///forged.jsonl' })).ok).toBe(false);
+    expect(validateWebviewRequest(envelope('STUDIO_INTAKE', { ...payload, text: '界'.repeat(350_000) })).ok).toBe(false);
+    expect(validateWebviewRequest(envelope('STUDIO_INTAKE', { ...payload, type: 'grant-source' })).ok).toBe(false);
+    expect(validateWebviewRequest(envelope('STUDIO_CONNECT', {})).ok).toBe(true);
+    expect(validateWebviewRequest(envelope('STUDIO_CONNECT', { authorized: true })).ok).toBe(false);
+    expect(validateWebviewRequest({ ...envelope('STUDIO_INTAKE', payload), direction: 'host-to-webview' }).ok).toBe(false);
+  });
   it('accepts a bounded rows request', () => {
     const result = validateWebviewRequest(envelope('GET_ROWS', { limit: 100 }));
     expect(result.ok).toBe(true);

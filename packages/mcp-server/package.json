@@ -20,7 +20,7 @@
     "dist"
   ],
   "scripts": {
-    "build": "tsc --project tsconfig.json",
+    "build": "tsc --project tsconfig.json && node scripts/stage-native.mjs",
     "typecheck": "tsc --noEmit --project tsconfig.json",
     "test": "pnpm build && node --test test/*.test.mjs"
   },

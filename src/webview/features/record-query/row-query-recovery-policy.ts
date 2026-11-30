@@ -1,4 +1,5 @@
-import type { RowScanBudget, RowSort } from '@shared/types';
+import type { RowPage, RowScanBudget, RowSort } from '@shared/types';
+import type { QueryMode } from '@webview/state';
 import {
   rowsOptionsAfterEmptyRebuild,
   rowsOptionsAfterOpened,
@@ -8,8 +9,27 @@ import {
   type RebuildRowsOptions,
 } from '@webview/paging';
 import { snapshotIdentityChanged, type AcceptedSnapshotIdentity } from '@webview/snapshot-identity';
+import { createFilterScanBudget, isPhysicalOrdinalSort } from './model';
+
+export interface AcceptedSnapshotFlags {
+  readonly firstOpenedSession: boolean;
+  readonly openedGenerationChanged: boolean;
+  readonly openedProjectionChanged?: boolean;
+  readonly retiredDatasetOwner?: boolean;
+}
+
+export interface PageNavigation {
+  readonly firstOrdinal?: string | undefined;
+  readonly lastOrdinal?: string | undefined;
+  readonly anchorOrdinal?: string | undefined;
+  readonly sortNextOffset?: string | undefined;
+  readonly scan?: RowPage['scan'] | undefined;
+  readonly hasBefore?: boolean;
+  readonly hasAfter?: boolean;
+}
 
 export interface RecoveryRowsOptions extends Readonly<RebuildRowsOptions> {
+  readonly queryMode?: QueryMode;
   readonly navigation?: 'logical' | 'physical';
   readonly sort?: RowSort;
   readonly scanBudget?: RowScanBudget;
@@ -24,6 +44,7 @@ export interface QueryWindowReplay {
 
 export interface QueryViewport extends AcceptedSnapshotIdentity {
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly firstVisibleOrdinal?: string;
   readonly windowFirstOrdinal?: string;
   readonly sortDirection?: 'asc' | 'desc';
@@ -33,6 +54,7 @@ export interface QueryViewport extends AcceptedSnapshotIdentity {
 export interface PendingViewportIntent extends AcceptedSnapshotIdentity {
   readonly requestId: string;
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly options: RecoveryRowsOptions;
   readonly preserveOnRebuild: boolean;
   readonly restoreAfterRebuild: boolean;
@@ -40,6 +62,7 @@ export interface PendingViewportIntent extends AcceptedSnapshotIdentity {
 
 export interface RebuildViewportCapture extends AcceptedSnapshotIdentity {
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly viewportQuery: string;
   readonly firstVisibleOrdinal?: string;
   readonly windowFirstOrdinal?: string;
@@ -57,6 +80,7 @@ export type RestoreViewportPhase = 'initial' | 'waiting-index' | 'retrying';
 
 export interface RestoreViewportIntent extends AcceptedSnapshotIdentity {
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly requestId: string;
   readonly firstVisibleOrdinal?: string;
   readonly windowFirstOrdinal?: string;
@@ -65,6 +89,63 @@ export interface RestoreViewportIntent extends AcceptedSnapshotIdentity {
   readonly pageText: string;
   readonly phase: RestoreViewportPhase;
   readonly requestedOptions?: RecoveryRowsOptions;
+}
+
+function replayScanWindow(scan: RowPage['scan']): RecoveryRowsOptions['scanWindow'] {
+  if (scan?.truncatedReason === undefined) return undefined;
+  let examinedRecords: bigint;
+  let examinedBytes: bigint;
+  try {
+    examinedRecords = BigInt(scan.examinedRecords);
+    examinedBytes = BigInt(scan.examinedBytes);
+  } catch {
+    return { records: 0 };
+  }
+  if (examinedRecords <= 0n) return { records: 0 };
+  const maxExaminedRecords = Number(examinedRecords);
+  if (!Number.isSafeInteger(maxExaminedRecords) || maxExaminedRecords <= 0) return { records: 0 };
+  return {
+    records: maxExaminedRecords,
+    ...(examinedBytes > 0n ? { bytes: examinedBytes.toString() } : {}),
+  };
+}
+
+export function operationScanBudget(options: RecoveryRowsOptions | undefined, replay: boolean): RowScanBudget | undefined {
+  const window = options?.scanWindow;
+  if (window !== undefined) {
+    // Zero progress is an empty frozen range, not permission to scan anew.
+    if (window.records === 0) return { deadlineEpochMs: Date.now() };
+    return { maxExaminedRecords: window.records,
+      ...(window.bytes === undefined ? {} : { maxExaminedBytes: window.bytes }),
+      deadlineEpochMs: createFilterScanBudget().deadlineEpochMs };
+  }
+  const budget = options?.scanBudget;
+  return budget === undefined ? undefined : { ...budget,
+    ...(replay ? { deadlineEpochMs: createFilterScanBudget().deadlineEpochMs } : {}) };
+}
+
+export function queryWindowForPage(
+  page: RowPage,
+  requested: RecoveryRowsOptions | undefined,
+  limit: number,
+): QueryWindowReplay | undefined {
+  if (page.sort === undefined || requested?.sort === undefined
+    || requested.sort.columnId !== page.sort.columnId || requested.sort.direction !== page.sort.direction) return undefined;
+  // A slower replay must not replace the original range with its smaller progress.
+  const scanWindow = requested.scanWindow ?? replayScanWindow(page.scan);
+  const sort = { ...requested.sort };
+  if (requested.navigation === 'physical' && requested.direction !== undefined && isPhysicalOrdinalSort(sort)) {
+    const anchorOrdinal = requested.anchorOrdinal
+      ?? (requested.direction === 'backward' ? page.indexedRecords : undefined);
+    return { limit, options: { navigation: 'physical', sort, direction: requested.direction,
+      ...(anchorOrdinal === undefined ? {} : { anchorOrdinal }),
+      ...(requested.queryMode === undefined ? {} : { queryMode: requested.queryMode }),
+      ...(scanWindow === undefined ? {} : { scanWindow }) } };
+  }
+  // A sorted offset is a matching rank, never an ordinal or a physical scan boundary.
+  return { limit, options: { navigation: 'logical', sort, sortOffset: requested.sortOffset ?? '0',
+    ...(requested.queryMode === undefined ? {} : { queryMode: requested.queryMode }),
+    ...(scanWindow === undefined ? {} : { scanWindow }) } };
 }
 
 function copyOptions(options: RecoveryRowsOptions): RecoveryRowsOptions {
@@ -95,6 +176,7 @@ function windowReplayOptions(
 export function captureRebuild(input: {
   readonly session: AcceptedSnapshotIdentity;
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly followMode: boolean;
   readonly pageText: string;
   readonly pageSize: number;
@@ -106,11 +188,14 @@ export function captureRebuild(input: {
   const savedBelongsToSession = saved !== undefined
     && !snapshotIdentityChanged(saved, input.session);
   const viewportQuery = savedBelongsToSession ? saved.query : input.query;
-  const queryMatchesViewport = viewportQuery === input.query;
+  const viewportMode = savedBelongsToSession ? saved.queryMode ?? 'text' : input.queryMode ?? 'text';
+  const queryMatchesViewport = viewportQuery === input.query
+    && viewportMode === (input.queryMode ?? 'text');
   const pending = input.pending;
   const pendingMatchesSession = pending !== undefined
     && !snapshotIdentityChanged(pending, input.session)
     && pending.query === input.query
+    && (pending.queryMode ?? 'text') === (input.queryMode ?? 'text')
     && pending.preserveOnRebuild;
   const firstVisibleOrdinal = queryMatchesViewport
     ? savedBelongsToSession ? saved.firstVisibleOrdinal : input.renderedFirstOrdinal
@@ -125,13 +210,14 @@ export function captureRebuild(input: {
   return {
     ...input.session,
     query: input.query,
+    ...(input.queryMode === undefined ? {} : { queryMode: input.queryMode }),
     viewportQuery,
     ...(firstVisibleOrdinal === undefined ? {} : { firstVisibleOrdinal }),
     ...(windowFirstOrdinal === undefined ? {} : { windowFirstOrdinal }),
     ...(saved?.sortDirection === undefined ? {} : { sortDirection: saved.sortDirection }),
     ...(queryWindow === undefined ? {} : { queryWindow }),
     pageText,
-    options: copyOptions(input.followMode ? rowsOptionsForViewport(
+    options: { ...copyOptions(input.followMode ? rowsOptionsForViewport(
       windowFirstOrdinal ?? firstVisibleOrdinal, pageText, input.pageSize, true, undefined,
       saved?.sortDirection ?? 'asc')
       : pendingMatchesSession ? pending.options : replayOptions ?? rowsOptionsForViewport(
@@ -141,7 +227,7 @@ export function captureRebuild(input: {
       input.followMode,
       undefined,
       saved?.sortDirection ?? 'asc',
-    )),
+    )), ...(input.queryMode === undefined ? {} : { queryMode: input.queryMode }) },
   };
 }
 
@@ -161,6 +247,7 @@ export function planOpened(input: {
   readonly firstOpenedSession: boolean;
   readonly snapshotChanged: boolean;
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly followMode: boolean;
   readonly pageText: string;
   readonly pageSize?: number;
@@ -187,8 +274,10 @@ export function planOpened(input: {
     && snapshotIdentityChanged(rebuild, input.opened)
     ? rebuild : undefined;
   const viewportQuery = pendingRebuild?.query ?? manualRebuild?.viewportQuery ?? saved?.query;
-  const queryMatchesViewport = viewportQuery === undefined || viewportQuery === input.query;
-  const resumeRows = replacesSnapshot && !input.followMode
+  const viewportMode = pendingRebuild?.queryMode ?? manualRebuild?.queryMode ?? saved?.queryMode ?? 'text';
+  const queryMatchesViewport = (viewportQuery === undefined || viewportQuery === input.query)
+    && viewportMode === (input.queryMode ?? 'text');
+  const resumeRows: RecoveryRowsOptions | undefined = replacesSnapshot && !input.followMode
     ? queryMatchesViewport
       ? pendingRebuild?.options ?? manualRebuild?.options
         ?? windowReplayOptions(saved?.queryWindow, input.pageSize)
@@ -197,7 +286,7 @@ export function planOpened(input: {
       : {}
     : undefined;
   const candidateQuery = pendingRebuild?.query ?? manualRebuild?.query ?? saved?.query;
-  const query = replacesSnapshot && candidateQuery === input.query ? candidateQuery : undefined;
+  const query = replacesSnapshot && candidateQuery === input.query && queryMatchesViewport ? candidateQuery : undefined;
   const openedRows = rowsOptionsAfterOpened(
     input.firstOpenedSession ? undefined : prior,
     input.opened,
@@ -211,15 +300,18 @@ export function planOpened(input: {
   const queryWindow = manualRebuild?.queryWindow
     ?? (queryMatchesViewport ? copyQueryWindow(saved?.queryWindow) : undefined);
   const pageText = manualRebuild?.pageText ?? (queryMatchesViewport ? input.pageText : '1');
+  const queryMode = resumeRows?.queryMode ?? input.queryMode;
   return {
     kind: 'restore',
-    options: copyOptions(rowsOptionsAfterOpenedRequest(openedRows, resumeRows, input.followMode)),
+    options: { ...copyOptions(rowsOptionsAfterOpenedRequest(openedRows, resumeRows, input.followMode)),
+      ...(queryMode === undefined ? {} : { queryMode }) },
     ...(query === undefined ? {} : { query }),
     replacesSnapshot,
     ...(replacesSnapshot && !input.followMode ? {
       restore: {
         ...input.opened,
         query: query ?? input.query,
+        ...(queryMode === undefined ? {} : { queryMode }),
         ...(firstVisibleOrdinal === undefined ? {} : { firstVisibleOrdinal }),
         ...(windowFirstOrdinal === undefined ? {} : { windowFirstOrdinal }),
         ...(saved?.sortDirection === undefined ? {} : { sortDirection: saved.sortDirection }),
@@ -255,6 +347,7 @@ export function planEmptyRestore(input: {
   readonly restore: RestoreViewportIntent;
   readonly session: AcceptedSnapshotIdentity;
   readonly query: string;
+  readonly queryMode?: QueryMode;
   readonly followMode: boolean;
   readonly invalidated: boolean;
   readonly pageSize: number;
@@ -267,6 +360,7 @@ export function planEmptyRestore(input: {
   const restore = input.restore;
   const requested = input.requestedOptions ?? restore.requestedOptions;
   if (input.invalidated || input.followMode || restore.query !== input.query
+    || (restore.queryMode ?? 'text') !== (input.queryMode ?? 'text')
     || snapshotIdentityChanged(restore, input.session) || restore.phase === 'retrying') {
     return { kind: 'stop' };
   }
@@ -302,7 +396,7 @@ export function planEmptyRestore(input: {
   }
   return {
     kind: 'retry',
-    options: copyOptions(fallback),
+    options: { ...copyOptions(fallback), ...(restore.queryMode === undefined ? {} : { queryMode: restore.queryMode }) },
     restore: { ...restore, phase: 'retrying' },
   };
 }

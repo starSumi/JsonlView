@@ -12,7 +12,20 @@ rollback: "restore the accepted design baseline"
 ---
 # Theme Adaptation Design
 
+The resource workspace tabs, contextual sidebars and compact collection rows
+use VS Code tab, list, menu, focus, editor and panel semantic tokens. They do not
+introduce a fixed palette. Their ordered stylesheets are registered in the
+stylesheet architecture check; narrow resource pages keep primary actions clear
+of the contextual sidebar.
+
 Status: accepted
+
+> UI ownership amendment: native Navigator/TreeView placement statements below
+> are historical and superseded by
+> [ADR-092](../decisions/092-sessions-spa-and-activitybar-lifecycle.md). Navigator
+> business UI is rendered in the SPA left pane. Its direct-entry amendment
+> retires the native Activity Bar container and sidebar launcher.
+> The general theme-token, contrast and content-fidelity rules remain current.
 
 This document is the product design baseline for JsonlView's Webview visual
 adaptation. It records the approved composition and interaction rules. It is
@@ -69,9 +82,10 @@ starts with the Session Navigator action at the far left, followed by the
 existing workspace view tabs and file context, then Profile, Follow, and the
 refresh or rebuild action. Profile keeps a short explanatory tooltip so the
 profile selector does not need a second help panel for its basic meaning.
-The half-filled Navigator glyph reflects whether either Collections or Agent
-Sessions is visible and expanded. VS Code exposes visibility per view, so a
-container with both child views collapsed is reported as not visible.
+The Navigator action toggles the embedded Sessions drawer. Its half-filled
+glyph reflects that drawer's open state, independently of the native VS Code
+sidebar. The drawer retains an explicit action to open the native Navigator
+when source discovery or authorization is needed.
 
 The secondary row separates telemetry from query controls: bounded rows, bytes,
 valid/problem observations, phase, and progress stay in the left group; search,
@@ -81,7 +95,7 @@ their icons and compact counts; each tab keeps an explicit accessible name and
 tooltip. At 1050px or less, Profile and secondary status labels collapse while
 the Follow label remains visible. At workspace widths of 900px or less, query
 controls stay on one horizontal rail; when they do not fit, that rail scrolls
-with a thin host-token scrollbar that stays transparent at rest and appears on
+with a compact host-token scrollbar that stays transparent at rest and appears on
 pointer hover or keyboard focus. The search input shrinks before the other
 controls, while keyboard tab order and accessible labels remain available. This
 inner rail must not create an outer horizontal scrollbar or displace telemetry
@@ -95,6 +109,46 @@ layout change does not alter source bytes, query scope, or indexing semantics.
 The compact Conversation projection remains dormant until its profile-aware
 format contract is accepted; the shipped toolbar exposes the single Table view
 entry.
+
+### Embedded AppShell
+
+Native and standalone workspace rails share the same Lucide glyphs and sizing:
+the rail is 40px wide, each command button is 32px wide and 48px high, glyphs are
+17px, and adjacent command buttons have a 4px gap. Query keeps its separator.
+The shared presentation keeps these metrics through the first native-to-Studio
+session handoff and later reader replacements. Each shell retains its available
+commands, callbacks, focus, and current, expanded or disabled state; an attached
+reader does not add another outer rail. Compact rails without workspace tabs
+keep their existing 32px buttons. Short rails scroll to keep commands reachable.
+
+The workbench has a 40px command rail and a single controlled 272px drawer.
+Drawers start closed. History and Collections, Sessions, Import and Paste, and
+Diagnostics share this drawer; selecting the active rail action closes it.
+Query opens the existing Query Studio overlay without changing the drawer.
+The reader stays mounted as navigation changes, preserving its view and query
+state. Drawer content scrolls internally and must not widen the Webview.
+
+Opening a drawer moves keyboard focus to its close action. Closing restores
+focus to the invoking control when it remains available, or to that drawer's
+rail action. Escape first belongs to an open Query Studio or record detail;
+only a later unhandled Escape closes the drawer. Escape during IME composition
+does not dismiss a surface. Opening navigation alone never starts a source
+scan, grants authorization, or imports content.
+
+SPA Navigator row right-click, Shift+F10 and ellipsis summaries open the same
+native source/session action menu. These menus, Add source and Connect source use the
+existing shared light-dismiss owner: outside pointer or focus closes them
+without stealing the new focus, while interactions inside remain available.
+Escape closes the menu before the pane and returns to its tree row, or to the
+Add source or Connect source summary outside the tree. Composing and handled Escape keep
+their existing owner. Registration ends with the menu's component lifetime.
+
+Temporary-preview provenance and the Save As and History actions appear above
+the reader for every view, including Table. A saved copy leaves the current
+preview temporary. Import keeps file, folder, paste, and connection actions
+discoverable on the left. Global file drops use the same intake callback as
+Import; unsupported content produces visible recovery guidance. Drawer and
+drop-feedback surfaces use the host tokens and focus states defined here.
 
 ### Native Session Navigator source actions
 
@@ -220,6 +274,10 @@ new interpretation of truncation.
 - Focus-visible styling is always available without relying on pointer hover.
   Closing a popover or detail surface returns focus to its invoking control when
   the host still contains that control.
+  For the non-modal record Inspector, return applies while focus belongs to the
+  closing surface; preserve focus the user moved to another control. Retire
+  invokers across document/generation changes and use an eligible current
+  workspace fallback when the original control is unavailable.
 - Density changes must use stable dimensions for rows, controls, and fixed
   format surfaces. Text may wrap or reflow; labels must never overlap adjacent
   controls.
@@ -250,6 +308,79 @@ two-column layout below 240 CSS pixels and forced-colors system colors. Narrow
 header rules target the nested query toolbar in the rendered DOM. View tabs
 retain accessible names and tooltips in icon-only mode; Search, Profile, Follow,
 and Rebuild remain available as the host pane narrows.
+
+The expanded page overview yields height to the physical record viewport. Its
+50% content ceiling is relative to the record region remaining after an
+in-flow query banner. Within that region the overview body yields to a preferred Table flex
+basis of one normal row plus two shared header heights (90px). One header plus
+one row (60px) provides row capacity, but the existing centered seek places a
+normal row fully below the sticky header only with at least 90px of usable
+client height. A horizontal scrollbar reduces that height; a 90px CSS box does
+not by itself guarantee a full row. Taller conversation cards may remain
+partly visible.
+
+The expanded 24px heading and its 1px border take priority over that ceiling
+at very small heights. When the region cannot also fit the preferred Table
+basis, the grid shrinks within the region instead of extending below the
+pane. Usable record space runs from the actual sticky header to the
+grid's client edge, excluding borders and scrollbars. The existing physical
+reveal observer requires positive, stable overlap in that space; a
+scrollbar-only gap cannot acknowledge a row. Partial-row acknowledgement,
+centered alignment and the Table's seek and scroll ownership remain intact.
+At supported heights the overview's existing native body scrollbar keeps its
+controls and plot reachable; at smaller heights its body yields before the
+heading. This allocation applies before and after acknowledgement, preserves
+the exact 20px collapsed control and never writes the saved expansion choice
+in response to size.
+
+## Native scrollbars
+
+`styles/scrollbars.css` is the sole appearance owner for both Webview entries.
+Existing overflow elements opt in without wrappers or new scroll state:
+
+| Class | Chromium width / height | Surfaces and idle behavior |
+| --- | --- | --- |
+| `jv-scroll-hover` | 5px / 4px | command rails, session trees, tabs and query rails; thumb appears on hover or keyboard focus |
+| `jv-scroll-grid` | 8px / 8px | record grid; vertical position remains visible and horizontal thumb appears on hover or focus |
+| `jv-scroll-pane` | 6px / 6px | Inspector, bounded code/diff/content, analysis, diagnostics and resource pages; visible position anchor |
+| `jv-scroll-popover` | 6px / 6px | menus, filters, columns and choice panels; visible position anchor and contained scroll chaining |
+
+Thumbs use the host's `scrollbarSlider` background, hover and active tokens.
+Container hover and focus update the effective color variables consumed by the
+native thumb parts. Navigation hover and grid horizontal hover use the base
+thumb token; focus within any primitive uses the hover token for both axes.
+Leaving the container and moving focus outside restores its idle values.
+Native thumb hover and active rules keep their stronger token priority. These
+state rules also consume the system-color tokens below in forced colors.
+Tracks and corners stay transparent. Keyboard focus exposes the thumb; thumb
+hover and drag use the stronger host tokens. In forced colors, every primitive
+uses visible system colors even at rest, including horizontal thumbs. Native
+forced-color adjustment stays enabled. The standard fallback keeps UA colors
+in forced colors.
+
+Opt-in elements reset standard `scrollbar-width` and inherited
+`scrollbar-color` to `auto`. Non-auto standard styling is isolated in the
+fallback for browsers without WebKit scrollbar selectors: it uses `thin` and
+host colors, with no promise of axis-specific visibility or exact dimensions.
+Non-auto standard values can override WebKit customization. See
+[CSS Scrollbars interaction](https://drafts.csswg.org/css-scrollbars/#interaction)
+and [Chrome scrollbar styling](https://developer.chrome.com/docs/css-ui/scrollbar-styling).
+
+Fixed WebKit dimensions reserve scrollbar space; this design does not promise
+overlay scrollbars or a minimum rendered thumb length. Keep existing gutters
+local to Columns, More Actions and resource pages; do not add a grid gutter.
+`stable` gutter behavior depends on classic versus overlay scrollbars and the
+inline axis. Preserve existing overflow, measurement refs, virtualizers,
+selection, focus, scroll restoration and pane lifetimes. Pane and navigation
+primitives do not change wheel chaining. See
+[CSS Overflow gutters](https://drafts.csswg.org/css-overflow/#scrollbar-gutter-property)
+and [forced colors](https://drafts.csswg.org/css-color-adjust/#forced-colors-properties).
+
+The Session info tab uses the existing Lucide `Info` glyph at the record tabs'
+14px size, inherited `currentColor` and shared tab spacing. Its decorative SVG
+is hidden from assistive technology; the title and accessible name remain
+Session info in the attached-reader and no-reader strips. Its selection and
+Inspector lifetime remain owned by the existing tab and presentation ports.
 
 ## Ownership and lifecycle
 
@@ -302,7 +433,7 @@ query actions at every width. At 420 pixels, the toolbar remains single-row,
 keeps Search usable, and does not move Filters into More Actions. CSS container
 queries own these presentation thresholds; toolbar reflow does not use
 JavaScript viewport measurements or resize listeners. The detail drawer's
-interactive width clamp, modal focus behavior and popover placement retain
+interactive width clamp, non-modal focus return and popover placement retain
 their viewport-aware responsibilities. Native disclosure popups remain inside
 the Table pane with a scrollable body, using their existing placement behavior.
 Labels, focus rings, input borders and selected checkboxes use existing VS Code
@@ -422,7 +553,7 @@ tab changes. Explicit lookup shows progress and Cancel, then the actual checked
 window/outcome. Page/source/profile changes discard stale lookup content.
 Default Lineage activation never starts a source lookup.
 
-The rail follows the existing docked/modal drawer breakpoints. Its cards and
+The rail follows the existing docked/overlay drawer geometry. Its cards and
 badges wrap within the available width; compact workspace geometry reduces
 padding and summary lines. Detail tabs scroll within their own row when their
 minimum button widths exceed the narrow drawer. The observed-topology dialog uses the same bounded

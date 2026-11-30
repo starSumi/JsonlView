@@ -75,14 +75,25 @@ rather than being cancelled on each append hint. Each read rechecks the old
 byte range against its stable fingerprint; it never adopts new records until
 Rebuild.
 An append notice stays visible without blocking the workspace. Truncate,
-replace, delete, and unknown changes keep the existing page visible but block
-new disk reads; selecting another record displays an explicit unavailable
-state. Already-hydrated detail may remain visible as a read-only cached view;
-its drawer labels the old generation and makes clear that copying captures the
-old preview rather than current file content. Full-record hydration remains
-blocked until Rebuild. A destructive classification cannot be downgraded by a later append
-hint for the same generation; a transient unknown may recover after a verified
-append classification.
+replace, and delete keep the existing page visible but block new disk reads
+until Rebuild. Growth without a stable baseline also blocks fresh hydration:
+matching samples at the old boundaries do not prove the intervening bytes
+are unchanged. With Follow off, an `unknown` watcher result keeps the current
+snapshot mounted without publishing invalidation or adopting a new generation.
+A transient read failure can surface as `SOURCE_UPDATING`; the reader can retry
+within its existing budget or offer explicit Rebuild. Already-hydrated detail
+may remain visible as a read-only cached view, labelled with its original
+generation. A destructive classification cannot be downgraded by a later
+append hint for the same generation.
+
+Before the initial snapshot has indexed or hydrated any records, a failed
+first page may trigger a staged same-file rebaseline. The candidate must not
+shrink, must pass stability checks, and is adopted only while its original
+generation and reader authorization are current. Adoption consumes this
+initial-epoch exception and publishes `OPENED`; the reader requests its page
+against the new generation rather than accepting a cross-generation reply.
+Replacement, deletion, truncation, and later mismatches do not use this
+exception. The reader banner offers the existing explicit Rebuild action.
 
 Source Follow and table viewport following are independent. With Follow enabled,
 safe new snapshots continue to be adopted while the user reads history. The
@@ -127,6 +138,20 @@ replacement inode; link count alone is not treated as a race-free guard.
 
 ## Boundary
 
+Generation identity does not make the underlying file immutable. For sources
+over the 8 MiB inline-baseline threshold, growth can arrive before the original
+full-range digest is established. Matching the prefix and old tail does not
+prove the intervening bytes are unchanged: without the original fingerprint,
+the read guard rejects fresh reads even before the Host publishes a lifecycle
+result. A read that passes the guard still uses the original snapshot range;
+bytes beyond it are not adopted by that generation. Follow uses bounded resync
+rather than treating growth without proof as a verified append.
+
+On Windows, the editor uses the ordinary progressive index. It does not
+attach the local exact-snapshot SQLite cache because that cache has not
+qualified Windows storage ownership. This fallback leaves any existing cache
+files untouched.
+
 An active writer can leave a syntactically incomplete final line. The viewer
 reports the observed snapshot and does not join arbitrary physical lines.
 When the baseline proof overlaps that writer, Follow pauses at `unknown` and
@@ -142,5 +167,7 @@ changes the owner of generations or pending work.
 
 ## Rollback
 
-Turn Follow off and rebuild explicitly. The previous generation remains a valid
-read-only fallback until the lifecycle owner disposes it.
+Turn Follow off and rebuild explicitly. The visible page and already hydrated
+details can remain as a read-only fallback until the lifecycle owner disposes of
+the previous generation. Fresh page or detail reads still require a valid
+generation and snapshot.

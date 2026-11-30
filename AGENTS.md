@@ -23,6 +23,15 @@ summaries, timelines, and session catalog rows are disposable projections.
   Webview. Pure message-shape and format guards belong to shared/contracts/.
 - src/extension/acp/ owns ACP sessions, profiles, progress, and operation
   lifetime; raw-export/ owns source export and recovery transactions;
+  materials/ owns local History metadata, bounded managed bytes, exact-selected
+  Save As, receipt delivery and bounded crash reconciliation. The Studio Host
+  adapter composes existing trust, source grants, dialogs and document lifetime;
+  material metadata never grants source access. Embedded Sessions reuse the
+  Navigator's catalog, refresh flights and polling owner.
+  views/sessions-workbench-provider.ts owns the singleton Studio panel,
+  consumer and selected-target handoff; views/studio-reader-attachments.ts owns
+  at most one active real-URI reader and one supersedable pending open. Reuse
+  existing document services and independent grants; MCP access stays separate.
   reveal-text/ owns registered read-only text providers; trajectory/ owns
   bounded trajectory lookup; and mcp/ owns the extension sidecar protocol.
   integrated-session/ owns document session coordination and its profile
@@ -39,6 +48,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   and wire-contract implementation shared by the private CLI/library and the
   extension sidecar. Keep product source authorization/query adapters in the
   extension and standalone explicit-file grants in the package runtime.
+  The package also owns the single portable session-catalog application/engine/
+  infrastructure implementation; matching root modules are compatibility facades.
+  Host-session grants remain extension-owned and separate from Navigator source
+  registration. The private CLI owns explicit per-process directory grants.
+  Neither registration nor a cursor grants content access. See ADR-091.
 - src/application/ owns bounded use cases and ports. It must not import VS
   Code APIs, Webview code, or provider-private storage.
 - src/engine/ owns bounded reads, byte/record indexes, parsing, schema, and
@@ -48,8 +62,191 @@ summaries, timelines, and session catalog rows are disposable projections.
   adapters keep JSONL physical rows and raw values authoritative. Keep producer
   schema recognition separate from bounded semantic projection within this
   owner, and preserve unknown or malformed records for generic inspection.
+  The explicit-only `dataset@1` profile uses neutral `other` projections with
+  bounded summaries with evidence at the record root and inferred columns. Arbitrary
+  role/model/tool fields never become Agent identities under that profile.
+  Its zero-score detection cannot select it automatically, including when
+  thresholds change; manual selection remains available with detection disabled.
+  Dataset and Generic retain legacy bounded dataset scenes, while explicit
+  projection booleans remain authoritative. See ADR-048.
 - src/webview/ owns bounded UI state and rendering. It never receives or
   retains the complete source file.
+  features/record-query/use-page-waterfall owns the optional accepted-page
+  overview's local model and gestures. Its acceptedRowsRevision advances only
+  on accepted ROWS; reader, snapshot and profile identity retire old callbacks,
+  including same-generation page replacements and retained recovery rows.
+  RecordTable remains the sole virtualizer, reveal, follow and physical scroll
+  owner. Its rAF observation excludes overscan and pinned offscreen rows;
+  chart activation shares the existing selected RecordRef and detail action.
+  features/record-query/use-dataset-table derives one accepted-page Dataset
+  lens from dataset@1; the Generic Dataset Table action uses the same explicit
+  SET_PROFILE transition. Request both bounded scenes through RowQueryController;
+  pending, stale or uncovered pages retire observations and captured actions.
+  Dataset and neutral Generic never construct the Agent waterfall model.
+  The overview uses the existing single explicit disclosure preference across
+  pages. Header microcharts remain visible while collapsed; expansion alone
+  builds semantic summaries, large distribution cards and overview details from
+  accepted rows and never sends a disclosure-only GET_ROWS. Ordinary source-column
+  coverage stays available without an invented semantic scene or target.
+  Cards and header microcharts share one bounded accepted-page column analysis
+  across disclosure changes; hidden, pending and retired pages drop observations.
+  RecordTable owns the measured header height shared by virtualization, row
+  translation, viewport anchors and physical reveal, including plain-mode return.
+  Physical reveal centers within the client space below that header, then clamps
+  at page edges; a short viewport still requires observed positive row overlap.
+  Category filters retain exact typed primitives and current stable source paths.
+  Dataset lens gates the waterfall builder without changing its saved preference.
+  extension/waterfall-preference owns one versioned globalState presentation
+  choice for native and Studio. First use is collapsed; only explicit toggles
+  write, serially. Collapsed skips model/layout/SVG work. Restoration and
+  broadcasts never query records or loop-write. Brush and visible-row state
+  remain page-local and never enter persistence or query filters.
+  styles/scrollbars.css owns the four opt-in native-scrollbar primitives:
+  jv-scroll-hover, jv-scroll-grid, jv-scroll-pane and jv-scroll-popover.
+  Mount them on existing overflow owners in either shell. Keep overflow,
+  gutters, geometry, virtualization and scroll/state lifetime with those
+  owners; do not add a scrollbar engine or competing per-surface styling.
+  Container hover/focus changes the effective thumb color variables; native
+  part hover/active rules retain their priority and forced-color token roles.
+  features/app-shell/ owns shared embedded/standalone left-pane composition,
+  StudioRailAction's existing Lucide glyphs and shared workspace rail sizing,
+  StudioSessionsTree's bounded compact provider/source/session presentation,
+  and container-clamped preferred width through use-left-pane-resize and
+  left-pane-width. Reserve only in-flow right-pane width, independently of
+  Inspector modality; overlay placement occupies no grid column. Reobserve
+  layout/visibility changes while preserving the user's preferred left width.
+  Catalog and authorization remain Host-owned.
+  Operations uses the existing request registry and document identity for an
+  explicit, cancellable safe-configuration read. Its six sections never read
+  on entry or resume; hidden, retired and replaced readers clear settings.
+  Query templates compile through the existing bounded row-query path. Draft
+  ownership includes startup, document, generation and epoch; only explicit
+  Run applies staged filters and mode. Visibility and placement retain a live
+  owner's draft, while source retirement invalidates it synchronously.
+  Both Sessions shells report failure at the actual owned discovery,
+  confirmation, attention, enable or refresh step. Internal version-1 done
+  replies may include only the closed, path-free source-unavailable,
+  grant-invalid or grant-expired reason. Old replies without a reason remain
+  valid; Host and Webview changes ship together, with no mixed-bundle promise.
+  An unavailable explicit root never silently falls back or authorizes a source.
+  Gemini, OpenCode and AgentsView entries disclose explicit-root JSONL/NDJSON
+  adapter capability rather than promising their native history formats.
+  Navigator source/session/Add source/Connect source menus share useLightDismiss;
+  row-menu Escape returns to its tree item before any pane Escape action.
+  Native and standalone workspace rails keep the same button and icon geometry
+  through the first session handoff; each shell owns its available commands,
+  callbacks, focus and current/expanded/disabled state.
+  features/detail-splitter/ owns shared pointer/keyboard resize lifetime;
+  right-detail width reserves the existing 460px primary area and 5px
+  separator within the measured workspace, without a proportional width cap.
+  left-pane composition preserves the existing right-detail defaults and
+  each Webview's existing state-persistence boundary.
+  Sessions navigation commands retain active-JsonlView SPA reuse and the
+  singleton workbench fallback. Opening a concrete session reader always uses
+  the persistent Studio shell. A first handoff from a native editor may change
+  the frame once; subsequent selections keep the left rail mounted while
+  replacing its reader. Transfer the bounded one-shot selected-target lease
+  through that handoff and recheck Host authority before consumption. Direct
+  native JSONL opens keep their real URI and lifecycle.
+  features/studio-reader/ owns the address-scoped reader runtime and UI.
+  Studio's MCP and diagnostics workspaces project the current reader's real
+  tools into attachment-scoped shell DOM hosts. Keep those host refs stable;
+  guard local diagnostic effects and transport with the current attachment.
+  Host attention and reader data activity are separate: resource routes pause
+  data, follow and READY work while admitting only their selected tool actions
+  and client-owned cancellation. Explicit session and session-reference opens activate
+  Sessions before the new reader handshake; tool pages never fabricate epochs.
+  The stable Studio shell owns one physical Inspector, its visibility, logical
+  Session info/record selection and raw width preference. Its workspace-tab row
+  owns the sole embedded layout controls. An address-scoped typed presentation
+  port projects App's existing record tabs and body into stable shell hosts;
+  App alone owns detailTab, record selection, requests, cancellation and lineage.
+  App imports drawer interaction and hydration hooks through the detail-drawer
+  public entry point; their widget implementation modules stay private.
+  Exact registration cleanup cannot retire a newer reader's actions. Embedded
+  HIDE_DETAIL cancels reads but retains bounded current detail, tree and scroll;
+  hidden record views suppress automatic hydration and recovery.
+  Studio record-row activation owns its pointer gesture through click; generic
+  outside dismissal must not close and reflow its grid during pointerdown.
+  Blank reader background and non-record header input retain outside dismissal.
+  Native CLOSE_DETAIL retains its clearing behavior and local controls. Measured
+  clamping never overwrites raw width or transfers document state. See
+  docs/designs/studio-chrome-inspector-plan.md.
+  Each new attachment has fresh identity and a navigation revision, independent
+  of the document snapshot. Reject stale messages and mark a session current
+  only after its matching authorized physical reveal. A pending target cannot
+  replace the last confirmed marker merely by being requested or attached.
+  Keep Session info's exact inspection intent separate from that marker;
+  resolve metadata only from the current accepted authorized catalog
+  projection, with unavailable targets and intent/reader ownership governed by
+  ADR-093.
+  Automatic same-snapshot profile publication replaces only a pending reveal's
+  page/render owner after query reconciliation. Keep the original Host intent
+  and deadline, reject old page/render callbacks, and acknowledge only the new
+  physical render. Explicit profile input and authority/source changes cancel.
+  Normal superseded replacement retains that marker; unavailable retirement
+  clears only its matching confirmed owner, without a catalog-change event.
+  Only revealSelected's stale-location update-available notification may use
+  the private Sessions change reason `catalog-hint`. It preserves reader and
+  current-page state while the existing guarded refresh handles metadata.
+  Unchanged background probes emit no change event or refresh. Failed and
+  cancelled checks retain the last successful check and remain retryable.
+  Catalog refresh, including changed inventories and initial scans, uses
+  `catalog-refresh`; the Host reobserves the current physical document without
+  replacing it. Source grant/trust/enablement changes retain authority invalidation. Claude
+  probe and scan fingerprint the same bounded stat inventory across pages.
+  Only a successful guarded catalog append emits `catalog-page`, after its
+  flight/status cleanup. Loading, failure and cancellation emit no global
+  invalidation. A Host-only commit fact grants no document access. Keep the
+  acknowledged physical attachment, query, rows and reader-local state while
+  refreshing catalog branches against current generations without old cursors.
+  Accepted-reader authority follows current source grants, independently of
+  catalog membership. Pending opens and transferred handoffs still require
+  their exact catalog generation. Reobserve the captured physical document
+  after metadata changes; failure retires only that exact attachment, never B.
+  Catalog paging must not reopen a document or synthesize another SHOWN.
+  Missing or unknown reasons and all other notifications retain authority
+  invalidation. Coalescing prioritizes authority above refresh above page above hint,
+  retaining failed delivery
+  for its current owner and admit required authority delivery before a reader.
+  Retain context only for the singleton Studio. Hidden or inactive reader
+  admission stops and owned work is cancelled; retained UI grants no access.
+  Before active state resumes, the Host validates current source and authority,
+  then the retained reader performs a fresh READY handshake. Failed validation
+  retires the reader. Disposal releases its consumer and all attachment work.
+  Reader operations require their explicit current target; never fall back to
+  a background native document or another attachment. See ADR-093.
+  Existing output logging records fixed reader-retirement causes and continuation
+  outcomes only; never include source paths, session labels or content.
+  Save drawer and preferred width independently of reader query/rows/detail,
+  snapshot and Host authorization/catalog state. Preserve bounded Sessions
+  page locators, branch disclosures, sort and a stable viewport anchor; restore
+  only against a matching authorized page, with selection separate from focus.
+  Explicit local input retires pending restoration and a bounded timeout
+  releases its neutral loading view. Clear revoked labels and keep the tree
+  mounted across pane switches without moving reader focus. External width
+  application has its own revision; local feedback must not end a resize drag.
+  Sessions tree disclosure keeps root rows, scope and cursors independent of
+  source and parent branch pages. Source rows retain counts and cached,
+  loading, error and not-scanned states without inline snapshot timestamps.
+  app-shell/session-tree-pages and
+  use-session-tree-pages own bounded branch projection and serialized reads;
+  collapse, root replacement and authority changes retire matching late pages.
+  Browse cached sessions reads the addressed branch without changing root
+  scope, sibling rows or selection. Provider/source/native identities, not
+  labels, own disclosure, requests and pages. Visible glyphs and ARIA use the
+  same expansion state. Enter opens a session once; Space and arrow keys own
+  disclosure. Leaves have no toggle. Read-only list admission may target an
+  independently authorized source under the same provider/sort/revision;
+  open/load-more use their exact selected identity and current generation.
+  Other action scopes remain exact. Recheck live source
+  authorization after awaited projection before publishing rows.
+  Collections and Preview native opens may carry bounded resource-return
+  locators on the same expiring target ticket. Presentation-only tickets have
+  no session or row identity and require a current intent/document/epoch adoption
+  ACK. Their HTML seed contains only Document display state and a pending flag.
+  Adoption saves a locator, never a grant or restored-data claim; later resource
+  reads recheck current authority. Preserve each existing native Open owner.
 - src/shared/contracts/ owns serializable contract shapes and stateless format
   guards, organized by identity, envelope, record, query, navigation, intake,
   and errors. Keep src/shared/types.ts as a compatibility re-export barrel.
@@ -65,6 +262,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   Acquire the registration before invalidating projections, recording a first
   request or observation, or advancing a rebuild sequence; rejected duplicate
   IDs must not change another operation's lifecycle state.
+  Sessions Collections, destination and preview reads have independent UI request
+  owners. A replacement cancels only its own projection; Host read admission
+  must not retire sibling reads or explicit action/dialog ownership. Attention,
+  source identity replacement and unmount retire every projection lane while
+  retaining the existing revision, generation and epoch fences.
 - Conversation and dataset scene projections are optional bounded row data,
   never a second query or source identity. Preserve physical records, reading
   anchors and exact selected-record details across display modes. Dataset
@@ -75,6 +277,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   projections, while metadata-only inspection skips display-row materialization.
   See ADR-048.
 - native/jsonl-core/ is an optional accelerator with a portable fallback.
+  The qualified Windows SQLite session adapter additionally requires its native
+  metadata path-chain lease as a safety prerequisite, not an optimization.
+  Missing capability, lease conflict, unsupported platform or unsafe storage
+  fails closed before database queries. Existing file tools retain their portable
+  reader. Keep the lease through SQLite close and release it on every error path.
 
 The runtime has no required network listener, hosted control plane, source
 mutation path, arbitrary command execution, or provider database write. An
@@ -166,6 +373,8 @@ section and the checker in the same change.
 
 Use narrower gates when appropriate:
 
+- scripts/check-biome.mjs owns complete baseline-scoped changed-file selection;
+  bound invocation length without dropping files, diagnostics or batch failures.
 - pnpm exec vitest run <test-file> -t <test-name> for a focused behavior
   change; do not pass an extra `--` through the pnpm script runner.
 - pnpm native:check, pnpm native:fmt, pnpm native:clippy, and pnpm native:test
@@ -261,23 +470,33 @@ maintenance, and rollback trade-offs in docs/decisions/.
   loading indefinitely or publish into a retired source/profile generation.
   Lifecycle failure logs accept fixed stages and allowed error metadata; raw
   exception messages and source content are excluded from Output and console.
-- Collections is a separate user-owned metadata domain in the upper native
-  TreeView (compatibility ID jsonlView.sourceDrop). CRUD, archive and explicit
-  membership change only the owned metadata database and never mutate Catalog
-  rows or source bytes, authorize sources or start scans. By default, archive
+- Collections is a separate user-owned metadata domain presented in the
+  Sessions SPA left rail. The former upper native TreeView id
+  `jsonlView.sourceDrop` is retired, with no registered handler or contributed
+  business view. CRUD, archive and explicit membership change only the owned
+  metadata database and never mutate Catalog rows or source bytes, authorize
+  sources or start scans. By default, archive
   metadata does not filter Agent Sessions. The opt-in
   `jsonlView.sessionNavigator.hideArchivedCollectionSessions` setting hides
   currently linked archived session identities from that projection; collection
   changes refresh the projection without rescanning sources, and unavailable
   metadata leaves sessions visible.
-  Native Add Source and OS/Explorer URI drops remain independent intake actions;
-  they never silently file a reference. Upper refresh/visibility stays independent
-  of lower scan/poll ownership. Resolve reference labels from the current authorized
+  SPA Add Source and OS/Explorer URI drops remain independent intake actions;
+  they never silently file a reference. Refresh and panel visibility stay
+  independent of scan/poll ownership. Resolve reference labels from the current authorized
   catalog, redact unavailable sources and reuse the existing safe reveal chain.
   Empty collections and collection actions offer Add Existing Reference through
-  that catalog and the shared metadata journal. The Collections native view has
-  no intake drop controller or Add Source title action; the editor-area Import
-  canvas and lower Agent Sessions retain those independent entrypoints. See ADR-086.
+  that catalog and the shared metadata journal. Import, Add Source, collection
+  management and session actions are discoverable from the SPA left rail.
+  The native JsonlView Activity Bar container shows a single Agent Sessions
+  welcome action that calls the existing Workbench command. Opening or hiding
+  the native view changes its visibility only. Retained commands and the
+  JsonlView editor-title entry route directly to the SPA. See ADR-086 and ADR-092.
+  Seventeen deprecated navigation command IDs use the same active-editor or
+  singleton Sessions route. Ignore all legacy arguments and never replay their
+  former enable, refresh, sort, consent, picker, clipboard or collection actions.
+  These hidden compatibility entries open Agent Sessions; current SPA controls
+  require a fresh user choice. Disable and stale-data business IDs remain retired.
   An opened temporary preview settles the Import operation before any native
   Save As choice. Notifications do not block later imports or promise persistent
   history; Recent Previews is session-only recovery. Late choices after intake
@@ -347,12 +566,15 @@ maintenance, and rollback trade-offs in docs/decisions/.
   compares graph/snapshot/source/profile identity as well as request and viewport.
   See ADR-070/071/075; page-model or render-contract tests do not constitute
   installed Lineage UI acceptance.
-- Session polling runs only while the lower Sessions TreeView is visible, the
-  VS Code window is focused, Navigator is enabled and an authorized source exists.
-  Keep the native Sessions view title and description neutral; automatic
-  dormancy is not a user-controlled pause. Abort probes on loss of eligibility
-  and discard late results. Upper Collections visibility cannot start lower
-  polling, and overlapping timer ticks share one active probe.
+- Session polling runs only for an active, visible SPA consumer while the VS
+  Code window is focused, Navigator is enabled and an authorized source is
+  eligible. Sessions commands and the JsonlView editor-title action reuse the
+  exact active JsonlView editor or one independent editor-area workbench.
+  Opening either SPA route does not enumerate sources, scan or refresh, and
+  never opens or controls a native sidebar. The workbench's own visibility
+  controls consumer attention; only panel disposal detaches it. Abort probes
+  on loss of SPA-consumer eligibility and discard late results. Overlapping
+  timer ticks share one active probe.
 - Optional profile probes and each Insights scan slice use the engine's
   background FIFO; queued interaction wins at the next operation boundary.
   Keep Insights slices bounded by examined records, preserve global budgets
@@ -360,18 +582,22 @@ maintenance, and rollback trade-offs in docs/decisions/.
   generation before the index-complete tail pass. An active read is not
   preempted. Local read diagnostics are bounded metadata, never OS-cause proof
   or Webview payload. See ADR-065.
-- Session Navigator catalog children use bounded query pages and explicit tree
-  continuation branches, separate from provider scan continuations. Bind each
-  branch to its source, generation, parent, sort, and lifecycle epoch; discard
-  late reads after invalidation and keep title cursor comparison in SQLite's
-  selected collation.
-- Collections title Import sits before New Collection and opens one centered
-  editor-area intake WebviewPanel; no Add Source Webview View occupies the
-  sidebar. The panel exposes Choose files, Choose folder and Paste JSONL, plus a
-  wide external-file drop target. Opening it does not discover or scan. File and
-  folder selection retain the existing explicit source-authorization flow;
-  dropped and pasted JSONL remain bounded temporary previews. Closing the panel
-  cancels its pending picker and suppresses late completion. See ADR-086.
+- Sessions SPA catalog rows use bounded query pages and explicit continuation
+  state, separate from provider scan continuations. Bind each page to its
+  source, generation, parent, sort, and lifecycle epoch; discard late reads
+  after invalidation and keep title cursor comparison in SQLite's selected
+  collation. No native business tree or visibility-triggered navigation is
+  contributed or registered for Sessions. The passive native welcome entry
+  only invokes the existing Workbench command.
+- The Workbench left rail owns Workbench Import. Its default sidebar sits
+  beside the retained reader and offers Add files, Add folder and Paste JSONL.
+  The sidebar and expanded Import view share one draft and review. Picked or
+  dropped local paths require explicit source authorization; content-only
+  imports can become bounded temporary previews after review. Opening a text
+  import uses the exact preview ID from its creation receipt.
+  Leaving Import retires pending selection and ignores replies that no longer
+  own the request. The standalone reader has a separate Import drawer that
+  submits through Host intake. See ADR-086, ADR-087 and ADR-092.
 - Pasted previews have a session-owned metadata-only index, a 20-preview cap,
   and temporary/saving/saved-copy states. Closing a tab preserves recovery in
   Recent Previews for this session; no restart recovery is promised. Save As
@@ -388,10 +614,24 @@ maintenance, and rollback trade-offs in docs/decisions/.
   enablement and disposal gates. Report
   retained source permission and possibly pending metadata separately from the
   already verified save; follow-up failure cannot undo it. See ADR-087.
-  Native Navigator enablement is remembered separately from source permission;
+  Navigator enablement is remembered separately from source permission;
   cancelling or opening Settings while disabled must not scan or create a catalog.
   Scan only explicitly configured sources; detected homes are candidates until
   separately authorized, and authorizing a source does not enable the Navigator.
+  Explicit Add agent source uses Connect's existing browse continuation in both
+  shells. After consent, that current user intent selects the Host-confirmed
+  source, enables Sessions if needed, then refreshes and lists only that source.
+  File, folder, paste and preview registration retain their independent lifetime.
+  Source grants disclose and retain the Host-selected User or Workspace settings
+  destination; a changed destination invalidates pending consent. These window
+  settings use an explicit Workspace value when present, including empty arrays
+  and false enablement, otherwise User. Source writes, removal and enablement
+  keep their independently selected target through effective readback and raw
+  same-layer compensation; never promote workspace roots into User settings.
+  Detected SPA grants retain the Host-owned source identity, including a Codex
+  metadata root. Revalidate it through consent and settings settlement; a split
+  Codex root requires native consent for both roots. Webview fields never grant
+  a metadata path, and stale consent uses the existing settings compensation.
   Gemini, OpenCode and AgentsView are explicit generic read-only source choices
   selected through environment roots or Add Source; never recursively scan a
   user's home directory for them.
@@ -453,8 +693,12 @@ avoid premature package or workspace splitting until an independently
 buildable boundary and consumer contract exist.
 
 The Webview stylesheet entry is a fixed cascade contract: it imports the
-tokens, base, layout, workspace-header, record-query, views, source-intake,
-and accessibility modules in that order. CSS migrations move complete
+tokens, scrollbars, base, layout, app-shell, studio-workspaces, collection-rows,
+workspace-header, record-query, page-waterfall, waterfall-table, query-studio,
+views, record-lineage, document-graph, insights-transition, source-intake,
+operations-console and accessibility modules in that order. page-waterfall
+owns controlled chart presentation; waterfall-table owns only visual range
+marks on the existing virtual rows. CSS migrations move complete
 top-level blocks and keep source-intake bridge status separate from the
   editor-area Import canvas's inline stylesheet.
 Transient Insights states may add a separately ordered stylesheet module; keep
@@ -467,9 +711,50 @@ providers, and interaction lifecycles in focused hooks when they own cleanup
 and keyboard/pointer behavior. Keep reducer orchestration and provider
 arbitration at their current owners; extract pure policies without moving
 transaction boundaries or adding a second store or speculative registry.
-The neutral Play icon is the shared Query Studio dialog trigger. Opening or
-closing it does not submit a query; search Enter and the Studio Run action
-retain the existing query controller and focus-restoration behavior.
+The App's Studio workspaces give Sessions, Collections, Previews and Document
+independent center tabs. Resource sidebars show contextual navigation from
+existing bounded state; retain one Sessions tree, one reader and one Query
+controller. Hidden panels are inert, and zero-size measurements cannot replace
+physical reading anchors, measured columns or preferred Inspector width.
+The native JsonlView App and singleton Studio share the version-1 workspace-tab
+presentation model: ordered `opened` routes, `pinned` routes and `active` route
+or null. Each owner filters restored routes through its own available set;
+restoration preserves a valid empty list. Pinned tabs stay at the front and
+survive single and bulk close. Close and reopen change presentation while
+retaining drafts and pending state; existing Host lifecycle and authority
+checks still apply. Reopen selects a route without replaying a file open,
+authorization, source action or mutation. Keep the left command entries
+available when all workspace tabs are closed.
+The left Navigator owns its visibility and saved open preference independently
+of the right workspace. Activating, closing or falling back between right
+workspaces, including a null active route, must not hide the Navigator or
+replace its tree instance. Preserve its page, disclosure, selection, scroll
+and preferred width through those transitions; restore its saved state
+independently of the right workspace on reload.
+New native-editor resolution and a newer observed native-editor activation
+select Document and close the left pane once per activation. Explicit resource
+and Sessions navigation intents retain their own presentation and precedence.
+Sessions entry can reopen the left pane. Persistent Studio session changes keep
+its existing left-pane state. Background messages and READY handshakes preserve
+the chosen workspace and left preference. Do not infer an Explorer-only origin
+or promise a new event when the same editor is already active. See ADR-093.
+The private native activation stamp carries version 1, the resolved view's
+UUIDv4 and a positive safe-integer revision. Consume only a newer stamp for
+that view and retain it in its own `studioNativeDocumentActivation` state.
+HTML seeding and READY redelivery do not create another activation; background
+OPENED, source updates, focus and reconstruction preserve the chosen workspace.
+This stamp selects Document and closes the native left pane once; authorization
+and physical reveal keep their existing owners. Same-seed reconstruction restores
+the saved left preference. An unseeded Host keeps existing restoration behavior.
+See docs/designs/studio-workspace-tabs.md for view-local locators, replay,
+64 KiB own-view import-draft restoration and cross-document privacy boundaries.
+The App's Query Studio is a center workspace using the existing editor; other
+callers retain the shared dialog component. Opening or closing does not submit
+a query; search Enter and the Studio Run action retain the existing query
+controller. When the Query workspace closes, its tab owner returns focus to a
+visible successor tab or the left command rail in an empty layout. Never
+restore focus to a hidden or closed workspace's grid or trigger. Non-workspace
+dialogs retain their existing focus-restoration behavior.
 The Studio Run capsule uses the current rows pending state and the existing
 query cancellation path. Pending Escape cancels; idle Escape closes. Guard
 submissions with the protocol client's synchronous rows ownership as well as
@@ -482,6 +767,16 @@ disclosure, accessible names, field/type tree and selection behavior.
 WorkspaceSurface extracts only the existing workspace body JSX and typed render
 inputs. App retains reducer/state, IPC client/listener, query controller,
 hydration/projection effects, viewport ownership and transaction callbacks.
+The record Inspector is non-modal at every width; narrow overlay geometry
+does not add a backdrop, background inertness, a focus trap or opening autofocus.
+DetailDrawer opts into the shared focus hook's non-modal close return, scoped
+to the current document/generation. Restore an eligible invoker or current
+workspace fallback only while focus belongs to the closing Inspector; preserve
+focus moved to external controls and discard old-source invokers. Optional
+modal consumers retain their separate containment lifecycle. See ADR-019.
+The Inspector outside-pointer owner recognizes its sibling detail resize
+separator by role, current drawer association and shared parent before target
+handlers run. Unrelated or other-drawer controls retain outside dismissal.
 
 The MCP navigation capability remains disabled by default, while the separate
 Rust query adapter is available only through an explicit command or a client
@@ -532,6 +827,12 @@ another lane.
 
 ## Development, Runtime, and Evidence
 
+`pnpm check:contract` enforces selected control-flow rules on explicit source
+paths in `scripts/check-engineering-contract.mjs`. Expand the checked pairs
+when their existing findings have been resolved. An empty `catch` block and a
+direct string match on `.message` are syntactic checks. Keep effect-boundary
+cleanup, machine error codes, and user-facing diagnostics explicit.
+
 Development commands, CI workflows, tests, and ADRs live in this product
 checkout. Runtime code must not load reports, fixtures, screenshots, local
 editor settings, or generated evidence. Evidence may be linked by immutable
@@ -539,6 +840,12 @@ revision or receipt identifier, but documentation must not copy machine-local
 paths, private conversation bodies, credentials, or raw operational logs.
 
 Product visual design is registered in `docs/designs/`. The accepted theme
+baseline remains separate from the proposed V3 work in
+`docs/designs/v3-unified-studio.md` and ADR-088. That proposal assigns isolated
+material contracts and HostRuntime adapter modules; it does not activate new
+wire, storage, standalone Web or App ownership. Its 272px drawer direction
+requires revised prototype review before UI implementation.
+The accepted theme
 baseline is `docs/designs/theme-adaptation.md`; `src/webview/` owns its runtime
 implementation and focused interaction tests, while product maintainers own
 the document lifecycle. Update the design in the same change when semantic

@@ -59,6 +59,32 @@ This extends the explicit source and membership separation in
 [ADR-085](085-collections-reference-entrypoint.md) and retains the temporary
 preview ownership described by [ADR-086](086-import-canvas-and-toolbar-entrypoint.md).
 
+## Workbench import and recovery
+
+Workbench Import defaults to the sidebar beside the retained reader. The
+sidebar and expanded view share one mounted draft and review. A valid text
+submission in the sidebar proceeds to create and open a temporary preview;
+in the expanded view, checking the text holds the reviewed candidate until the
+user asks to open it.
+
+Workbench text creation and single local-file URI intake use `studio-sessions`.
+The Host repeats the bounded JSONL text check before creating a preview and
+returns its exact ID with the operation ID without opening it or selecting a
+source. A dropped local URI is canonicalized and checked for file type and
+format. Reviewing a path does not authorize it: new registration requires
+explicit confirmation and Host validation. Local URI intake and pickers with
+the `import-source` intent bind that confirmation to the active attachment,
+scope and revision. Text previews enter the existing Previews and Save As
+lifecycle without granting source access.
+
+Import correlates creation and opening with the operation and preview IDs.
+After an unknown create or grant-confirmation result, a retry first requires a
+successful refresh of the authoritative list (Previews or Sessions, respectively).
+If creation was acknowledged but opening failed, retry opens the retained
+preview rather than creating a new one. The standalone reader submits through
+Host intake and does not use this Workbench draft or retry state. The
+post-Save As prompt above is unchanged.
+
 ## Alternatives
 
 Automatically authorizing or filing the saved path was rejected because Save

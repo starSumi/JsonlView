@@ -1,8 +1,9 @@
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { artifactDirectory } from './artifact-directory.mjs';
-import { buildPromotionJoin } from './promotion-plan.mjs';
+import { assertOutsideTree } from './path-boundary.mjs';
+import { buildPromotionJoin } from './promotion-join-contract.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 
@@ -17,7 +18,7 @@ async function main() {
   const joined = buildPromotionJoin({ openVsx, marketplace });
   const stamp = new Date().toISOString().replace(/[^0-9]/g, '').slice(0, 14);
   const output = resolve(options.out ?? artifactDirectory('promotion', `promotion-join-${stamp}.json`));
-  await assertOutsideCheckout(output);
+  await assertOutsideTree(root, output, 'promotion join output');
   await assertOutputReady(output, options.replace);
   await mkdir(dirname(output), { recursive: true });
   await writeAtomic(output, joined);
@@ -53,13 +54,6 @@ async function readJson(path, label) {
     return JSON.parse(await readFile(resolve(path), 'utf8'));
   } catch (error) {
     throw new Error(`cannot read ${label}: ${String(path)}`, { cause: error });
-  }
-}
-
-async function assertOutsideCheckout(path) {
-  const relativePath = relative(root, resolve(path));
-  if (relativePath === '' || (!isAbsolute(relativePath) && !relativePath.startsWith('..'))) {
-    throw new Error(`promotion join output must be outside the product checkout: ${path}`);
   }
 }
 

@@ -24,7 +24,66 @@ async function transcript(path: string, rows: unknown[]): Promise<void> { await 
 const user = (sessionId: string, content: unknown, extra = {}) => ({ type: 'user', sessionId, uuid: 'message-only', timestamp: '2026-10-01T10:00:00Z', message: { role: 'user', content }, ...extra });
 const provider = (path: string, kind: 'claude' | 'codex' = 'claude') => createNativeSessionNavigatorProvider({ provider: kind, rootUri: pathToFileURL(path).toString() });
 
+async function claudeInventory(count: number): Promise<{ path: string; tail: string; sidecar: string }> {
+  const path = await root();
+  await Promise.all(Array.from({ length: count - 1 }, async (_, index) => {
+    const file = join(path, 'projects', 'project', `inventory-${index}.jsonl`);
+    await transcript(file, [user(`inventory-${index}`, 'Synthetic inventory session')]);
+    await utimes(file, 10_000 + index, 10_000 + index);
+  }));
+  const tail = join(path, 'projects', 'project', 'inventory-0', 'subagents', 'agent-tail.jsonl');
+  await transcript(tail, [user('inventory-0', 'Synthetic nested session', { agentId: 'tail', isSidechain: true })]);
+  await utimes(tail, 1, 1);
+  const sidecar = tail.replace(/\.jsonl$/u, '.meta.json');
+  await writeFile(sidecar, JSON.stringify({ description: 'Synthetic nested metadata' }));
+  await utimes(sidecar, 1, 1);
+  return { path, tail, sidecar };
+}
+
 describe('native provider metadata', () => {
+  it.each([64, 65, 129])('matches a stat-only Claude probe to the complete %i-file scan inventory while keeping the entity page bounded', async count => {
+    const { path } = await claudeInventory(count);
+    const source = provider(path);
+    const scan = await source.scan(signal(), DEFAULT_SESSION_NAVIGATOR_BUDGET);
+    expect(scan.snapshot.entities).toHaveLength(64);
+    expect(scan.nextCursor === undefined).toBe(count === 64);
+    const opened = vi.spyOn(fsPromises, 'open');
+    const fingerprint = await source.probe(signal());
+    expect(opened).not.toHaveBeenCalled();
+    expect(fingerprint).toBe(scan.fingerprint);
+  });
+
+  it.each(['transcript', 'sidecar'] as const)('detects a changed Claude tail %s stat without moving it into the first 64 files', async kind => {
+    const { path, tail, sidecar } = await claudeInventory(65);
+    const source = provider(path);
+    const before = await source.probe(signal());
+    const scanBefore = await source.scan(signal(), DEFAULT_SESSION_NAVIGATOR_BUDGET);
+    const file = kind === 'transcript' ? tail : sidecar;
+    const prior = await fsPromises.stat(file);
+    await writeFile(file, kind === 'transcript' ? JSON.stringify(user('inventory-0', 'A changed synthetic tail session', { agentId: 'tail', isSidechain: true })) + '\n'
+      : JSON.stringify({ description: 'A changed synthetic nested metadata description' }));
+    await utimes(file, prior.atime, prior.mtime);
+    const collected = await collectClaudeFiles(path, new MetadataBudget(DEFAULT_SESSION_NAVIGATOR_BUDGET, signal()), 0, { readSidecars: false });
+    expect(collected.allFiles).toHaveLength(65);
+    expect(collected.files.some(candidate => candidate.path === tail)).toBe(false);
+    const opened = vi.spyOn(fsPromises, 'open');
+    const after = await source.probe(signal());
+    expect(opened).not.toHaveBeenCalled();
+    expect(after).not.toBe(before);
+    opened.mockRestore();
+    const scanAfter = await source.scan(signal(), DEFAULT_SESSION_NAVIGATOR_BUDGET);
+    expect(scanAfter.fingerprint).not.toBe(scanBefore.fingerprint);
+    expect(after).toBe(scanAfter.fingerprint);
+  });
+
+  it('cancels a Claude stat-only probe before reading a transcript or sidecar body', async () => {
+    const { path } = await claudeInventory(65);
+    const controller = new AbortController(); controller.abort();
+    const opened = vi.spyOn(fsPromises, 'open');
+    await expect(provider(path).probe(controller.signal)).rejects.toThrow('cancelled');
+    expect(opened).not.toHaveBeenCalled();
+  });
+
   it.each(['canonical', 'alias'] as const)('maps Codex junction rollout paths relative to the %s source root', async (rootKind) => {
     const base = await root();
     const home = join(base, 'actual-home');

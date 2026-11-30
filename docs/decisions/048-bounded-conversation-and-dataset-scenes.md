@@ -77,8 +77,8 @@ or a model-specific training convention. Each aggregate declares its scope,
 sample size and partial coverage. A visible-page aggregate cannot claim
 whole-file completeness and does not inherit an unrelated aggregate toolbar
 scope. JSONL framing and generic fallback remain unchanged.
-Dataset summaries are optional on Generic row pages and are validated at the
-transport boundary. The visible-page panel inspects at most 256 loaded rows,
+Dataset summaries are optional on Generic and Dataset row pages and are
+validated at the transport boundary. The visible-page panel inspects at most 256 loaded rows,
 stays hidden while a replacement page is pending and remains separate from
 the independently requested file or filtered-view aggregate. Missing summaries
 reduce coverage; they do not count as observations of an empty dataset.
@@ -102,12 +102,102 @@ observations, and the same failed intent is not retried in a render loop. A
 new view intent can retry through the existing correlated request lifecycle.
 The metadata is additive and does not require a protocol version change.
 
+### Explicit Dataset profile
+
+The additive `dataset@1` profile is displayed as Dataset in the existing
+registered-profile selector. It is an explicit domain choice for ordinary
+tabular JSONL as well as recognized dataset shapes. Detection returns score
+zero without required evidence or filename hints; changing detection thresholds
+cannot select it automatically. Existing zero-score profile suggestions keep
+manual selection available when automatic detection is disabled. Agent and
+log detection retain their existing evidence thresholds and rankings.
+
+The compatibility `AgentRowProjection` envelope carries only `other`, a bounded
+summary evidenced at the physical record root and no inferred actor, tool,
+session or model identity. Default columns come from the existing record-field
+inference and hydration path, without prepended Agent columns. Physical refs,
+parse outcomes, raw values and unknown rows remain authoritative. Unrecognized
+shapes keep unknown scene/target semantics rather than invented training labels;
+record-column coverage does not require a recognized prompt or target.
+
+Legacy callers get the existing dataset scenes for both Generic and Dataset.
+Explicit conversation/dataset request booleans remain authoritative; this adds
+no wire field, parser, query owner, detection catalog or persistence service.
+Reusing Generic's inferred Agent signals or requiring a recognized training
+shape was rejected because neither expresses this explicit neutral domain.
+Direct regressions cover registration and version guards, detection-disabled
+selection, record columns and raw/physical identity, malformed and oversized
+rows, explicit projection plans, profile transitions and cancellation. These
+source regressions do not establish selector, overview or real-host acceptance.
+
+The Webview consumer separately owns the effective Dataset lens, overview
+disclosure and Agent-waterfall exclusion under the same accepted-page guards.
+Registering this domain leaf alone does not establish that consumer behavior.
+Revisit automatic Dataset suggestions only with reviewed evidence and bounded
+detection tests. Rollback is removal of this additive profile and compatibility
+branch while retaining Generic inspection and the original source bytes.
+
 The compact workspace uses a primary row for tabs, status and profile controls
 and a second row for query and projection controls. Temporary provenance and
 Save As remain accessible at narrow widths. Host theme tokens own color and
 focus; density changes must not remove keyboard or screen-reader access.
 
 ## Evidence
+
+### Dataset Table extension
+
+This consumer revision supersedes the earlier Generic-only local opt-in.
+The explicit Dataset Profile activates one Dataset Table presentation before
+any semantic scene data has arrived; Generic's retained action selects that
+same Profile. Neutral Generic keeps its ordinary table without Agent lanes.
+Dataset requests both dataset and conversation scenes through RowQueryController,
+including viewport refresh and profile reconciliation.
+An accepted OPENED derives its first follow-up projection from that message's
+Profile, even before React replaces the preceding reader's retained summary.
+The same physical rows, selection and viewport survive Table/Conversation switches.
+
+First use is collapsed. Explicit disclosure uses the existing shared Host
+preference across accepted pages; restoring or toggling it does not request rows.
+Derived observations and callbacks belong to the accepted document,
+generation/epoch, profile id/version/epoch, accepted-rows revision and stable
+source-column set. Pending, stale, failed or uncovered pages hide observations
+and retire captured actions. Scalar column analysis and semantic summaries
+report their separate bounded coverage; unavailable container shapes stay unknown.
+App's existing row-request start and accepted source/profile transition boundaries
+retire page actions synchronously. Starting and cancelling a replacement between
+renders cannot revive the preceding Dataset or Agent callbacks; a fresh rendered
+binding acquires the current owner without changing the accepted row identity.
+The failed-refresh intent also covers an accepted-profile mismatch when retained
+rows already provide the requested scene capabilities. Render reconciliation
+does not repeat that failed request; an explicit retry can acquire current ROWS
+while the retained physical page and selection remain readable.
+Only exact observed primitive categories whose stable ID/path is still filterable
+can add an existing RowFilter. Equality retains JSON value type and string case.
+Approximate frequencies and source-label-only categories cannot apply a filter.
+Issue actions open the existing Insights workspace without changing the query.
+
+The overview precedes the existing grid scroll owner in normal flow. The Dataset
+header disclosure correction supersedes the earlier collapse-removes-analysis
+rule: column-header microcharts remain available with the overview collapsed.
+Expanded distribution cards reuse the same bounded accepted-page column analysis.
+Histograms use actual numeric or complete scalar text-length
+observations, with text lengths labelled as UTF-16 code units rather than tokens.
+Partial, missing and unavailable observations remain distinct; unknown semantic
+scenes do not suppress ordinary column coverage. Collapse removes semantic
+summary, large-card and overview-detail work while retaining header observations.
+Disclosure changes do not reanalyze the accepted page or request rows. Hidden,
+pending and retired pages still drop observations and retire captured actions.
+Typed category actions in either disclosure state retain the current-owner filter
+checks and do not sort or resize their containing header.
+
+The bounded overview body may scroll its own observations; record scrolling
+and the single virtualizer remain in RecordTable. Its measured header height is
+shared by sticky layout, virtualization, row translation, viewport anchoring and
+physical reveal, including return to plain Table/Conversation headers. Resize,
+first/last visible row, reveal and reading-anchor checks cover both states.
+Dataset mode gates the Agent waterfall builder itself. Only the explicit
+disclosure preference is saved; analysis, distributions and callbacks remain local.
+Real VS Code reveal timing, theme and narrow-layout acceptance remain host checks.
 
 The existing bounded row/detail contracts, ADR-017, ADR-018, ADR-045 and
 ADR-046 provide the lifecycle and query boundaries. Dataset shape conventions

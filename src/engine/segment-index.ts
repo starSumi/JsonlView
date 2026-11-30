@@ -21,12 +21,14 @@ export type {
   SegmentLocation,
 } from './segment-index-types';
 
+export const MAX_PERSISTED_SEGMENTS = 4096;
+
 /**
  * Stores one compact summary per segment. Exact refs are reconstructed only for
  * the active page and retained in a bounded LRU.
  */
 export class AdaptiveSegmentIndex {
-  private readonly segments: SegmentMeta[] = [];
+  private segments: SegmentMeta[] = [];
   private readonly exactCache = new Map<number, InternalRecordRef[]>();
   private readonly handle: FileHandle;
   private readonly fileSize: bigint;
@@ -68,6 +70,36 @@ export class AdaptiveSegmentIndex {
 
   get totalRecords(): bigint | undefined {
     return this.complete ? this.nextOrdinal : undefined;
+  }
+
+  exportCompleteDirectory(): readonly SegmentMeta[] | undefined {
+    if (!this.complete || this.segments.length > MAX_PERSISTED_SEGMENTS) return undefined;
+    return this.segments.map((segment) => ({ ...segment }));
+  }
+
+  restoreCompleteDirectory(directory: readonly SegmentMeta[]): boolean {
+    if (this.complete || this.scanOffset !== 0n || !Array.isArray(directory) || directory.length > MAX_PERSISTED_SEGMENTS) return false;
+    let nextOrdinal = 0n;
+    let nextByte = 0n;
+    const restored: SegmentMeta[] = [];
+    for (const segment of directory) {
+      if (segment === null || typeof segment !== 'object'
+        || segment.id !== restored.length || segment.firstOrdinal !== nextOrdinal || segment.byteStart !== nextByte
+        || typeof segment.physicalEndExclusive !== 'bigint' || segment.physicalEndExclusive > this.fileSize
+        || !Number.isSafeInteger(segment.recordCount) || segment.recordCount <= 0
+        || segment.recordCount > this.options.segmentTargetRecords
+        || segment.physicalEndExclusive - nextByte < BigInt(segment.recordCount)) return false;
+      nextOrdinal += BigInt(segment.recordCount);
+      nextByte = segment.physicalEndExclusive;
+      restored.push({ ...segment });
+    }
+    if (nextByte !== this.fileSize) return false;
+    this.segments = restored;
+    this.nextOrdinal = nextOrdinal;
+    this.scanOffset = nextByte;
+    this.lineStart = nextByte;
+    this.complete = true;
+    return true;
   }
 
   diagnostics(): SegmentIndexDiagnostics {

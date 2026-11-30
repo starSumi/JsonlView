@@ -3,17 +3,23 @@ id: "navigator-collections-actions"
 path: "docs/designs/navigator-collections-actions.md"
 title: "Navigator Collections VS Code Actions and Context Menus"
 kind: "design"
-status: "proposed"
+status: "superseded"
 owner: "product"
 tags: ["actions", "collections", "context-menu", "navigator"]
 evidence: ["product-revision:14f7bfcd75edf25232c932da0dddf58a3682896f", "https://code.visualstudio.com/api/references/contribution-points#contributes.menus", "https://code.visualstudio.com/api/extension-guides/tree-view#view-actions", "https://code.visualstudio.com/api/extension-guides/webview#context-menus"]
 revisit: "before implementation and when provider identity or persistence contracts change"
 rollback: "withdraw the proposal and retain the source-preserving metadata boundary"
 x-priority: "P1"
-x-freshness: "current"
+x-freshness: "stale"
 x-review-cadence: "before implementation and at each contract change"
 x-last-reviewed: "2026-11-10"
 ---
+> Historical design. [ADR-092](../decisions/092-sessions-spa-and-activitybar-lifecycle.md)
+> supersedes the native TreeView, title/context-menu and intake placement
+> decisions below. The SPA left pane is the sole business UI; its direct-entry
+> amendment retires the native Activity Bar container and sidebar launcher.
+> The dated text is retained as design history.
+
 ## Current implementation boundary (2026-11-10)
 
 The action proposal below is retained as future design. Current upper Collections

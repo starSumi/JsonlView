@@ -41,7 +41,7 @@ export function InsightsView({
   }
 
   return (
-    <div className="insights-view" aria-busy="false">
+    <div className="insights-view jv-scroll-pane" aria-busy="false">
       <div className="insights-grid">
         {categories.length > 0 ? <CategoryPanel categories={categories} /> : null}
         {timeBuckets.length > 0 ? <TimePanel buckets={timeBuckets} /> : null}
@@ -60,7 +60,7 @@ function InsightsState({
   busy?: boolean;
 }): React.JSX.Element {
   return (
-    <div className="insights-view" aria-busy={busy}>
+    <div className="insights-view jv-scroll-pane" aria-busy={busy}>
       <div
         className="insights-state"
         data-kind={kind}
@@ -86,7 +86,7 @@ function CategoryPanel({ categories }: { categories: readonly InsightCategory[] 
         </span>
       </header>
       <CategoryChart categories={categories} />
-      <div className="insights-readout">
+      <div className="insights-readout jv-scroll-pane">
         <table className="insights-table">
           <caption>Category aggregate values</caption>
           <thead>
@@ -128,7 +128,7 @@ function TimePanel({ buckets }: { buckets: readonly InsightTimeBucket[] }): Reac
         <span className="insights-panel-meta">{String(buckets.length)} buckets · {formatCount(total)} records</span>
       </header>
       <TimeChart buckets={buckets} />
-      <div className="insights-readout">
+      <div className="insights-readout jv-scroll-pane">
         <table className="insights-table">
           <caption>Time bucket aggregate values</caption>
           <thead>

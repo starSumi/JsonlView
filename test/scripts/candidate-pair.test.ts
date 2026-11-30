@@ -10,6 +10,8 @@ const distFiles = [
   { path: 'execution-identity.json', bytes: 9, sha256: '0'.repeat(64) },
   { path: 'extension.cjs', bytes: 10, sha256: '1'.repeat(64) },
   { path: 'mcp-server.cjs', bytes: 13, sha256: '4'.repeat(64) },
+  { path: 'sessions-workbench.css', bytes: 14, sha256: '5'.repeat(64) },
+  { path: 'sessions-workbench.js', bytes: 15, sha256: '6'.repeat(64) },
   { path: 'webview.css', bytes: 11, sha256: '2'.repeat(64) },
   { path: 'webview.js', bytes: 12, sha256: '3'.repeat(64) },
 ];

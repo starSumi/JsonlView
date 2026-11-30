@@ -35,11 +35,18 @@ export class AuthorizedTrajectorySource {
   private readonly handle: FileHandle;
   public readonly size: bigint;
   public readonly snapshotId: string;
+  public readonly positionScope: string;
+  private readonly changeTimeNs: bigint;
   private constructor(options: TrajectorySourceOptions, sourceId: string,
     binding: TrajectoryAuthorization, canonicalPath: string,
-    roots: readonly string[], handle: FileHandle, size: bigint, snapshotId: string) {
+    roots: readonly string[], handle: FileHandle, info: BigIntStats) {
     this.options = options; this.sourceId = sourceId; this.binding = binding; this.canonicalPath = canonicalPath;
-    this.roots = roots; this.handle = handle; this.size = size; this.snapshotId = snapshotId;
+    this.roots = roots; this.handle = handle; this.size = info.size;
+    this.snapshotId = trajectorySnapshotId(sourceId, info);
+    this.changeTimeNs = info.ctimeNs;
+    this.positionScope = createHash('sha256').update(JSON.stringify([
+      this.snapshotId, binding.epoch, canonicalPath, this.changeTimeNs.toString(),
+    ])).digest('hex');
   }
 
   public static async open(options: TrajectorySourceOptions, sourceId: string, signal?: AbortSignal): Promise<AuthorizedTrajectorySource> {
@@ -53,8 +60,7 @@ export class AuthorizedTrajectorySource {
       handle = await open(canonicalPath, 'r');
       const info = await handle.stat({ bigint: true });
       if (!info.isFile()) throw new TrajectoryFailure('SOURCE_NOT_AUTHORIZED');
-      const source = new AuthorizedTrajectorySource(options, sourceId, binding, canonicalPath, roots, handle,
-        info.size, trajectorySnapshotId(sourceId, info));
+      const source = new AuthorizedTrajectorySource(options, sourceId, binding, canonicalPath, roots, handle, info);
       await source.verifyUnchanged(signal);
       return source;
     } catch (error) {
@@ -83,7 +89,8 @@ export class AuthorizedTrajectorySource {
       if (path !== this.canonicalPath) throw new TrajectoryFailure('SOURCE_CHANGED');
       const [held, current] = await Promise.all([this.handle.stat({ bigint: true }), stat(path, { bigint: true })]);
       if (!held.isFile() || !current.isFile() || trajectorySnapshotId(this.sourceId, held) !== this.snapshotId
-        || trajectorySnapshotId(this.sourceId, current) !== this.snapshotId) throw new TrajectoryFailure('SOURCE_CHANGED');
+        || trajectorySnapshotId(this.sourceId, current) !== this.snapshotId
+        || held.ctimeNs !== this.changeTimeNs || current.ctimeNs !== this.changeTimeNs) throw new TrajectoryFailure('SOURCE_CHANGED');
       // Revoke may occur while path/stat I/O is outstanding.
       const after = await authorization(this.options, this.sourceId);
       if (after.epoch !== this.binding.epoch || resolve(after.path) !== resolve(this.binding.path)) {

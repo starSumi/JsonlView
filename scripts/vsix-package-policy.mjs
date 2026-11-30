@@ -13,17 +13,27 @@ export const VSIX_PUBLIC_FILES = Object.freeze([
   'THIRD-PARTY-NOTICES.txt',
   'package.nls.json',
   'images/jsonlview-icon.png',
+  'images/agent-sessions-activitybar.svg',
   'docs/format-and-profile-boundaries.md',
 ]);
 
 /** Exact README showcase assets retained in public VSIX and npm packages. */
 export const VSIX_PUBLIC_ASSETS = Object.freeze([
-  'docs/assets/claude-diff.png',
   'docs/assets/codex-timeline-exec.png',
-  'docs/assets/paste-jsonl-source.png',
-  'docs/assets/pi-system-prompt.png',
-  'docs/assets/rollout-event-insights.png',
-  'docs/assets/session-navigator-opt-in.png',
+  'docs/assets/showcase-agent-sessions.png',
+  'docs/assets/showcase-claude-causal-rail.png',
+  'docs/assets/showcase-claude-diff.png',
+  'docs/assets/showcase-codex-insights.png',
+  'docs/assets/showcase-codex-timeline.png',
+  'docs/assets/showcase-dataset-conversation.png',
+  'docs/assets/showcase-dataset-table.png',
+  'docs/assets/showcase-diagnostic-handoff.png',
+  'docs/assets/showcase-import-source.png',
+  'docs/assets/showcase-kimi-record-details.png',
+  'docs/assets/showcase-mcp-access.png',
+  'docs/assets/showcase-operations-overview.png',
+  'docs/assets/showcase-pi-event-table.png',
+  'docs/assets/showcase-query-studio.png',
 ]);
 
 export const VSIX_FORBIDDEN_PREFIXES = Object.freeze([

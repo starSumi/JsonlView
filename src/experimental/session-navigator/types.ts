@@ -1,6 +1,29 @@
 import type { NavigationEntity, NavigationProvider, NavigationSnapshot } from '../navigation-contract';
+import type { StudioNavigationPresentation, StudioResourceNavigationPresentation } from '@shared/contracts/studio-sessions';
 
 export const SESSION_NAVIGATOR_SCHEMA_VERSION = 1 as const;
+
+/** Host-only fact minted by one successful guarded catalog append; never a source grant or wire payload. */
+export interface CatalogPageCommit {
+  readonly flightOwner: object;
+  readonly sourceId: string;
+  readonly sourceEpoch: number;
+  readonly fromGeneration: string;
+  readonly toGeneration: string;
+  readonly expectedCursor: string;
+  readonly nextCursor: string | null;
+  readonly fingerprint: string;
+  /** Service-owned live receipt/configuration/mismatch fence, independent of old target authorization. */
+  readonly isCurrent: () => boolean;
+}
+
+export type CatalogPageLoadResult =
+  | { readonly kind: 'committed'; readonly receipt: CatalogPageCommit }
+  | { readonly kind: 'unavailable' | 'stale' | 'cancelled' | 'failed' | 'source-changed' };
+
+export type CatalogPageRestoreOutcome = 'not-needed' | 'shown' | 'cancelled' | 'stale' | 'failed';
+/** Request-local continuation observation; no callback for a non-commit. */
+export type OnCatalogPageCommitted = (receipt: CatalogPageCommit) => Promise<CatalogPageRestoreOutcome>;
 
 export type SessionNavigatorProviderId = 'codex' | 'claude' | 'pi' | 'kimi' | 'gemini' | 'opencode' | 'agentsview' | 'generic';
 
@@ -66,10 +89,15 @@ export interface NavigatorEntity extends NavigationEntity {
 }
 
 export interface RevealIntent {
+  readonly presentation?: StudioNavigationPresentation;
   readonly sourceId: string;
   readonly catalogGeneration: string;
   readonly nativeId: string;
   readonly anchorOrdinal: string;
+}
+export interface PresentationOnlyIntent {
+  readonly kind: 'presentation-only';
+  readonly presentation: StudioResourceNavigationPresentation;
 }
 
 export interface SessionNavigatorBudget {

@@ -52,14 +52,16 @@ export function loadNativeBinding(candidatesOverride?: readonly string[]): Nativ
   return result;
 }
 
+export class NativeScannerContractError extends Error {}
+
 export function validateNativeContract(binding: NativeNewlineBinding): void {
   const abiVersion = binding.abiVersion();
   if (abiVersion !== NATIVE_ABI_VERSION) {
-    throw new Error(`unsupported native ABI ${String(abiVersion)}, expected ${String(NATIVE_ABI_VERSION)}`);
+    throw new NativeScannerContractError(`unsupported native ABI ${String(abiVersion)}, expected ${String(NATIVE_ABI_VERSION)}`);
   }
   const capabilities = binding.capabilities();
   if (!Number.isSafeInteger(capabilities) || (capabilities & CAPABILITY_SCAN_LF) === 0) {
-    throw new Error(`native capabilities ${String(capabilities)} do not include scanLf`);
+    throw new NativeScannerContractError(`native capabilities ${String(capabilities)} do not include scanLf`);
   }
 }
 

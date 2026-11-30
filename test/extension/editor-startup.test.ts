@@ -1,26 +1,44 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PROTOCOL_VERSION } from '../../src/shared/types';
+import { PROTOCOL_VERSION, type ExtensionMessage } from '../../src/shared/types';
 import { EXECUTION_IDENTITY, UNKNOWN_RUNTIME_IDENTITY } from '../../src/shared/execution-identity';
 import { JSONLVIEW_STARTUP_STAGE_PROTOCOL_VERSION } from '../../src/shared/contracts/errors';
 import { startStartupHandshake } from '../../src/webview/startup-handshake';
+import { VsCodeMessageClient } from '../../src/webview/protocol-client';
+import { RevealIntentRegistry } from '../../src/experimental/session-navigator/reveal-intents';
+import * as vscode from 'vscode';
+
+const activeTabState = vi.hoisted(() => ({ tab: undefined as unknown, column: 1, listeners: new Set<() => void>() }));
+const cacheHostState = vi.hoisted(() => ({ trusted: false, remote: undefined as string | undefined }));
 
 const executionReceipt = { startupStageProtocolVersion: JSONLVIEW_STARTUP_STAGE_PROTOCOL_VERSION,
   executionIdentity: EXECUTION_IDENTITY, runtimeIdentity: UNKNOWN_RUNTIME_IDENTITY };
+const extensionUri = { path: '/extension', with: ({ path }: { path: string }) => `vscode-extension:${path}` };
+const webviewResources = { cspSource: 'vscode-webview://fixture', asWebviewUri: (uri: unknown) => uri };
 
 vi.mock('vscode', () => ({
   Uri: { joinPath: () => ({ path: '/extension/dist' }) },
-  workspace: { getConfiguration: () => ({ get: () => 100 }) },
+  workspace: { get isTrusted() { return cacheHostState.trusted; }, getConfiguration: () => ({ get: () => 100 }) },
+  env: { get remoteName() { return cacheHostState.remote; } },
+  window: { tabGroups: { activeTabGroup: { get activeTab() { return activeTabState.tab; }, get viewColumn() { return activeTabState.column; } },
+    onDidChangeTabs: (listener: () => void) => { activeTabState.listeners.add(listener); return { dispose: () => activeTabState.listeners.delete(listener) }; },
+    onDidChangeTabGroups: (listener: () => void) => { activeTabState.listeners.add(listener); return { dispose: () => activeTabState.listeners.delete(listener) }; },
+  } },
+  TabInputCustom: class TabInputCustom { constructor(readonly uri: unknown, readonly viewType: string) {} },
 }));
-vi.mock('../../src/extension/webview-html', () => ({ getWebviewHtml: () => '<html>ready</html>' }));
-
 import { JsonlViewDocument, JsonlViewProvider } from '../../src/extension/extension';
 
 afterEach(() => {
   vi.restoreAllMocks();
   vi.useRealTimers();
+  activeTabState.tab = undefined;
+  activeTabState.column = 1;
+  activeTabState.listeners.clear();
+  cacheHostState.trusted = false;
+  cacheHostState.remote = undefined;
 });
 
-function startupFixture() {
+function startupFixture(openSessionNavigator: (target?: unknown) => Promise<unknown> | unknown = async () => undefined,
+  revealRegistry?: RevealIntentRegistry, exactSnapshotIndex?: { load: () => []; save: () => void }) {
   const output: string[] = [];
   const snapshot = {
     documentId: 'test-document', generation: 'test-generation', epoch: 2,
@@ -33,36 +51,346 @@ function startupFixture() {
   };
   let receive: ((value: unknown) => void) | undefined;
   let disposePanel: (() => void) | undefined;
-  const document = {
-    uri: { path: '/fixture.jsonl', toString: () => snapshot.uri },
-    session: { getSummary: () => summary },
-    addPanel: () => ({ dispose() {} }),
-    get hasPanels() { return false; },
-    flushPendingReveal: vi.fn(),
-  };
-  const postMessage = vi.fn(async (_message: { type: string }) => true);
+  let viewState: ((event: { webviewPanel: { active: boolean; visible: boolean } }) => void) | undefined;
+  let hasPanel = true;
+  const htmlWrites: string[] = [];
   const panel = {
+    active: false,
+    visible: false,
+    viewColumn: 1,
     webview: {
+      ...webviewResources,
       options: {},
       onDidReceiveMessage: (listener: (value: unknown) => void) => {
         receive = listener;
         return { dispose() { receive = undefined; } };
       },
-      postMessage,
-      set html(_value: string) {},
+      postMessage: vi.fn(async (_message: ExtensionMessage) => true),
+      set html(value: string) { htmlWrites.push(value); },
     },
-    onDidChangeViewState: () => ({ dispose() {} }),
+    onDidChangeViewState: (listener: typeof viewState) => { viewState = listener; return { dispose() { viewState = undefined; } }; },
     onDidDispose: (listener: () => void) => { disposePanel = listener; return { dispose() {} }; },
   };
+  const document = {
+    uri: { path: '/fixture.jsonl', toString: () => snapshot.uri },
+    session: { getSummary: () => summary, onProgress: () => () => undefined },
+    addPanel: () => ({ dispose() { hasPanel = false; } }),
+    get hasPanels() { return hasPanel; },
+    publishEmbeddedSessions: vi.fn(async () => true),
+    publishStudioMcp: vi.fn(async () => true),
+    publishStudioMcpChanged: vi.fn(async (_change: { version: 1; revision: number }) => true),
+    onPendingReveal: (prepare: () => void) => JsonlViewDocument.prototype.onPendingReveal.call(document as never, prepare),
+    initialSessionNavigation: () => JsonlViewDocument.prototype.initialSessionNavigation.call(document as never),
+    flushPendingReveal: vi.fn(async (..._args: Parameters<JsonlViewDocument['flushPendingReveal']>) => {}),
+  };
+  const postMessage = vi.fn(async (_message: ExtensionMessage) => true);
+  panel.webview.postMessage = postMessage;
   const provider = new JsonlViewProvider(
-    { extensionUri: {}, globalState: { get: () => 'asc' } } as never,
-    { take: () => undefined } as never,
-    async () => undefined,
+    { extensionUri, globalState: { get: () => 'asc' }, subscriptions: [] } as never,
+    revealRegistry ?? { take: () => undefined } as never,
+    openSessionNavigator as never,
     { appendLine: (line: string) => { output.push(line); } },
+    undefined, undefined, undefined, undefined, exactSnapshotIndex,
   );
-  return { document, panel, provider, output, snapshot, postMessage,
+  return { document, panel, provider, output, snapshot, postMessage, htmlWrites,
+    realReveal: () => {
+      Object.setPrototypeOf(document, JsonlViewDocument.prototype);
+      document.flushPendingReveal.mockImplementation((...args) => JsonlViewDocument.prototype.flushPendingReveal.call(document as never, ...args));
+    },
+    changeState: (active: boolean, visible: boolean) => { panel.active = active; panel.visible = visible; viewState?.({ webviewPanel: panel }); },
     receive: (value: unknown) => receive?.(value), dispose: () => disposePanel?.() };
 }
+
+describe('native document activation through the provider and READY lifecycle', () => {
+  const ready = (f: ReturnType<typeof startupFixture>, requestId: string) => f.receive({ protocolVersion: PROTOCOL_VERSION, type: 'READY',
+    documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, requestId, payload: {} });
+  const drain = async () => { for (let i = 0; i < 25; i++) await Promise.resolve(); };
+  const select = (tab: unknown) => { activeTabState.tab = tab; for (const listener of activeTabState.listeners) listener(); };
+  const native = (f: ReturnType<typeof startupFixture>) => ({ input: new vscode.TabInputCustom(f.document.uri as vscode.Uri, 'jsonlView.editor') });
+  const activations = (f: ReturnType<typeof startupFixture>) => f.postMessage.mock.calls
+    .map(([message]) => message).filter(message => message.type === 'OPEN_NATIVE_DOCUMENT');
+  const seed = (f: ReturnType<typeof startupFixture>) => JSON.parse(f.htmlWrites.at(-1)!
+    .match(/data-native-document-activation="([^"]+)"/u)![1]!.replaceAll('&quot;', '"'));
+
+  it('sends a view seed and resends the same intent on READY without treating refocus or retries as navigation', async () => {
+    const f = startupFixture(); const tab = native(f);
+    f.changeState(true, true); select(tab);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    const initial = seed(f);
+    expect(initial).toMatchObject({ version: 1, revision: 1 });
+    expect(activations(f)).toHaveLength(0);
+    ready(f, 'native-ready'); await drain();
+    expect(activations(f)).toHaveLength(1);
+    expect(activations(f)[0]).toMatchObject({ direction: 'host-to-webview', delivery: 'broadcast',
+      documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: 2, requestId: '', payload: initial });
+    const client = new VsCodeMessageClient({ postMessage() {} }, f.snapshot);
+    expect(client.accept(activations(f)[0])).toEqual(activations(f)[0]);
+    f.changeState(false, true); select(tab); f.changeState(true, true); select(undefined); select(tab);
+    expect(activations(f)).toHaveLength(1);
+    ready(f, 'native-retry'); await drain();
+    expect(activations(f)).toHaveLength(2);
+    expect(activations(f).map(message => message.payload)).toEqual([initial, initial]);
+    f.dispose();
+  });
+
+  it('increments only a selected native tab transition and resumes a hidden target on its fresh READY', async () => {
+    const f = startupFixture(); const tab = native(f);
+    f.changeState(true, true); select(tab);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    ready(f, 'first'); await drain();
+    f.postMessage.mockClear();
+    select({ input: new vscode.TabInputCustom(f.document.uri as vscode.Uri, 'other.editor') });
+    expect(activations(f)).toHaveLength(0);
+    select(tab);
+    expect(activations(f).map(message => message.payload.revision)).toEqual([2]);
+    f.changeState(false, false); select({ input: {} });
+    select(tab); f.changeState(true, true);
+    expect(activations(f).map(message => message.payload.revision)).toEqual([2]);
+    ready(f, 'after-hidden'); await drain();
+    expect(activations(f).map(message => message.payload.revision)).toEqual([2, 3]);
+    f.dispose(); select({ input: {} }); select(tab);
+    expect(activations(f).map(message => message.payload.revision)).toEqual([2, 3]);
+  });
+
+  it('assigns independent view identities to split panels and ignores an inactive same-URI panel', async () => {
+    const f = startupFixture(); const other = startupFixture(); const tab = native(f);
+    f.changeState(true, true); select(tab);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    f.provider.resolveCustomEditor(other.document as never, other.panel as never);
+    expect(seed(f).viewId).not.toBe(seed(other).viewId);
+    ready(f, 'active'); ready(other, 'inactive'); await drain();
+    expect(activations(f)).toHaveLength(1);
+    expect(activations(other)).toHaveLength(0);
+    select({ input: {} }); select(tab);
+    expect(activations(f).map(message => message.payload.revision)).toEqual([1, 2]);
+    expect(activations(other)).toHaveLength(0);
+    f.dispose(); other.dispose();
+  });
+
+  it.each(['group-first', 'panel-first'] as const)('pairs same-URI split panels with the selected group when updates arrive %s', async order => {
+    const a = startupFixture(); const b = startupFixture();
+    b.panel.viewColumn = 2;
+    const tabA = native(a); const tabB = native(b);
+    a.changeState(true, true); select(tabA);
+    a.provider.resolveCustomEditor(a.document as never, a.panel as never);
+    a.provider.resolveCustomEditor(b.document as never, b.panel as never);
+    ready(a, 'split-a'); ready(b, 'split-b'); await drain();
+    const groupB = () => { activeTabState.column = 2; select(tabB); };
+    const panelsB = () => { a.changeState(false, true); b.changeState(true, true); };
+    if (order === 'group-first') { groupB(); panelsB(); } else { panelsB(); groupB(); }
+    expect(activations(a).map(message => message.payload.revision)).toEqual([1]);
+    expect(activations(b).map(message => message.payload.revision)).toEqual([1]);
+    const groupA = () => { activeTabState.column = 1; select(tabA); };
+    const panelsA = () => { b.changeState(false, true); a.changeState(true, true); };
+    if (order === 'group-first') { panelsA(); groupA(); } else { groupA(); panelsA(); }
+    expect(activations(a).map(message => message.payload.revision)).toEqual([1, 2]);
+    expect(activations(b).map(message => message.payload.revision)).toEqual([1]);
+    a.dispose(); b.dispose();
+  });
+});
+
+describe('Sessions navigation into the actual target editor handoff', () => {
+  const presentation = { section: 'sessions', leftPaneWidth: 388, scope: { provider: 'codex', sourceId: 'source', sort: 'title' } } as const;
+  const intent = { sourceId: 'source', catalogGeneration: 'catalog-1', nativeId: 'session', anchorOrdinal: '0', presentation };
+  const ready = (f: ReturnType<typeof startupFixture>, requestId: string) => f.receive({ protocolVersion: PROTOCOL_VERSION, type: 'READY',
+    documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, requestId, payload: {} });
+  const seed = (f: ReturnType<typeof startupFixture>) => {
+    const raw = f.htmlWrites.at(-1)?.match(/data-session-navigation="([^"]+)"/u)?.[1];
+    return raw === undefined ? undefined : JSON.parse(raw.replaceAll('&quot;', '"')) as {
+      intentId: string; expiresAt: number; documentId: string; generation: string; epoch: number; presentation: typeof presentation;
+    };
+  };
+  const drain = async () => { for (let i = 0; i < 15; i++) await Promise.resolve(); };
+  it.each(['new', 'hidden'] as const)('adopts resource locators in a %s target only after its exact live ACK without revealing a row', async mode => {
+    const registry = new RevealIntentRegistry();
+    const resource = { section: 'document', leftPaneWidth: 388,
+      origin: { route: 'previews', previewId: 'f8f315f2-cbd9-4020-b78e-aa838a76bd93' } } as const;
+    const f = startupFixture(undefined, registry); f.realReveal();
+    if (mode === 'hidden') { f.provider.resolveCustomEditor(f.document as never, f.panel as never); f.changeState(false, false); }
+    const ticket = registry.set(f.snapshot.uri, { kind: 'presentation-only', presentation: resource });
+    if (mode === 'new') f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    const raw = f.htmlWrites.at(-1)!.match(/data-session-navigation="([^"]+)"/u)![1]!;
+    const bootstrap = JSON.parse(raw.replaceAll('&quot;', '"'));
+    expect(bootstrap).toMatchObject({ resourcePending: true, presentation: { section: 'document', leftPaneWidth: 388 } });
+    expect(JSON.stringify(bootstrap)).not.toContain(resource.origin.previewId);
+    f.changeState(true, true); ready(f, 'resource-ready'); await drain();
+    expect(f.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS',
+      payload: { version: 1, presentation: resource, intentId: bootstrap.intentId } }));
+    const settled = vi.fn(); void ticket.result.then(settled); await drain(); expect(settled).not.toHaveBeenCalled();
+    f.receive({ protocolVersion: PROTOCOL_VERSION, direction: 'webview-to-host', delivery: 'request', type: 'STUDIO_PRESENTATION_ACK',
+      documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, requestId: 'resource-ack', payload: { intentId: bootstrap.intentId } });
+    await expect(ticket.result).resolves.toMatchObject({ kind: 'presentation-only', outcome: 'accepted' });
+    expect(f.postMessage.mock.calls.some(([message]) => message.type === 'REVEAL')).toBe(false);
+    f.dispose(); registry.clearAll();
+  });
+
+  it.each(['session-reveal', 'presentation-only'] as const)('rejects a %s resource adoption in an inactive but visible target', async kind => {
+    const registry = new RevealIntentRegistry();
+    const resource = { section: 'document', leftPaneWidth: 388,
+      origin: { route: 'previews', previewId: 'f8f315f2-cbd9-4020-b78e-aa838a76bd93' } } as const;
+    const f = startupFixture(undefined, registry); f.realReveal(); f.changeState(true, true);
+    Object.assign(f.document.session.getSummary(), { indexedRecords: '1', indexingComplete: true });
+    const ticket = registry.set(f.snapshot.uri, kind === 'session-reveal' ? { ...intent, presentation: resource }
+      : { kind: 'presentation-only', presentation: resource });
+    try {
+      f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+      const bootstrap = seed(f)!;
+      ready(f, 'active-resource-ready'); await drain();
+      expect(f.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS' }));
+      f.changeState(false, true);
+      f.receive({ protocolVersion: PROTOCOL_VERSION, direction: 'webview-to-host', delivery: 'request', type: 'STUDIO_PRESENTATION_ACK',
+        documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, requestId: 'inactive-ack', payload: { intentId: bootstrap.intentId } });
+      await drain();
+      expect(f.postMessage.mock.calls.some(([message]) => message.type === 'REVEAL')).toBe(false);
+      await expect(ticket.result).resolves.toMatchObject({ kind, outcome: 'unauthorized' });
+    } finally { f.dispose(); registry.clearAll(); }
+  });
+
+  it('rechecks the active resource target before accepting the following rendered-row ACK', async () => {
+    const registry = new RevealIntentRegistry();
+    const resource = { section: 'document', leftPaneWidth: 388,
+      origin: { route: 'previews', previewId: 'f8f315f2-cbd9-4020-b78e-aa838a76bd93' } } as const;
+    const f = startupFixture(undefined, registry); f.realReveal(); f.changeState(true, true);
+    Object.assign(f.document.session.getSummary(), { indexedRecords: '1', indexingComplete: true });
+    const ticket = registry.set(f.snapshot.uri, { ...intent, presentation: resource });
+    try {
+      f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+      const bootstrap = seed(f)!;
+      ready(f, 'resource-row-ready'); await drain();
+      f.receive({ protocolVersion: PROTOCOL_VERSION, direction: 'webview-to-host', delivery: 'request', type: 'STUDIO_PRESENTATION_ACK',
+        documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, requestId: 'resource-adopted', payload: { intentId: bootstrap.intentId } });
+      await drain();
+      const reveal = f.postMessage.mock.calls.find(([message]) => message.type === 'REVEAL')?.[0];
+      if (reveal?.type !== 'REVEAL') throw new Error('Expected the real session-row reveal after locator adoption.');
+      f.changeState(false, true);
+      f.receive({ protocolVersion: PROTOCOL_VERSION, direction: 'webview-to-host', delivery: 'reply', type: 'REVEAL_ACK',
+        documentId: reveal.documentId, generation: reveal.generation, epoch: reveal.epoch, requestId: reveal.requestId,
+        payload: { anchorOrdinal: reveal.payload.anchorOrdinal, renderedOrdinal: reveal.payload.anchorOrdinal, outcome: 'shown' } });
+      await expect(ticket.result).resolves.toMatchObject({ kind: 'session-reveal', outcome: 'unauthorized' });
+    } finally { f.dispose(); registry.clearAll(); }
+  });
+
+  it('hydrates a newly created target once from its exact queued ticket', async () => {
+    const registry = new RevealIntentRegistry();
+    const ticket = registry.set('file:///fixture.jsonl', intent);
+    const f = startupFixture(undefined, registry); f.realReveal(); f.changeState(true, true);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    expect(ticket.taken).toBe(true); expect(f.postMessage).not.toHaveBeenCalled();
+    const bootstrap = seed(f);
+    expect(bootstrap).toMatchObject({ documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, presentation });
+    ready(f, 'new-ready'); await drain(); ready(f, 'retry-ready'); await drain();
+    expect(f.postMessage.mock.calls.filter(([message]) => message.type === 'OPEN_EMBEDDED_SESSIONS')).toHaveLength(1);
+    expect(f.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS',
+      payload: { version: 1, presentation, intentId: bootstrap?.intentId } }));
+    f.dispose(); registry.clearAll();
+  });
+  it('retires an old READY completion after hide instead of marking a recreated view ready', async () => {
+    const registry = new RevealIntentRegistry();
+    const f = startupFixture(undefined, registry); f.realReveal(); f.changeState(true, true);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    let accept!: (value: boolean) => void;
+    f.postMessage.mockImplementationOnce(() => new Promise(resolve => { accept = resolve; }));
+    ready(f, 'old-ready'); f.changeState(false, false);
+    registry.set(f.snapshot.uri, intent); f.changeState(true, true);
+    accept(true); await drain();
+    expect(f.postMessage.mock.calls.filter(([message]) => message.type === 'OPEN_EMBEDDED_SESSIONS')).toEqual([]);
+    ready(f, 'fresh-ready'); await drain();
+    expect(f.postMessage.mock.calls.filter(([message]) => message.type === 'OPEN_EMBEDDED_SESSIONS')).toHaveLength(1);
+    f.dispose(); registry.clearAll();
+  });
+  it('holds an existing hidden target until its fresh READY, then delivers only that panel', async () => {
+    const registry = new RevealIntentRegistry();
+    const f = startupFixture(undefined, registry); f.realReveal();
+    const other = startupFixture();
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    f.provider.resolveCustomEditor(other.document as never, other.panel as never);
+    f.changeState(true, true); ready(f, 'first-ready'); await drain();
+    f.changeState(false, false); f.postMessage.mockClear(); other.postMessage.mockClear();
+    const ticket = registry.set(f.snapshot.uri, intent);
+    expect(ticket.taken).toBe(true);
+    const bootstrap = seed(f);
+    expect(bootstrap).toMatchObject({ documentId: f.snapshot.documentId, generation: f.snapshot.generation, epoch: f.snapshot.epoch, presentation });
+    expect(f.htmlWrites).toHaveLength(2);
+    expect(other.htmlWrites).toHaveLength(1);
+    await drain(); expect(f.postMessage).not.toHaveBeenCalled();
+    f.changeState(true, true); await drain(); expect(f.postMessage).not.toHaveBeenCalled();
+    ready(f, 'fresh-ready'); await drain();
+    expect(f.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS',
+      payload: { version: 1, presentation, intentId: bootstrap?.intentId } }));
+    expect(other.postMessage).not.toHaveBeenCalled();
+    f.dispose(); other.dispose(); registry.clearAll();
+  });
+  it.each([true, false])('applies a visible target intent (initially active=%s) with no HTML replacement', async initiallyActive => {
+    const registry = new RevealIntentRegistry();
+    const f = startupFixture(undefined, registry); f.realReveal(); f.changeState(initiallyActive, true);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    expect(seed(f)).toBeUndefined();
+    ready(f, 'first-ready'); await drain();
+    f.postMessage.mockClear();
+    registry.set(f.snapshot.uri, intent);
+    if (!initiallyActive) {
+      expect(f.postMessage).not.toHaveBeenCalled();
+      f.changeState(true, true);
+    }
+    await drain();
+    expect(f.htmlWrites).toHaveLength(1);
+    expect(f.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS' }));
+    f.dispose(); registry.clearAll();
+  });
+  it('releases a consumed seed while hidden so a later ordinary reveal cannot replay it', async () => {
+    const registry = new RevealIntentRegistry();
+    const f = startupFixture(undefined, registry); f.realReveal();
+    registry.set(f.snapshot.uri, intent);
+    f.changeState(true, true);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    expect(seed(f)?.presentation).toEqual(presentation);
+    ready(f, 'navigation-ready'); await drain();
+    f.changeState(false, false);
+    expect(seed(f)).toBeUndefined();
+    f.changeState(true, true);
+    f.postMessage.mockClear();
+    ready(f, 'ordinary-ready'); await drain();
+    expect(f.postMessage.mock.calls.filter(([message]) => message.type === 'OPEN_EMBEDDED_SESSIONS')).toEqual([]);
+    f.dispose(); registry.clearAll();
+  });
+  it('settles no-view when navigation presentation is rejected instead of silently revealing without its shell', async () => {
+    const registry = new RevealIntentRegistry();
+    const f = startupFixture(undefined, registry); f.realReveal(); f.changeState(true, true);
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    ready(f, 'ready'); await drain();
+    f.postMessage.mockClear();
+    f.postMessage.mockImplementation(async message => message.type !== 'OPEN_EMBEDDED_SESSIONS');
+    const ticket = registry.set(f.snapshot.uri, intent);
+    await drain();
+    await expect(ticket.result).resolves.toMatchObject({ outcome: 'no-view' });
+    expect(f.postMessage.mock.calls.map(([message]) => message.type)).toEqual(['OPEN_EMBEDDED_SESSIONS']);
+    ready(f, 'late-ready'); await drain();
+    expect(f.postMessage.mock.calls.filter(([message]) => message.type === 'OPEN_EMBEDDED_SESSIONS')).toHaveLength(1);
+    f.dispose(); registry.clearAll();
+  });
+  it.each(['expired', 'superseded', 'revoked', 'failed-open', 'closed'] as const)('does not restore a %s hidden-target presentation after late READY', async kind => {
+    vi.useFakeTimers();
+    const registry = new RevealIntentRegistry({ ttlMs: 100 });
+    const f = startupFixture(undefined, registry); f.realReveal();
+    f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+    let authorized = true;
+    const first = registry.set(f.snapshot.uri, intent, () => authorized);
+    expect(seed(f)?.presentation).toEqual(presentation);
+    if (kind === 'expired') await vi.advanceTimersByTimeAsync(100);
+    if (kind === 'revoked') { authorized = false; registry.retireUnauthorized('cancelled'); }
+    if (kind === 'failed-open') first.clear();
+    if (kind === 'closed') f.dispose();
+    if (kind === 'superseded') registry.set(f.snapshot.uri, { ...intent, presentation: { ...presentation, leftPaneWidth: 410 } });
+    if (kind !== 'closed') expect(seed(f)?.presentation.leftPaneWidth).toBe(kind === 'superseded' ? 410 : undefined);
+    f.changeState(true, true); ready(f, 'late-ready'); await drain();
+    const opens = f.postMessage.mock.calls.map(([message]) => message).filter(message => message.type === 'OPEN_EMBEDDED_SESSIONS');
+    expect(opens).toEqual(kind === 'superseded' ? [expect.objectContaining({ payload: expect.objectContaining({
+      version: 1, presentation: { ...presentation, leftPaneWidth: 410 }, intentId: seed(f)?.intentId }) })] : []);
+    if (kind === 'expired') await expect(first.result).resolves.toMatchObject({ outcome: 'timeout' });
+    if (kind === 'superseded') await expect(first.result).resolves.toMatchObject({ outcome: 'superseded' });
+    f.dispose(); registry.clearAll();
+  });
+});
 
 function cancellationFixture(initiallyCancelled = false) {
   const listeners = new Set<() => void>();
@@ -86,7 +414,76 @@ function deferred<T>() {
   return { promise, resolve, reject };
 }
 
+it('delivers real document MCP broadcasts through the strict Webview client', async () => {
+  const fixture = startupFixture();
+  const client = new VsCodeMessageClient({ postMessage() {} }, fixture.snapshot);
+  const received: unknown[] = [];
+  const document = Object.assign(Object.create(JsonlViewDocument.prototype), {
+    session: fixture.document.session, panels: new Set(), readerChannels: new Set(), disposed: false,
+  }) as JsonlViewDocument;
+  const panel = { webview: { postMessage: async (message: unknown) => { received.push(client.accept(message)); return true; } } };
+  const registration = document.addPanel(panel as never);
+  try {
+    expect(await document.publishStudioMcp()).toBe(true);
+    expect(await document.publishStudioMcpChanged({ version: 1, revision: 4 })).toBe(true);
+    expect(received).toMatchObject([
+      { type: 'OPEN_STUDIO_MCP', direction: 'host-to-webview', delivery: 'broadcast', epoch: 2, payload: { version: 1 } },
+      { type: 'STUDIO_MCP_CHANGED', direction: 'host-to-webview', delivery: 'broadcast', epoch: 2, payload: { version: 1, revision: 4 } },
+    ]);
+  } finally { registration.dispose(); }
+});
+
 describe('panel-local GET_ROWS output correlation', () => {
+  it('publishes fixed MCP invalidations through current document owners and tolerates closed delivery', async () => {
+    const fixture = startupFixture();
+    fixture.provider.resolveCustomEditor(fixture.document as never, fixture.panel as never);
+    const change = { version: 1, revision: 10 } as const;
+    fixture.document.publishStudioMcpChanged.mockRejectedValueOnce(new Error('synthetic delivery rejection'));
+    fixture.provider.publishStudioMcpChanged(change);
+    await Promise.resolve();
+    expect(fixture.document.publishStudioMcpChanged).toHaveBeenCalledWith(change);
+    const broadcast = vi.fn(async () => true);
+    const current = { documentId: 'current-doc', generation: 'current-generation', epoch: 4 };
+    await JsonlViewDocument.prototype.publishStudioMcpChanged.call({ session: { getSummary: () => ({ snapshot: current }) }, broadcast } as never, change);
+    expect(broadcast).toHaveBeenCalledWith(current, 'STUDIO_MCP_CHANGED', change);
+    fixture.dispose(); fixture.provider.publishStudioMcpChanged({ version: 1, revision: 11 });
+    expect(fixture.document.publishStudioMcpChanged).toHaveBeenCalledOnce();
+  });
+  it('routes MCP Operations only into the active SPA document without a native Navigator dependency', async () => {
+    const fixture = startupFixture();
+    fixture.provider.resolveCustomEditor(fixture.document as never, fixture.panel as never);
+    expect(await fixture.provider.openStudioDrawer('mcp')).toBe('no-active-editor');
+    activeTabState.tab = { input: new vscode.TabInputCustom({ toString: () => 'file:///other.jsonl' } as vscode.Uri, 'jsonlView.editor') };
+    expect(await fixture.provider.openStudioDrawer('mcp')).toBe('no-active-editor');
+    activeTabState.tab = { input: new vscode.TabInputCustom(fixture.document.uri as vscode.Uri, 'jsonlView.editor') };
+    expect(await fixture.provider.openStudioDrawer('mcp')).toBe('opened');
+    expect(fixture.document.publishStudioMcp).toHaveBeenCalledOnce();
+    expect(fixture.document.publishEmbeddedSessions).not.toHaveBeenCalled();
+    fixture.document.publishStudioMcp.mockResolvedValueOnce(false);
+    expect(await fixture.provider.openStudioDrawer('mcp')).toBe('delivery-failed');
+    fixture.dispose(); expect(await fixture.provider.openStudioDrawer('mcp')).toBe('no-active-editor');
+  });
+  it('routes the direct Agent Sessions entry only to the active JsonlView editor', async () => {
+    const fixture = startupFixture();
+    fixture.provider.resolveCustomEditor(fixture.document as never, fixture.panel as never);
+    const route = (fixture.provider as unknown as { openEmbeddedSessionsFromNavigator: () => Promise<string> })
+      .openEmbeddedSessionsFromNavigator;
+
+    fixture.panel.active = true;
+    expect(await route.call(fixture.provider)).toBe('no-active-editor');
+    activeTabState.tab = { input: new vscode.TabInputCustom({ toString: () => 'file:///other.jsonl' } as vscode.Uri, 'jsonlView.editor') };
+    expect(await route.call(fixture.provider)).toBe('no-active-editor');
+    activeTabState.tab = { input: new vscode.TabInputCustom(fixture.document.uri as vscode.Uri, 'textEditor') };
+    expect(await route.call(fixture.provider)).toBe('no-active-editor');
+    activeTabState.tab = { input: new vscode.TabInputCustom(fixture.document.uri as vscode.Uri, 'jsonlView.editor') };
+    expect(await route.call(fixture.provider)).toBe('opened');
+    expect(fixture.document.publishEmbeddedSessions).toHaveBeenCalledOnce();
+    (fixture.document.publishEmbeddedSessions as ReturnType<typeof vi.fn>).mockResolvedValueOnce(false);
+    expect(await route.call(fixture.provider)).toBe('delivery-failed');
+    fixture.dispose();
+    expect(await route.call(fixture.provider)).toBe('no-active-editor');
+  });
+
   it('separates two panels of one document without retaining raw request identities', async () => {
     const first = startupFixture();
     const second = startupFixture();
@@ -132,6 +529,23 @@ describe('panel-local GET_ROWS output correlation', () => {
 });
 
 describe('document creation watchdog', () => {
+  it.each([
+    { trusted: true, remote: undefined, scheme: 'file', cache: true },
+    { trusted: false, remote: undefined, scheme: 'file', cache: false },
+    { trusted: true, remote: 'ssh-remote', scheme: 'file', cache: false },
+    { trusted: true, remote: undefined, scheme: 'untitled', cache: false },
+  ])('passes a cache only for trusted local files: $trusted/$remote/$scheme', async ({ trusted, remote, scheme, cache }) => {
+    cacheHostState.trusted = trusted;
+    cacheHostState.remote = remote;
+    const fixture = startupFixture(undefined, undefined, { load: () => [], save: () => undefined });
+    const cancellation = cancellationFixture();
+    const create = vi.spyOn(JsonlViewDocument, 'create').mockResolvedValue(fixture.document as never);
+    const target = { ...fixture.document.uri, scheme };
+    await fixture.provider.openCustomDocument(target as never, {} as never, cancellation.token as never);
+    expect(create.mock.calls[0]?.[4]).toEqual(cache
+      ? { load: expect.any(Function), save: expect.any(Function) } : undefined);
+  });
+
   it.each(['complete', 'failed'] as const)('observes a hung create once and preserves its late %s result', async (outcome) => {
     vi.useFakeTimers();
     const fixture = startupFixture();
@@ -245,6 +659,31 @@ describe('document creation watchdog', () => {
 });
 
 describe('editor startup', () => {
+  it('opens Sessions without forwarding the current document as an authorization target', async () => {
+    const openSessionNavigator = vi.fn(async () => ({
+      version: 1,
+      status: 'opened',
+      enabled: 'enabled',
+      authorization: 'granted',
+      authorizationReadback: 'confirmed',
+      action: 'focus-sessions',
+      targetDocumentId: 'test-document',
+      sourceId: 'codex-source',
+    }));
+    const fixture = startupFixture(openSessionNavigator);
+
+    fixture.provider.resolveCustomEditor(fixture.document as never, fixture.panel as never);
+    fixture.receive({ protocolVersion: PROTOCOL_VERSION, type: 'READY', documentId: fixture.snapshot.documentId,
+      generation: fixture.snapshot.generation, epoch: fixture.snapshot.epoch, requestId: 'ready-1', payload: {} });
+    fixture.receive({ protocolVersion: PROTOCOL_VERSION, type: 'OPEN_SESSION_NAVIGATOR', documentId: fixture.snapshot.documentId,
+      generation: fixture.snapshot.generation, epoch: fixture.snapshot.epoch, requestId: 'navigator-1', payload: {} });
+
+    await vi.waitFor(() => expect(openSessionNavigator).toHaveBeenCalledOnce());
+    expect(openSessionNavigator).toHaveBeenCalledWith();
+    expect(fixture.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'NAVIGATOR_STATUS' }));
+    fixture.dispose();
+  });
+
   it('recovers a dropped READY and rejected OPENED through the bounded handshake', async () => {
     vi.useFakeTimers();
     const fixture = startupFixture();
@@ -266,7 +705,7 @@ describe('editor startup', () => {
     expect(fixture.output.some((line) => line.includes('[startup-outcome]'))).toBe(false);
     await vi.advanceTimersByTimeAsync(2_500);
     expect(fixture.postMessage.mock.calls.map(([message]) => message.type))
-      .toEqual(['OPENED', 'OPENED', 'NAVIGATOR_VISIBILITY']);
+      .toEqual(['OPENED', 'OPENED', 'WATERFALL_PREFERENCE', 'NAVIGATOR_VISIBILITY']);
     expect(fixture.document.flushPendingReveal).toHaveBeenCalledOnce();
     expect(fixture.output.some((line) => line.includes('type=OPENED delivered=true'))).toBe(true);
     // Host acceptance remains separate from a Webview commit receipt.
@@ -328,11 +767,14 @@ describe('editor startup', () => {
       let disposePanel: (() => void) | undefined;
       const document = {
         uri: { path: '/fixture.jsonl', toString: () => snapshot.uri },
-        session: { getSummary: () => summary },
+        session: { getSummary: () => summary, onProgress: () => () => undefined },
         addPanel: () => ({ dispose() {} }),
         get hasPanels() { return false; },
+        initialSessionNavigation: () => undefined,
+        onPendingReveal: () => ({ dispose() {} }),
       };
       const webview = {
+        ...webviewResources,
         options: {},
         onDidReceiveMessage: (listener: (value: unknown) => void) => {
           receive = listener;
@@ -347,7 +789,7 @@ describe('editor startup', () => {
         onDidDispose: (listener: () => void) => { disposePanel = listener; return { dispose() {} }; },
       };
       const provider = new JsonlViewProvider(
-        { extensionUri: {}, globalState: { get: () => 'asc' } } as never,
+        { extensionUri, globalState: { get: () => 'asc' }, subscriptions: [] } as never,
         { take: () => undefined } as never,
         async () => undefined,
         { appendLine: (line: string) => { output.push(line); } },
@@ -403,12 +845,15 @@ describe('editor startup', () => {
     let panels = 0;
     const document = {
       uri: { path: '/fixture.jsonl', toString: () => snapshot.uri },
-      session: { getSummary: () => summary },
+      session: { getSummary: () => summary, onProgress: () => () => undefined },
       addPanel: () => { panels += 1; return { dispose: () => { panels -= 1; } }; },
       get hasPanels() { return panels > 0; },
       flushPendingReveal: vi.fn(),
+      initialSessionNavigation: () => undefined,
+      onPendingReveal: () => ({ dispose() {} }),
     };
     const webview = {
+      ...webviewResources,
       options: {},
       onDidReceiveMessage: (listener: (value: unknown) => void) => {
         events.push('receiver-installed');
@@ -433,7 +878,7 @@ describe('editor startup', () => {
       onDidChangeViewState: () => ({ dispose() {} }),
       onDidDispose: (listener: () => void) => { disposePanel = listener; return { dispose() {} }; },
     };
-    const context = { extensionUri: {}, globalState: { get: () => 'asc' } };
+    const context = { extensionUri, globalState: { get: () => 'asc' }, subscriptions: [] };
     const provider = new JsonlViewProvider(
       context as never,
       { take: () => undefined } as never,

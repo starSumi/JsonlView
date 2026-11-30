@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
 import type * as vscode from 'vscode';
 import type { SnapshotIdentity } from '@shared/types';
+import type { StudioNavigationBootstrap } from '@shared/contracts/studio-sessions';
 import {
   JSONLVIEW_DIAGNOSTIC_PROTOCOL_VERSION,
   MAX_JSONLVIEW_DIAGNOSTIC_MESSAGE_LENGTH,
@@ -17,6 +18,9 @@ export function getWebviewHtml(
   rowOrder: 'asc' | 'desc' = 'asc',
   startupId = randomBytes(12).toString('hex'),
   runtimeIdentity: RuntimeExecutionIdentity = UNKNOWN_RUNTIME_IDENTITY,
+  navigation?: StudioNavigationBootstrap,
+  nativeActivation?: import('@shared/contracts/native-document-navigation').NativeDocumentActivation,
+  waterfallPreference?: import('@shared/contracts/waterfall-preference').WaterfallPreferenceSnapshot,
 ): string {
   const nonce = randomBytes(18).toString('base64url');
   const scriptUri = webview.asWebviewUri(extensionUri.with({
@@ -39,11 +43,14 @@ export function getWebviewHtml(
   data-document-id="${escapeAttribute(snapshot.documentId)}"
   data-generation="${escapeAttribute(snapshot.generation)}"
   data-startup-id="${escapeAttribute(startupId)}"
+  ${waterfallPreference === undefined ? '' : `data-waterfall-preference="${escapeAttribute(JSON.stringify(waterfallPreference))}"`}
+  ${nativeActivation === undefined ? '' : `data-native-document-activation="${escapeAttribute(JSON.stringify(nativeActivation))}"`}
   data-runtime-identity="${escapeAttribute(JSON.stringify(runtimeIdentity))}"
   ${snapshot.epoch === undefined ? '' : `data-epoch="${String(snapshot.epoch)}"`}
   data-uri="${escapeAttribute(snapshot.uri)}"
   data-page-size="${String(Math.min(500, Math.max(20, Math.trunc(pageSize))))}"
   data-row-order="${rowOrder}"
+  ${navigation === undefined ? '' : `data-session-navigation="${escapeAttribute(JSON.stringify(navigation))}"`}
 >
   <div id="root"></div>
   <script nonce="${nonce}">

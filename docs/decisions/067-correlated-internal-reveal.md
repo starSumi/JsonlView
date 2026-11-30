@@ -59,7 +59,14 @@ target is `filtered-out` only with evidence that the scan passed it; an
 unexamined or uninspectable target is `not-found`.
 
 React commit starts bounded DOM observation. The virtualizer seeks the matching
-loaded row; two consecutive macro-task observations require a connected,
+loaded row within the client space below the measured sticky header. RecordTable
+uses its existing row offsets and heights to center in that data space before
+clamping at either page boundary; a row taller than the remaining space may be
+partially visible. A header that consumes the client viewport does not cause a
+scroll or successful confirmation. Geometry recovery remains within the same
+bounded observation budget and scroll owner.
+
+Two consecutive macro-task observations require a connected,
 nonzero row intersecting the content viewport below its header, with the
 document visible. A scroll correction alone cannot acknowledge success. No
 animation frame is required, so a frozen background frame cannot hang the Host.
@@ -85,6 +92,8 @@ rapid-click supersession, delayed source validation, cancellation, range checks,
 one-time handoff consumption, page faults and DOM visibility arithmetic. Existing
 Navigator junction containment tests remain in force. Real installed Webview
 observation is a separate gate; unit results do not establish that gate.
+Direct RecordTable regressions cover clipped Dataset and plain headers, page-edge
+clamping, variable conversation heights, resize stability and geometry recovery.
 
 ## Rollback and revisit
 

@@ -90,6 +90,16 @@ Webview and stylesheet bytes. Its own bytes are excluded, so no digest is
 embedded into the bytes it hashes. The distribution has five files including
 this inventory.
 
+### V3.1 Sessions workbench inventory addendum
+
+The V3.1 Sessions workbench adds its JavaScript and CSS files to the
+`execution-bundle-inventory.json` byte inventory alongside the primary
+JsonlView Webview pair. The runtime identity binding remains limited to the
+Extension Host and primary JsonlView Webview; the workbench files are pinned by
+the byte inventory. This supersedes the distribution file count above: the
+frozen distribution now contains eight files, including the opt-in MCP server,
+both identity manifests, the Extension Host bundle, and both Webview pairs.
+
 Candidate assembly first verifies these artifacts, then re-derives the selected
 checkout identity and compares source revision, state and build input digest.
 Release candidates require a production identity from clean source. Local npm

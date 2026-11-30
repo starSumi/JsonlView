@@ -10,10 +10,11 @@ export const EXECUTION_IDENTITY_SCHEMA = 'jsonlview.execution-identity.v1';
 export const EXECUTION_IDENTITY_MANIFEST = 'execution-identity.json';
 export const EXECUTION_BUNDLE_INVENTORY = 'execution-bundle-inventory.json';
 const RUNTIME_BINDING = '__JSONLVIEW_EXECUTION_IDENTITY_V1__';
-const INVENTORIED_FILES = ['execution-identity.json', 'extension.cjs', 'webview.css', 'webview.js'];
+const INVENTORIED_FILES = ['execution-identity.json', 'extension.cjs', 'mcp-server.cjs', 'sessions-workbench.css', 'sessions-workbench.js', 'webview.css', 'webview.js'];
+const IDENTITY_BOUND_BUNDLES = ['extension.cjs', 'mcp-server.cjs', 'webview.js'];
 const MAX_ARTIFACT_BYTES = 32 * 1024 * 1024;
 const BUILD_INPUT_FILES = ['esbuild.mjs', 'package.json', 'pnpm-lock.yaml', 'tsconfig.json', 'scripts/execution-identity.mjs', 'scripts/react-compiler.mjs'];
-const BUILD_INPUT_DIRECTORIES = ['src'];
+const BUILD_INPUT_DIRECTORIES = ['src', 'packages/mcp-server/src'];
 const MAX_BUILD_INPUT_FILES = 4096;
 const MAX_BUILD_INPUT_BYTES = 64 * 1024 * 1024;
 const execFileAsync = promisify(execFile);
@@ -319,7 +320,7 @@ export async function writeExecutionBundleInventory(distDirectory, identity) {
 /** A frozen production pair is published only after compilation and source revalidation. */
 export async function finalizeExecutionBuild({ rootDirectory, outputDirectory, identity }) {
   await assertExecutionIdentityMatchesSource(rootDirectory, identity);
-  for (const bundle of ['extension.cjs', 'webview.js']) {
+  for (const bundle of IDENTITY_BOUND_BUNDLES) {
     const embedded = extractRuntimeExecutionIdentity((await readStableArtifact(outputDirectory, bundle)).toString('utf8'), bundle);
     if (canonicalJson(embedded) !== canonicalJson(identity)) throw new Error(`${bundle} runtime identity differs from build round`);
   }
@@ -332,7 +333,7 @@ export async function verifyBuiltExecutionIdentity(distDirectory) {
   const identity = JSON.parse((await readStableArtifact(distDirectory, EXECUTION_IDENTITY_MANIFEST, 16 * 1024)).toString('utf8'));
   assertExecutionIdentity(identity);
   const { manifestSha256 } = identity;
-  for (const bundle of ['extension.cjs', 'webview.js']) {
+  for (const bundle of IDENTITY_BOUND_BUNDLES) {
     const embedded = extractRuntimeExecutionIdentity((await readStableArtifact(distDirectory, bundle)).toString('utf8'), bundle);
     if (canonicalJson(embedded) !== canonicalJson(identity)) throw new Error(`${bundle} runtime identity differs from manifest`);
   }

@@ -1,0 +1,64 @@
+{
+  "dataset": "Steel Industry Energy Consumption",
+  "creators": ["Sathishkumar V E", "Changsun Shin", "Yongyun Cho"],
+  "year": 2021,
+  "doi": "https://doi.org/10.24432/C52G8C",
+  "catalog": "https://archive.ics.uci.edu/dataset/851/steel+industry+energy+consumption",
+  "license": "CC BY 4.0",
+  "license_url": "https://creativecommons.org/licenses/by/4.0/legalcode",
+  "official_zip": {
+    "url": "https://archive.ics.uci.edu/static/public/851/steel+industry+energy+consumption.zip",
+    "bytes": 481973,
+    "sha256": "d82d28b33780ff1582507fcf08ae764ff648af459d58234370c551e62aadeaef"
+  },
+  "original_csv": {
+    "member": "Steel_industry_data.csv",
+    "bytes": 2731389,
+    "data_records": 35040,
+    "sha256": "9b1cee6f9cb9cd9df2b95814ca90a9a2ff15b7f5f1fba0fae3c643e82072eacc"
+  },
+  "specimen": {
+    "file": "steel-first-672.numeric.jsonl",
+    "bytes": 292190,
+    "records": 672,
+    "sha256": "bca03db5ac15a6382e36e4c8d4097f0fdbf4ea086b2f6d68ad97b32f41a366e4",
+    "selection": "CSV data records 1 through 672 inclusive, excluding header, contiguous original source order",
+    "encoding": "UTF-8 without BOM, compact JSON object and LF per line"
+  },
+  "conversions": {
+    "finite_number_fields": [
+      "Usage_kWh",
+      "Lagging_Current_Reactive.Power_kVarh",
+      "Leading_Current_Reactive_Power_kVarh",
+      "CO2(tCO2)",
+      "Lagging_Current_Power_Factor",
+      "Leading_Current_Power_Factor"
+    ],
+    "integer_fields": ["NSM"],
+    "unchanged_string_fields": ["date", "WeekStatus", "Day_of_week", "Load_Type"],
+    "numeric_method": "Emit original validated finite numeric lexemes as JSON numbers; exact Decimal equality to original CSV values; NSM safe integers supported by all 35040 source values",
+    "derived_provenance": "_source.uci_dataset_id=851, _source.csv_sha256=original full CSV hash, _source.record_1based=original CSV data-record ordinal",
+    "other_changes": "CSV header BOM omitted; no sorting, imputation, timestamp repair, timezone assignment or unit conversion"
+  },
+  "source_quality": {
+    "date_label_range": ["2018-01-01", "2018-01-07"],
+    "midnight_backwards_records": [96, 192, 288, 384, 480, 576, 672],
+    "timezone": "unspecified",
+    "co2_unit": "unresolved: source header CO2(tCO2), catalog ppm"
+  },
+  "offline_review": {
+    "status": "accepted for this exact specimen hash",
+    "numeric_decimal_equalities": 4704,
+    "javascript_shortest_decimal_equalities": 4704,
+    "unchanged_string_cells": 2688,
+    "reconstruction": "byte-identical JSONL"
+  },
+  "product_status": {
+    "workflow": "V34 Generic Dataset",
+    "analysis_contract_revision": "48a099347265c4da0b9f19b55600b39636fcaa57",
+    "exact_category_ui_revision": "6d4242701c457c59a3c47777cab4afee83e2cd0c",
+    "maximum_examined_records_per_page": 256,
+    "final_v34_product_merge": "pending",
+    "current_host_screenshot": "pending"
+  }
+}

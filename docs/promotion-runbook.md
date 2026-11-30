@@ -44,7 +44,11 @@ manifests and candidates belong outside the product checkout.
    `Sumi-Sophia.jsonlview-data-studio`. The verifier must prove that every
    non-identity entry is byte-for-byte equal. Never patch either archive by
    hand.
-3. Accept both registry candidates sequentially. Install the exact Open VSX
+3. Before installing either candidate, retain the prior target-specific VSIX,
+   its SHA-256, provenance, and local-sync receipt. Keep rollback readback
+   separate from the failed candidate's installation evidence.
+
+   Accept both registry candidates sequentially. Install the exact Open VSX
    candidate, retain its local-sync manifest, then explicitly uninstall or
    disable it before installing the Marketplace candidate and retaining a
    second manifest. Restore the Open VSX candidate as the final local state for
@@ -57,9 +61,20 @@ manifests and candidates belong outside the product checkout.
    pnpm sync:local -- --target <open-vsx|marketplace> --version <version> --vsix <candidate.vsix> --install
    ```
 
+   For an isolated default-profile instance, also pass explicit absolute
+   `--code`, `--user-data-dir`, and `--extensions-dir` paths from that instance.
+   Both directories must already exist. Do not use a portable-data override or
+   infer the paths from the workspace name. Scoped CLI and bundle readback are
+   installation evidence, not proof that the selected editor window reloaded.
+
    Read back the extension id, version, path, and bundle digests. Reload the
    affected VS Code window; `reloadRequired` is not proof that the window has
    reloaded.
+
+   For an isolated production host, attach its v2 JSON receipt with
+   `--reload-receipt` when running the promotion planner. The plan records the
+   receipt digest and isolated scope. Protected delivery still requires its
+   active-window readback.
 4. Run the full preflight once for each VSIX target. Each run must consume the
    same persisted pair report and name the other target's exact VSIX:
 
@@ -94,9 +109,13 @@ manifests and candidates belong outside the product checkout.
      --out <external>\promotion\promotion-<version>.json
    ```
 
-   Add `--local-reloaded` only when a human has just verified the active
-   window. The resulting plan must say `readyForPromotion: true`; otherwise
-   fix the listed blocker and regenerate it.
+   `--local-reloaded` remains available for read-only operator planning; it
+   cannot authorize protected publication. Both protected plans must record
+   `reloadEvidence: "manifest"` and an installed manifest with
+   `activeWindowReloaded: true` from actual active-window readback of those
+   exact VSIX bytes. The local-sync installer alone records `false` and is
+   insufficient. Without a host readback producer for both targets, stop;
+   do not edit an installer receipt or substitute an operator assertion.
 6. Join the two green plans before any target is authorized. This proves they
    came from the same exact VSIX pair rather than two independently valid but
    incompatible pairs:
@@ -110,7 +129,15 @@ manifests and candidates belong outside the product checkout.
 
    The join report must say `readyForPromotion: true` and expose one shared
    `pairSha256`.
-7. With separate authorization for each target, publish the exact frozen
+7. For manual and Actions publication, require the same frozen source revision,
+   candidate manifests and archive digests, both reviewed target plans and host
+   readbacks, and successful join from steps 5 and 6. For either delivery method,
+   independently review the approval record containing both unmodified plans
+   and the join. Record explicit authorization for each target against the
+   digest of that record before any public write. Keep the approval, frozen
+   evidence, and target readback together in the promotion record.
+
+   With that authorization, publish the exact frozen
    candidate to GitHub, publish the exact npm tarball
    (`npm publish <candidate.tgz> --registry=https://registry.npmjs.org --access public`)
    rather than repacking its directory, and publish each exact VSIX only to its
@@ -126,6 +153,55 @@ manifests and candidates belong outside the product checkout.
    `npm pack` against `https://registry.npmjs.org`. Treat any missing version,
    failed download, or digest mismatch as a failed promotion. A successful npm
    publish does not prove GitHub or Open VSX changed.
+
+   For Actions delivery, first dispatch **Publish extensions** with `prepare`
+   on the reviewed `main` revision. From that successful run, download
+   `jsonlview-extension-release-<run-id>-<attempt>`. Review its two preflights
+   and use its original VSIXs and manifests for steps 5 and 6 above, testing
+   the two extension identities separately. Keep that artifact; do not rerun
+   its preparation attempt after approval.
+
+   For Actions, pass the approval as `release_approval`, one compact UTF-8 JSON
+   string with the unmodified `openVsx` and `marketplace` plan objects,
+   `promotionJoin`, and `candidateRun` (for example
+   `{"id":"123456789","attempt":1}`) to identify the preparation run. Independently
+   review the entire envelope and pass its SHA-256 as `release_approval_sha256`
+   (hash the exact input without BOM or trailing newline). Dispatch inputs are
+   not a secret channel; use only sanitized receipts. The hash binds bytes,
+   not approver identity or protected-environment authorization.
+
+   Before commissioning or dispatching protected publication or promotion jobs,
+   independently verify that the repository has both `extension-publish` and
+   `npm-publish` environments configured. Read back the deployment branch or tag
+   restrictions and the required approval protections for each environment.
+   Record the verification with the release evidence. Stop if either environment
+   is missing or the intended protections cannot be verified. Branch rules on
+   `main` do not establish the deployment environment configuration.
+
+   Dispatch **Publish extensions** with `commission` and those two inputs at
+   the same `main` SHA. It downloads the exact named artifact and checks both
+   preflights, both host readbacks and all three archive digests without any
+   registry permissions or writes. It retains `commission-proof.json` in
+   `jsonlview-release-commission-<run-id>-<attempt>`. After a green commissioning
+   run and separate target authorization, dispatch `open-vsx`, `marketplace`,
+   or npm `publish` with the same inputs plus `commission_run_id`. Each job
+   requires a successful official commission at its own SHA and matches the
+   receipt's approval digest, candidate run ID/attempt, and commission run
+   ID/attempt. It verifies and consumes the original archive, never a rebuild.
+   Missing or expired evidence and any identity mismatch block delivery.
+
+   npm `promote` takes the prior successful official publication `evidence_run_id`
+   at the same main SHA. It selects that attempt's own artifact, requires exact
+   byte-match publication evidence, revalidates the exact commission recorded
+   by that publication, and downloads and hashes the exact version from npm
+   again before changing a dist-tag. The write uses the explicitly verified
+   npm CLI `11.21.0` with GitHub OIDC, not a token fallback. Before dispatch,
+   a package maintainer must independently verify **Allow npm dist-tag** on
+   the matching npm trusted publisher; publish permission alone is not enough.
+   Legacy or expired receipts, missing readback, and unsupported tag
+   authorization block the operation. A readback
+   failure after a registry write is not rollback: inspect the registry before
+   retrying or applying the target-specific rollback below.
 8. Read back the Git tag and release assets, confirm GitHub's `/releases/latest`
    points to the new version, and verify the repository sidebar after an
    anonymous hard refresh. Retain each sanitized `*-artifact-readback.json`
@@ -141,6 +217,31 @@ The two extension IDs share commands, settings, and `jsonlView.editor`; they are
 not supported as a co-install. When changing registry source, disable or
 uninstall the old ID before installing the other. A co-install test is a failure
 mode check, not a supported configuration.
+
+## Restore an archived VSIX locally
+
+Before an authorized restore, compare the archived VSIX's SHA-256 with its
+frozen receipt. Confirm its target and version, and stop if compatibility with
+the existing local state is unknown. If the registry identity changes, disable
+or uninstall the currently installed identity before restoring the other one.
+Use the archived bytes without repacking:
+
+```text
+pnpm sync:local -- --target TARGET --version VERSION --vsix ARCHIVED_VSIX --manifest NEW_RECEIPT --install
+```
+
+Use `open-vsx` or `marketplace` for `TARGET` and a new receipt path outside the
+checkout. Read back the installed ID, version, path, and bundle digests. Then
+reload the exact VS Code window and verify the running extension's execution
+identity against the archived evidence before checking restored behavior
+separately. A `reloadRequired` flag or installation receipt alone does not prove
+that the archived build is active. Retain the rollback readback separately
+alongside the original archive receipt and failed candidate evidence.
+
+This restores only the extension package. It does not roll back grants, private
+SQLite catalogs, or recovery journals. Follow each storage owner's recovery
+contract and stop if the older build cannot safely read the current state.
+Public registries require separate authorized recovery.
 
 ## Safety boundary
 

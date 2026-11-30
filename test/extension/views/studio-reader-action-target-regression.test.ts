@@ -1,0 +1,318 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type * as vscode from 'vscode';
+import { DocumentController } from '../../../src/extension/document-controller';
+import { IntegratedJsonlSession } from '../../../src/extension/integrated-session/integrated-session';
+import { NativeMaterialService } from '../../../src/extension/materials/native-service';
+import { readerActionAuthorized, selectReaderActionTarget, studioReaderViewBinding } from '../../../src/extension/views/reader-action-target';
+import type { HostExtensionMessage } from '../../../src/shared/contracts/envelope';
+import { PROTOCOL_VERSION } from '../../../src/shared/contracts/identity';
+import { UNKNOWN_RUNTIME_IDENTITY } from '../../../src/shared/execution-identity';
+
+// Only native picker/progress UI is replaced. Session, controller, SQLite and export IO are real.
+const host = vi.hoisted(() => ({ choose: vi.fn(), pick: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn() }));
+vi.mock('vscode', () => ({
+  Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href }) },
+  ProgressLocation: { Notification: 15 },
+  window: {
+    showSaveDialog: host.choose, showQuickPick: host.pick,
+    showInformationMessage: host.info, showWarningMessage: host.warning, showErrorMessage: host.error,
+    withProgress: async (_options: unknown, task: (progress: unknown, token: unknown) => unknown) => task({}, {
+      isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }),
+    }),
+  },
+}));
+import { JsonlViewProvider } from '../../../src/extension/extension';
+
+const nativeBytes = '\uFEFF{"owner":"native-A","id":9}\r\n{"owner":"native-A","id":10}\n';
+const studioLines = ['{"owner":"studio-B","kind":"match","id":0}\r\n',
+  '{"owner":"studio-B","kind":"selected","id":1}\n', '{"owner":"studio-B","kind":"match","id":2}'];
+const studioBytes = studioLines.join('');
+const signal = () => new AbortController().signal;
+const sha256 = (bytes: string | Uint8Array) => 'sha256:' + createHash('sha256').update(bytes).digest('hex');
+function uri(fsPath: string): vscode.Uri {
+  return { scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href } as vscode.Uri;
+}
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>(done => { resolve = done; });
+  return { promise, resolve };
+}
+
+let root: string;
+const sessions: IntegratedJsonlSession[] = [];
+const services: NativeMaterialService[] = [];
+const controllers: DocumentController[] = [];
+const registrations: { dispose(): void }[] = [];
+
+beforeEach(async () => {
+  root = await mkdtemp(join(tmpdir(), 'jsonlview-studio-actions-'));
+  vi.clearAllMocks();
+  host.choose.mockResolvedValue(uri(join(root, 'export.jsonl')));
+  host.pick.mockImplementation(async (items: { scope: string }[]) => items.find(item => item.scope === 'matching'));
+});
+afterEach(async () => {
+  for (const registration of registrations.splice(0)) registration.dispose();
+  for (const controller of controllers.splice(0)) controller.dispose();
+  for (const service of services.splice(0)) await service.dispose();
+  for (const session of sessions.splice(0)) await session.dispose();
+  if (dirname(resolve(root)) !== resolve(tmpdir()) || !basename(root).startsWith('jsonlview-studio-actions-')) {
+    throw new Error('Invalid test cleanup root.');
+  }
+  await rm(root, { recursive: true, force: true });
+});
+
+async function realDocument(name: string, bytes: string, hasPanels: boolean) {
+  const resource = uri(join(root, name + '.jsonl'));
+  await writeFile(resource.fsPath, bytes);
+  const session = await IntegratedJsonlSession.open(resource.fsPath, {
+    uri: resource.toString(), autoDetectProfiles: false, backgroundIndexing: false,
+  });
+  sessions.push(session);
+  return { uri: resource, session, hasPanels, rebuild: vi.fn(async () => { await session.rebuild(signal()); }) };
+}
+type TestDocument = Awaited<ReturnType<typeof realDocument>>;
+type ProviderDocument = Parameters<JsonlViewProvider['registerStudioReaderSource']>[0];
+function providerDocument(document: TestDocument): ProviderDocument {
+  // Match the existing jsonl-command fixture's document adapter; never activate the extension.
+  return document as unknown as ProviderDocument;
+}
+async function fixture() {
+  const a = await realDocument('native-A', nativeBytes, true);
+  const b = await realDocument('studio-B', studioBytes, false);
+  const provider = new JsonlViewProvider({ globalStorageUri: uri(join(root, 'exports')) } as never,
+    {} as never, () => undefined, undefined, UNKNOWN_RUNTIME_IDENTITY);
+  // Existing two-field fixture seam preserves A as the last resolved native editor.
+  const native = provider as unknown as { resolvedDocuments: Set<ProviderDocument>; lastResolvedDocument: ProviderDocument };
+  native.resolvedDocuments.add(providerDocument(a));
+  native.lastResolvedDocument = providerDocument(a);
+  const state = { studioActive: true, allowed: true };
+  provider.setStudioReaderOwner(() => state.studioActive);
+  const binding = provider.registerStudioReaderSource(providerDocument(b), () => state.allowed);
+  registrations.push(binding);
+  return { provider, a, b, state, binding };
+}
+function request(session: IntegratedJsonlSession, type: string, payload: Record<string, unknown>) {
+  const snapshot = session.getSummary().snapshot;
+  return { protocolVersion: PROTOCOL_VERSION, direction: 'webview-to-host', delivery: 'request', type,
+    documentId: snapshot.documentId, generation: snapshot.generation, epoch: snapshot.epoch, requestId: randomUUID(), payload };
+}
+async function acceptStudioIntents(f: Awaited<ReturnType<typeof fixture>>, delivered = true) {
+  const messages: HostExtensionMessage[] = [];
+  const controller = new DocumentController(f.b.session, { postMessage: async message => { messages.push(message); return delivered; } }, {
+    onAcceptedRawQuery: f.binding.acceptQuery, onAcceptedRawSelection: f.binding.acceptSelection,
+  });
+  controllers.push(controller);
+  const page = await f.b.session.getRows({ limit: 3 }, signal());
+  expect(page.rows).toHaveLength(3);
+  await controller.handleMessage(request(f.b.session, 'GET_ROWS', {
+    limit: 3, predicate: { op: 'text_search', value: '"kind":"match"', caseSensitive: true },
+  }));
+  await controller.handleMessage(request(f.b.session, 'GET_DETAIL', { ref: page.rows[1]!.ref }));
+  const rows = messages.find(message => message.type === 'ROWS');
+  expect(rows?.payload.rows.map(row => row.ref.ordinal)).toEqual(['0', '2']);
+  expect(messages.find(message => message.type === 'DETAIL')?.payload.ref.ordinal).toBe('1');
+}
+async function expectAbsent(path: string) {
+  await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
+}
+async function expectSourcesPreserved(f: Awaited<ReturnType<typeof fixture>>) {
+  expect(await readFile(f.a.uri.fsPath)).toEqual(Buffer.from(nativeBytes));
+  expect(await readFile(f.b.uri.fsPath)).toEqual(Buffer.from(studioBytes));
+}
+async function materialFixture() {
+  const storageRoot = join(root, 'materials');
+  await mkdir(storageRoot);
+  let destination = join(root, 'studio-material-copy.jsonl');
+  const created = await NativeMaterialService.create({
+    storageRoot, lockCapability: 'verified', authorize: async () => 'workspace-trust-v1',
+    chooseDestination: async () => pathToFileURL(destination).href,
+    openFile: async () => ({ ok: true, value: { state: 'opened', closed: Promise.resolve() } }),
+  }, signal());
+  if (!created.ok) throw new Error('Real material service failed: ' + created.code);
+  services.push(created.value);
+  return { service: created.value, destination: () => destination, setDestination: (path: string) => { destination = path; } };
+}
+
+describe('Studio material view lease admission', () => {
+  it('admits the production UUID binding through real import and Save As, retires B and preserves the independent native A lease', async () => {
+    const f = await materialFixture();
+    const attachmentId = randomUUID();
+    const studio = studioReaderViewBinding(attachmentId);
+    const native = { viewId: randomUUID(), epoch: randomUUID() };
+    f.service.activateView(native.viewId, native.epoch);
+    f.service.activateView(studio.viewId, studio.epoch);
+    const exact = '\uFEFF{"synthetic":"材料😀"}\r\nnull\n';
+    const imported = await f.service.importPaste({ ...studio, text: exact, displayName: 'studio-paste.jsonl' }, signal());
+    if (!imported.ok) throw new Error('Studio material admission failed: ' + imported.code);
+    const selected = { materialId: imported.value.material.materialId, expectedRevision: imported.value.material.revision };
+    const ticket = f.service.issueSaveAs(selected, studio);
+    if (!ticket.ok) throw new Error('Studio Save As admission failed: ' + ticket.code);
+    expect((await f.service.saveAs({ ...studio, selected, operationId: ticket.value.operationId }, signal())).ok).toBe(true);
+    expect(await readFile(f.destination())).toEqual(Buffer.from(exact));
+    const pending = f.service.issueSaveAs(selected, studio);
+    if (!pending.ok) throw new Error('Second Studio ticket failed: ' + pending.code);
+    f.service.retireView(studio.viewId);
+    expect(f.service.issueSaveAs(selected, studio)).toEqual({ ok: false, code: 'invalid-input' });
+    f.setDestination(join(root, 'retired-studio-copy.jsonl'));
+    expect((await f.service.saveAs({ ...studio, selected, operationId: pending.value.operationId }, signal())).ok).toBe(false);
+    await expectAbsent(f.destination());
+    const nativeTicket = f.service.issueSaveAs(selected, native);
+    if (!nativeTicket.ok) throw new Error('Independent native lease was lost: ' + nativeTicket.code);
+    f.setDestination(join(root, 'native-material-copy.jsonl'));
+    expect((await f.service.saveAs({ ...native, selected, operationId: nativeTicket.value.operationId }, signal())).ok).toBe(true);
+    expect(await readFile(f.destination())).toEqual(Buffer.from(exact));
+    expect(studio).toEqual({ viewId: attachmentId, epoch: attachmentId });
+  });
+
+  it('rejects a prefixed attachment identity at actual material admission', async () => {
+    const { service } = await materialFixture();
+    const attachmentId = randomUUID();
+    const invalid = { viewId: 'studio-reader:' + attachmentId, epoch: attachmentId };
+    service.activateView(invalid.viewId, invalid.epoch);
+    expect(await service.importPaste({ ...invalid, text: '{}\n', displayName: 'rejected.jsonl' }, signal()))
+      .toEqual({ ok: false, code: 'invalid-input' });
+    const page = await service.list({ limit: 10 }, signal());
+    expect(page.ok && page.value.items).toEqual([]);
+  });
+});
+
+describe('actual provider commands with native A and Studio B owners', () => {
+  it('exports the entire active Studio B source and verifies its bytes, SHA and identity while native A remains open', async () => {
+    const f = await fixture();
+    const result = await f.provider.exportRawSource();
+    if (result?.status !== 'committed') throw new Error('Expected a committed Studio export.');
+    expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(studioBytes));
+    expect(result.receipt).toMatchObject({ sha256: sha256(studioBytes), byteLength: String(Buffer.byteLength(studioBytes)),
+      documentId: f.b.session.getSummary().snapshot.documentId, generation: f.b.session.getSummary().snapshot.generation });
+    expect(result.receipt.documentId).not.toBe(f.a.session.getSummary().snapshot.documentId);
+    expect(f.a.hasPanels).toBe(true);
+    expect(f.b.hasPanels).toBe(false);
+    await expectSourcesPreserved(f);
+  });
+
+  it.each(['matching', 'selected-records'] as const)('exports B %s using only real delivered query/detail authority', async scope => {
+    const f = await fixture();
+    await acceptStudioIntents(f);
+    host.pick.mockImplementation(async (items: { scope: string }[]) => items.find(item => item.scope === scope));
+    await f.provider.exportRawRecords();
+    const expected = scope === 'matching' ? studioLines[0]! + studioLines[2]! : studioLines[1]!;
+    const output = await readFile(join(root, 'export.jsonl'));
+    expect(output).toEqual(Buffer.from(expected));
+    expect(sha256(output)).toBe(sha256(expected));
+    expect(output).not.toEqual(Buffer.from(nativeBytes));
+    expect(host.error).not.toHaveBeenCalled();
+    await expectSourcesPreserved(f);
+  });
+
+  it('rebuilds real B into a new generation without rebuilding native A', async () => {
+    const f = await fixture();
+    const aGeneration = f.a.session.getSummary().snapshot.generation;
+    const bGeneration = f.b.session.getSummary().snapshot.generation;
+    await f.provider.rebuildActiveDocument();
+    expect(f.b.rebuild).toHaveBeenCalledTimes(1);
+    expect(f.b.session.getSummary().snapshot.generation).not.toBe(bGeneration);
+    expect(f.a.rebuild).not.toHaveBeenCalled();
+    expect(f.a.session.getSummary().snapshot.generation).toBe(aGeneration);
+    await expectSourcesPreserved(f);
+  });
+
+  it.each(['revoked', 'unregistered'] as const)('refuses export and rebuild for %s Studio B without falling back to A', async reason => {
+    const f = await fixture();
+    if (reason === 'revoked') f.state.allowed = false;
+    else f.binding.dispose();
+    const aValidation = vi.spyOn(f.a.session, 'validateObservedSource');
+    await f.provider.exportRawSource();
+    await f.provider.exportRawRecords();
+    await f.provider.rebuildActiveDocument();
+    expect(host.choose).not.toHaveBeenCalled();
+    expect(host.pick).not.toHaveBeenCalled();
+    expect(aValidation).not.toHaveBeenCalled();
+    expect(f.a.rebuild).not.toHaveBeenCalled();
+    expect(f.b.rebuild).not.toHaveBeenCalled();
+    await expectAbsent(join(root, 'export.jsonl'));
+    await expectSourcesPreserved(f);
+  });
+
+  it.each(['source', 'records'] as const)('rejects revoked B after the %s save picker opens, without any A fallback', async command => {
+    const f = await fixture();
+    if (command === 'records') await acceptStudioIntents(f);
+    const aValidation = vi.spyOn(f.a.session, 'validateObservedSource');
+    const started = deferred<void>();
+    const picker = deferred<vscode.Uri>();
+    host.choose.mockImplementation(async () => { started.resolve(); return picker.promise; });
+    const operation = command === 'source' ? f.provider.exportRawSource() : f.provider.exportRawRecords();
+    await started.promise;
+    f.state.allowed = false;
+    picker.resolve(uri(join(root, 'export.jsonl')));
+    await operation;
+    await expectAbsent(join(root, 'export.jsonl'));
+    expect(host.choose).toHaveBeenCalledTimes(1);
+    expect(aValidation).not.toHaveBeenCalled();
+    expect(f.a.rebuild).not.toHaveBeenCalled();
+    await expectSourcesPreserved(f);
+  });
+
+  it('keeps Studio B usable when native A loses its last panel', async () => {
+    const f = await fixture();
+    f.a.hasPanels = false;
+    const result = await f.provider.exportRawSource();
+    expect(result?.status).toBe('committed');
+    expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(studioBytes));
+    await f.provider.rebuildActiveDocument();
+    expect(f.b.rebuild).toHaveBeenCalledTimes(1);
+    expect(f.a.rebuild).not.toHaveBeenCalled();
+  });
+
+  it('honors an explicit native A URI while Studio B is active and revoked', async () => {
+    const f = await fixture();
+    f.state.allowed = false;
+    const result = await f.provider.exportRawSource(f.a.uri);
+    expect(result?.status).toBe('committed');
+    expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(nativeBytes));
+    if (result?.status === 'committed') expect(result.receipt.documentId).toBe(f.a.session.getSummary().snapshot.documentId);
+    await expectSourcesPreserved(f);
+  });
+
+  it('retains explicit native ownership when native and Studio documents share a URI', async () => {
+    const f = await fixture();
+    const studio = { ...f.b, uri: f.a.uri };
+    const owners = { nativeDocuments: [f.a], lastNative: f.a, studioActive: true,
+      studioDocuments: [{ document: studio, current: () => f.state.allowed }] };
+    expect(selectReaderActionTarget(owners)).toBe(studio);
+    expect(selectReaderActionTarget(owners, f.a.uri.toString())).toBe(f.a);
+    expect(readerActionAuthorized(studio, owners)).toBe(true);
+    f.state.allowed = false;
+    expect(selectReaderActionTarget(owners)).toBeUndefined();
+    expect(selectReaderActionTarget(owners, f.a.uri.toString())).toBe(f.a);
+    expect(readerActionAuthorized(studio, owners)).toBe(false);
+  });
+
+  it('does not turn an undelivered Studio query/detail into scoped export authority or export A', async () => {
+    const f = await fixture();
+    await acceptStudioIntents(f, false);
+    host.pick.mockImplementation(async (items: { scope: string }[]) => {
+      expect(items.map(item => item.scope)).toEqual(['ordinal-range']);
+      return undefined;
+    });
+    const aValidation = vi.spyOn(f.a.session, 'validateObservedSource');
+    await f.provider.exportRawRecords();
+    expect(host.pick).toHaveBeenCalledTimes(1);
+    expect(host.choose).not.toHaveBeenCalled();
+    expect(aValidation).not.toHaveBeenCalled();
+    await expectAbsent(join(root, 'export.jsonl'));
+  });
+
+  it('preserves the existing last-native target when Studio is inactive', async () => {
+    const f = await fixture();
+    f.state.studioActive = false;
+    const result = await f.provider.exportRawSource();
+    expect(result?.status).toBe('committed');
+    expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(nativeBytes));
+    expect(f.b.rebuild).not.toHaveBeenCalled();
+  });
+});

@@ -1,13 +1,20 @@
 /* Fixed cascade contract: preserve this import order when adding modules. */
 @import './styles/tokens.css';
+@import './styles/scrollbars.css';
 @import './styles/base.css';
 @import './styles/layout.css';
+@import './styles/app-shell.css';
+@import './styles/studio-workspaces.css';
+@import './styles/collection-rows.css';
 @import './styles/workspace-header.css';
 @import './styles/record-query.css';
+@import './styles/page-waterfall.css';
+@import './styles/waterfall-table.css';
 @import './styles/query-studio.css';
 @import './styles/views.css';
 @import './styles/record-lineage.css';
 @import './styles/document-graph.css';
 @import './styles/insights-transition.css';
 @import './styles/source-intake.css';
+@import './styles/operations-console.css';
 @import './styles/accessibility.css';

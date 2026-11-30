@@ -5,7 +5,7 @@ import {
   type JsonKind,
   type PathToken,
 } from '@shared/types';
-import { jsonKindOf } from './predicate';
+import { jsonKindOf, resolveFieldPath } from './predicate';
 
 interface MutableFieldStats {
   path: FieldPath;
@@ -79,7 +79,11 @@ export class ProgressiveSchemaTracker {
     }
 
     this.validRecords += 1n;
-    this.visit(value, { tokens: [] }, 0, ordinal);
+    for (const field of this.fields.values()) {
+      const resolved = resolveFieldPath(value, field.path);
+      if (resolved.exists) this.record(field.path, resolved.value, ordinal);
+    }
+    if (this.fields.size < this.options.maxFields) this.visit(value, { tokens: [] }, 0, ordinal);
     return true;
   }
 
@@ -131,7 +135,7 @@ export class ProgressiveSchemaTracker {
   }
 
   private visit(value: unknown, path: FieldPath, depth: number, ordinal: bigint): void {
-    this.record(path, value, ordinal);
+    if (!this.fields.has(JSON.stringify(path.tokens))) this.record(path, value, ordinal);
     if (depth >= this.options.maxDepth || this.fields.size >= this.options.maxFields) return;
 
     if (Array.isArray(value)) {

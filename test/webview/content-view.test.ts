@@ -103,7 +103,7 @@ describe('bounded event content renderer', () => {
     const source = '```json\n{"broken":\n';
     const markup = renderToStaticMarkup(React.createElement(ContentView, { text: source }));
     expect(classifyContent(source)).toBe('markdown');
-    expect(markup).toContain('class="content-code"');
+    expect(markup).toContain('class="content-code jv-scroll-pane"');
     expect(markup).not.toContain('json-fold-view');
   });
 

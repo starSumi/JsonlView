@@ -13,11 +13,13 @@ export type EngineErrorCode =
 
 export class JsonlEngineError extends Error {
   readonly code: EngineErrorCode;
+  readonly sourceUpdating: boolean;
 
-  constructor(code: EngineErrorCode, message: string, options?: ErrorOptions) {
+  constructor(code: EngineErrorCode, message: string, options?: ErrorOptions & { sourceUpdating?: boolean }) {
     super(message, options);
     this.name = 'JsonlEngineError';
     this.code = code;
+    this.sourceUpdating = options?.sourceUpdating === true;
   }
 }
 

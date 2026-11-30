@@ -1,4 +1,4 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -6,7 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
 import { inspectVsixArchive, VSIX_CONTENT_TYPES_ENTRY, VSIX_MANIFEST_ENTRY } from '../../scripts/vsix-archive-integrity.mjs';
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
-import { VSIX_REQUIRED_FILES } from '../../scripts/vsix-package-policy.mjs';
+import { VSIX_PUBLIC_ASSETS, VSIX_REQUIRED_FILES } from '../../scripts/vsix-package-policy.mjs';
+// @ts-expect-error JavaScript release helper intentionally does not emit declarations.
+import { stagePublicShowcaseAssets } from '../../scripts/package-vsix-candidate.mjs';
 
 const temporaryDirectories: string[] = [];
 
@@ -28,6 +30,36 @@ describe('VSIX archive integrity', () => {
         expect.objectContaining({ path: 'extension/docs/format-and-profile-boundaries.md' }),
       ]),
     });
+  });
+
+  it('stages only the approved showcase assets when the README references one', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'jsonl-view-vsix-staging-'));
+    temporaryDirectories.push(fixture);
+    const source = join(fixture, 'source');
+    const staging = join(fixture, 'staging');
+    await mkdir(join(source, 'docs/assets'), { recursive: true });
+    const requiredAssets = [...VSIX_PUBLIC_ASSETS].sort();
+    for (const asset of requiredAssets) await writeFile(join(source, asset), asset, 'utf8');
+    await writeFile(join(source, 'docs/assets/unreferenced-private.png'), 'private fixture', 'utf8');
+
+    await stagePublicShowcaseAssets(source, staging, '![Timeline](docs/assets/codex-timeline-exec.png)');
+
+    const stagedAssets = (await readdir(join(staging, 'docs/assets'))).map((name) => `docs/assets/${name}`).sort();
+    expect(stagedAssets).toContain('docs/assets/codex-timeline-exec.png');
+    expect(stagedAssets).toEqual(requiredAssets);
+    const entries = completeEntries().filter(({ name }) => !name.startsWith('extension/docs/assets/'));
+    for (const asset of stagedAssets) {
+      const contents = await readFile(join(staging, asset));
+      expect(contents.toString('utf8')).toBe(asset);
+      entries.push({ name: `extension/${asset}`, contents });
+    }
+
+    const complete = await writeArchive('staged-showcase', entries);
+    await expect(inspectVsixArchive(complete)).resolves.toBeDefined();
+
+    const missingAsset = 'extension/docs/assets/codex-timeline-exec.png';
+    const incomplete = await writeArchive('missing-showcase-asset', entries.filter(({ name }) => name !== missingAsset));
+    await expect(inspectVsixArchive(incomplete)).rejects.toThrow(`VSIX is missing critical archive entries: ${missingAsset}`);
   });
 
   it('rejects an archive missing package.nls or required legal payload', async () => {

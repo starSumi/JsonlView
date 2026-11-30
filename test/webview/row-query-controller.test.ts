@@ -2,6 +2,8 @@ import { writeFileSync } from 'node:fs';
 import { appendFile, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
+import { createElement, type FocusEvent } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import { JsonlFileEngine } from '../../src/engine';
 import {
@@ -10,13 +12,27 @@ import {
 } from '../../src/shared/types';
 import { VsCodeMessageClient, type ProtocolSession } from '../../src/webview/protocol-client';
 import { RowQueryController } from '../../src/webview/row-query-controller';
-import { snapshotIdentityChanged, type AcceptedSnapshotIdentity } from '../../src/webview/snapshot-identity';
+import { acceptedProfileSession, profileTransition, type AcceptedProfileSession } from '../../src/webview/features/app-shell/profile-transition';
 import {
   createInitialState, nextInvalidationReason, toPersistedState, workspaceReducer,
   type PersistedWorkspaceState, type RequestKind, type WorkspaceAction,
 } from '../../src/webview/state';
 import { fallbackColumns } from '../../src/webview/views';
 import { recordColumnOptions } from '../../src/webview/features/record-query/model';
+import { bindQueryHistoryDraft, resolveQueryHistoryDraft, type QueryDraftOwner } from '../../src/webview/features/record-query/query-draft';
+import { addQueryHistory } from '../../src/webview/features/record-query/query-history';
+import { useQueryStudioShell, type QueryStudioShellProjection } from '../../src/webview/features/record-query/use-query-studio-shell';
+
+function QueryShellFocusCapture({ pauseFollowing, onCapture }: {
+  readonly pauseFollowing: () => void;
+  readonly onCapture: (callback: QueryStudioShellProjection['onFocusCapture']) => void;
+}): null {
+  onCapture(useQueryStudioShell({ activeAppDrawer: 'none', closeQueryStudio() {}, displayedDetailWidth: 480,
+    drawerOpen: false, overlayDetail: false, queryStudioOpen: true, queryStudioPlacement: 'docked',
+    setActiveAppDrawer() {}, setQueryStudioMaximized() {}, setQueryStudioPlacement() {}, pauseFollowing,
+  }).onFocusCapture);
+  return null;
+}
 
 function summary(generation = 'g1', epoch = 1, indexingComplete = true, indexedRecords = '1000'): DocumentSummary {
   return {
@@ -56,8 +72,10 @@ function harness(persisted?: PersistedWorkspaceState) {
   let invalidationReason = state.invalidationReason;
   let indexingComplete = false;
   let followMode = state.followMode;
-  let acceptedSession: AcceptedSnapshotIdentity | undefined;
+  let acceptedSession: AcceptedProfileSession | undefined;
   let delayedCommit = false;
+  let draftStartupId: string | undefined = 'test-runtime';
+  let draftOwnerActive = true;
   const queuedActions: WorkspaceAction[] = [];
   const actions: WorkspaceAction[] = [];
   const sent: WebviewRequest[] = [];
@@ -82,7 +100,8 @@ function harness(persisted?: PersistedWorkspaceState) {
   };
   const controller = new RowQueryController({
     client, getContext: () => ({ workspace: state, session: client.session, invalidationReason,
-      indexingComplete, followMode }), dispatch,
+      indexingComplete, followMode, draftOwnerActive,
+      ...(draftStartupId === undefined ? {} : { draftOwner: { ...client.session, startupId: draftStartupId } }) }), dispatch,
     cancelReadRequests: () => cancel(['rows', 'problems', 'detail', 'schema', 'insights']),
     onPageInputChange: (value) => pageInputs.push(value),
     fallbackColumns,
@@ -92,20 +111,23 @@ function harness(persisted?: PersistedWorkspaceState) {
     const accepted = client.accept(message);
     events.push({ event: accepted ? 'client-accepted' : 'client-rejected', value: message });
     if (!accepted) return false;
-    const firstOpenedSession = accepted.type === 'OPENED' && acceptedSession === undefined;
-    const openedGenerationChanged = accepted.type === 'OPENED'
-      && snapshotIdentityChanged(acceptedSession, accepted.payload.snapshot);
+    const transition = profileTransition(accepted, acceptedSession, state.summary);
+    if (transition === undefined) return false;
+    const { firstOpenedSession, openedGenerationChanged, openedProjectionChanged } = transition;
     if (accepted.type === 'SOURCE_INVALIDATED') {
       invalidationReason = nextInvalidationReason(invalidationReason, accepted.payload.reason);
     } else if (openedGenerationChanged) invalidationReason = undefined;
     if (accepted.type === 'OPENED') {
       indexingComplete = accepted.payload.indexingComplete;
-      acceptedSession = accepted.payload.snapshot;
+      acceptedSession = acceptedProfileSession(accepted.payload);
+    } else if (accepted.type === 'PROFILE_CHANGED' && acceptedSession !== undefined) {
+      acceptedSession = { ...acceptedSession, profileId: accepted.payload.profileId,
+        profileVersion: accepted.payload.profileVersion, profileEpoch: accepted.payload.profileEpoch };
     } else if (accepted.type === 'INDEX_PROGRESS' && acceptedSession?.generation === accepted.generation) {
       indexingComplete = accepted.payload.indexingComplete;
     }
     events.push({ event: 'app-barriers', value: { invalidationReason, indexingComplete, acceptedSession } });
-    const followUp = controller.handleAcceptedMessage(accepted, { firstOpenedSession, openedGenerationChanged });
+    const followUp = controller.handleAcceptedMessage(accepted, { firstOpenedSession, openedGenerationChanged, openedProjectionChanged });
     dispatch({ type: 'MESSAGE_RECEIVED', message: accepted });
     if (accepted.type === 'SOURCE_INVALIDATED') {
       cancel(invalidationReason === 'append' ? ['profile', 'follow']
@@ -138,6 +160,10 @@ function harness(persisted?: PersistedWorkspaceState) {
   return {
     controller, client, sent, actions, pageInputs, events, dispatch, deliver, last, boot, opened, rows,
     get state() { return state; },
+    get draftOwner(): QueryDraftOwner | undefined {
+      return draftStartupId === undefined ? undefined : { ...client.session, startupId: draftStartupId };
+    },
+    setDraftOwner(startupId: string | undefined, active = true) { draftStartupId = startupId; draftOwnerActive = active; },
     count(type: WebviewRequest['type']) { return sent.filter((request) => request.type === type).length; },
     delayCommits() { delayedCommit = true; },
     commit() {
@@ -182,6 +208,113 @@ async function withEngineFixture(
     await rm(directory, { recursive: true, force: true });
   }
 }
+
+describe('owner-bound Query draft staging through the real client and reducer', () => {
+  const filter = { columnId: JSON.stringify(keyPath('status').tokens), source: 'record' as const,
+    path: keyPath('status'), operator: 'eq' as const, value: 'ready' };
+  const query = '$.role == "assistant"';
+
+  function acceptedView() {
+    const test = harness();
+    test.boot();
+    expect(test.rows(test.last('GET_ROWS'), page(['600', '699']))).toBe(true);
+    test.controller.editQuery('B current text');
+    test.controller.editPageInput('7');
+    return test;
+  }
+
+  function effects(test: ReturnType<typeof harness>) {
+    return { state: structuredClone(test.state), query: test.controller.query, mode: test.controller.queryMode,
+      filters: structuredClone(test.controller.filters), page: test.controller.pageInput, sortPage: test.controller.sortPage,
+      sortOffset: test.controller.sortOffset, sortHistory: test.controller.sortOffsetHistory,
+      actions: test.actions.length, sent: test.sent.length };
+  }
+
+  it.each(['startupId', 'documentId', 'generation', 'epoch'] as const)
+    ('rejects a mismatched %s before query, filters, paging, view or request changes', (field) => {
+      const test = acceptedView();
+      const owner = test.draftOwner;
+      if (owner === undefined) throw new Error('Expected live draft owner');
+      const stale = field === 'epoch' ? { ...owner, epoch: 9 } : { ...owner, [field]: 'different-owner' };
+      const before = effects(test);
+      expect(test.controller.stageQueryDraft(query, [filter], 'template', stale)).toBe(false);
+      expect(effects(test)).toEqual(before);
+    });
+
+  it('cannot apply an A history draft to B after retirement and owner replacement', () => {
+    const test = acceptedView();
+    const ownerA = test.draftOwner;
+    const selected = addQueryHistory([], query, [filter], 'template')[0];
+    if (ownerA === undefined || selected === undefined) throw new Error('Expected A history draft');
+    const stagedA = bindQueryHistoryDraft(selected, ownerA);
+    test.setDraftOwner(undefined, false);
+    expect(resolveQueryHistoryDraft(stagedA, test.draftOwner, false)).toBeUndefined();
+    test.setDraftOwner('runtime-B', true);
+    const before = effects(test);
+    expect(resolveQueryHistoryDraft(stagedA, test.draftOwner, true)).toBeUndefined();
+    expect(test.controller.stageQueryDraft(selected.query, selected.filters, selected.queryMode, stagedA.owner)).toBe(false);
+    expect(effects(test)).toEqual(before);
+  });
+
+  it('rejects hidden, invalidated and invalid-template runs without changing the accepted view', () => {
+    const test = acceptedView();
+    const owner = test.draftOwner;
+    test.setDraftOwner('test-runtime', false);
+    let before = effects(test);
+    expect(test.controller.stageQueryDraft(query, [filter], 'template', owner)).toBe(false);
+    expect(effects(test)).toEqual(before);
+    test.setDraftOwner('test-runtime', true);
+    before = effects(test);
+    expect(test.controller.stageQueryDraft('SELECT * FROM records', [filter], 'template', owner)).toBe(false);
+    expect(test.controller.stageQueryDraft('text("")', [filter], 'template', owner)).toBe(false);
+    expect(test.controller.stageQueryDraft(query, Array.from({ length: 17 }, () => filter), 'template', owner)).toBe(false);
+    expect(effects(test)).toEqual(before);
+    expect(test.deliver(wire('SOURCE_INVALIDATED', { reason: 'replace' }, test.client.session))).toBe(true);
+    before = effects(test);
+    expect(test.controller.stageQueryDraft(query, [filter], 'template', owner)).toBe(false);
+    expect(effects(test)).toEqual(before);
+  });
+
+  it('does not cancel an in-flight row request to admit a second staged draft', () => {
+    const test = harness();
+    test.boot();
+    const before = effects(test);
+    expect(test.controller.stageQueryDraft(query, [filter], 'template', test.draftOwner)).toBe(false);
+    expect(effects(test)).toEqual(before);
+    expect(test.client.hasPending('rows')).toBe(true);
+  });
+
+  it('validates and stages without sending, then issues exactly one bounded request at Run', () => {
+    const test = acceptedView();
+    const acceptedRows = test.state.rows;
+    const beforeSent = test.sent.length;
+    const beforeRows = test.count('GET_ROWS');
+    expect(test.controller.stageQueryDraft(query, [filter], 'template', test.draftOwner)).toBe(true);
+    expect(test.sent).toHaveLength(beforeSent);
+    expect(test.state.rows).toBe(acceptedRows);
+    expect(test.controller.queryMode).toBe('template');
+    expect(test.controller.filters).toEqual([filter]);
+    expect(test.controller.requestRows()).toBeDefined();
+    expect(test.count('GET_ROWS')).toBe(beforeRows + 1);
+    expect(test.last('GET_ROWS').payload).toMatchObject({ limit: 100, predicate: { op: 'and' } });
+    expect(test.last('GET_ROWS').payload.scanBudget).toBeDefined();
+  });
+
+  it('replays an issued template mode even after a newer local text draft changes controller mode', () => {
+    const test = acceptedView();
+    expect(test.controller.stageQueryDraft(query, [], 'template', test.draftOwner)).toBe(true);
+    test.controller.requestRows();
+    expect(test.last('GET_ROWS').payload.predicate).toMatchObject({ op: 'compare', value: 'assistant' });
+    test.controller.editQuery(query);
+    expect(test.controller.queryMode).toBe('text');
+    // Recovery passes the issued query+mode explicitly; it must override the newer draft.
+    const before = test.count('GET_ROWS');
+    test.controller.requestRows({ query, queryMode: 'template' });
+    expect(test.count('GET_ROWS')).toBe(before + 1);
+    expect(test.last('GET_ROWS').payload.predicate).toMatchObject({ op: 'compare', value: 'assistant' });
+    expect(test.controller.queryMode).toBe('text');
+  });
+});
 
 describe('physical reveal target mapping', () => {
   it('starts immediately before the requested physical ordinal rather than skipping it', () => {
@@ -987,6 +1120,68 @@ describe('row query controller with real client and reducer', () => {
     expect(test.state.unseenActivity).toBe(true);
   });
 
+  // Capture the real containing hook callback through the SSR dispatcher.
+  // The Node fixture supplies selector matching, not browser focus propagation.
+  function shellFocus(pauseFollowing: () => void): QueryStudioShellProjection['onFocusCapture'] {
+    let callback: QueryStudioShellProjection['onFocusCapture'] | undefined;
+    renderToStaticMarkup(createElement(QueryShellFocusCapture, { pauseFollowing, onCapture: value => { callback = value; } }));
+    if (callback === undefined) throw new Error('Expected the containing Query shell focus callback');
+    return callback;
+  }
+
+  class FocusInput {
+    constructor(readonly type: string, readonly draft: boolean) {}
+    closest(selector: string): FocusInput | null { return this.draft && selector === '[data-query-studio]' ? this : null; }
+  }
+
+  it.each([false, true])('keeps a pending tail read untouched by Query draft focus (append adoption=%s)', append => {
+    const test = harness({ followMode: true });
+    test.boot();
+    test.rows(test.last('GET_ROWS'), page(['900', '950', '999']));
+    if (append) test.opened('g2', 2, true, '1001');
+    else test.deliver(wire('INDEX_PROGRESS', summary('g1', 1, true, '1001'), test.client.session));
+    const tail = test.last('GET_ROWS');
+    expect(test.client.hasPending('rows')).toBe(true);
+    const sent = test.sent.length, actions = test.actions.length, state = test.state;
+    const onFocusCapture = shellFocus(() => test.controller.pauseFollowing());
+    vi.stubGlobal('HTMLInputElement', FocusInput);
+    try {
+      for (const type of ['text', 'number']) {
+        onFocusCapture({ target: new FocusInput(type, true) } as unknown as FocusEvent<HTMLDivElement>);
+      }
+    } finally { vi.unstubAllGlobals(); }
+    expect(test.sent).toHaveLength(sent);
+    expect(test.actions).toHaveLength(actions);
+    expect(test.state).toBe(state);
+    expect(test.controller.viewportMode).toBe('following');
+    expect(test.client.hasPending('rows')).toBe(true);
+    expect(test.last('GET_ROWS').requestId).toBe(tail.requestId);
+    // The in-flight response remains acceptable without a Run or replacement read.
+    expect(test.rows(tail, page(['901', '1000'], append ? 'g2' : 'g1'))).toBe(true);
+  });
+
+  it('still pauses and replaces a retained append page for a non-draft text input, excluding checkboxes', () => {
+    const test = harness({ followMode: true });
+    test.boot();
+    test.rows(test.last('GET_ROWS'), page(['900', '950', '999']));
+    test.controller.reportViewport(row('950').ref);
+    test.opened('g2', 2, true, '1001');
+    const tail = test.last('GET_ROWS');
+    const sent = test.sent.length;
+    const onFocusCapture = shellFocus(() => test.controller.pauseFollowing());
+    vi.stubGlobal('HTMLInputElement', FocusInput);
+    try {
+      onFocusCapture({ target: new FocusInput('checkbox', false) } as unknown as FocusEvent<HTMLDivElement>);
+      expect(test.sent).toHaveLength(sent);
+      onFocusCapture({ target: new FocusInput('text', false) } as unknown as FocusEvent<HTMLDivElement>);
+    } finally { vi.unstubAllGlobals(); }
+    expect(test.last('CANCEL').payload.targetRequestId).toBe(tail.requestId);
+    expect(test.last('GET_ROWS').requestId).not.toBe(tail.requestId);
+    expect(test.last('GET_ROWS').payload).toMatchObject({ anchorOrdinal: '949', direction: 'forward' });
+    expect(test.controller.viewportMode).toBe('reading');
+    expect(test.rows(tail, page(['901', '1000'], 'g2'))).toBe(false);
+  });
+
   it('returns to the physical tail and clears filters without clearing unseen activity early', () => {
     const test = harness({ followMode: true });
     test.boot();
@@ -1347,6 +1542,14 @@ describe('row query controller with real client and reducer', () => {
     expect(test.controller.pageInputDirty).toBe(false);
   });
 
+  it('sends one snapshot reload before the first request settles', () => {
+    const test = harness();
+    test.boot();
+    test.controller.rebuild();
+    test.controller.rebuild();
+    expect(test.sent.filter((message) => message.type === 'REBUILD_INDEX')).toHaveLength(1);
+  });
+
   it('preserves a newer query draft and gives its rebuild a fresh cursor', () => {
     const test = harness();
     test.boot();
@@ -1402,24 +1605,27 @@ describe('row query controller with real client and reducer', () => {
     if (mode === 'follow') expect(test.last('GET_ROWS').payload.direction).toBe('backward');
   });
 
-  it('preserves a waiting restore through an unsolicited profile projection', () => {
+  it.each(['PROFILE_CHANGED', 'OPENED'] as const)('preserves a waiting restore through an unsolicited %s profile projection', publication => {
     const test = waitingRestore();
     const count = test.count('GET_ROWS');
-    test.deliver(wire('PROFILE_CHANGED', { profileId: 'generic', columns: [] }, test.client.session));
+    if (publication === 'OPENED') test.deliver(wire('OPENED', { ...summary('g2', 2, false, '100'), profileEpoch: 1 }, test.client.session));
+    else test.deliver(wire('PROFILE_CHANGED', { profileId: 'generic', columns: [] }, test.client.session));
     expect(test.count('GET_ROWS')).toBe(count);
-    test.deliver(wire('INDEX_PROGRESS', summary('g2', 2, true, '250'), test.client.session));
+    test.deliver(wire('INDEX_PROGRESS', { ...summary('g2', 2, true, '250'),
+      ...(publication === 'OPENED' ? { profileEpoch: 1 } : {}) }, test.client.session));
     expect(test.count('GET_ROWS')).toBe(count + 1);
     expect(test.last('GET_ROWS').payload.anchorOrdinal).toBe('199');
   });
 
-  it('refreshes a pending restore through profile projection without losing its empty-page fallback', () => {
+  it.each(['PROFILE_CHANGED', 'OPENED'] as const)('refreshes a pending restore through %s profile projection without losing its empty-page fallback', publication => {
     const test = harness();
     test.boot();
     test.rows(test.last('GET_ROWS'), page(['900', '999']));
     test.controller.rebuild();
     test.opened('g2', 2, true, '250', test.last('REBUILD_INDEX').requestId, 'reply');
     const old = test.last('GET_ROWS');
-    test.deliver(wire('PROFILE_CHANGED', { profileId: 'generic', columns: [] }, test.client.session));
+    if (publication === 'OPENED') test.deliver(wire('OPENED', { ...summary('g2', 2, true, '250'), profileEpoch: 1 }, test.client.session));
+    else test.deliver(wire('PROFILE_CHANGED', { profileId: 'generic', columns: [] }, test.client.session));
     const refreshed = test.last('GET_ROWS');
     expect(refreshed.requestId).not.toBe(old.requestId);
     expect(refreshed.payload.anchorOrdinal).toBe('899');

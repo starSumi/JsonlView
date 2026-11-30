@@ -5,6 +5,7 @@ import { resolve } from 'node:path';
 import { summarizeDatasetRecord } from '@profiles/dataset-analysis';
 import { isBfclV3Candidate, summarizeBfclV3Record } from '@profiles/datasets/bfcl-v3';
 import { summarizeOpenTelemetryRecord } from '@shared/otel-insights';
+import { DEFAULT_HYDRATION_LIMITS, MAX_HYDRATION_LIMITS } from '@shared/hydration-limits';
 import { pathToFileURL } from 'node:url';
 import { projectConversation } from '@profiles/conversation-projection';
 import type {
@@ -49,6 +50,7 @@ import {
   AdaptiveSegmentIndex,
   type InternalRecordRef,
 } from './segment-index';
+import { createExactSnapshotIndexWork } from './exact-snapshot-index';
 import type {
   BackgroundIndexHandle,
   EngineDiagnostics,
@@ -303,11 +305,11 @@ export class JsonlFileEngine {
   private readonly lifecycleAbort = new AbortController();
   private readonly backgroundControllers = new Set<AbortController>();
   private readonly index: AdaptiveSegmentIndex;
+  private exactSnapshotIndexWork: ReturnType<typeof createExactSnapshotIndexWork>;
   private readonly schema: ProgressiveSchemaTracker;
   private closing = false;
   private closed = false;
   private invalidated = false;
-  private readonly problemCache = new Map<bigint, readonly ProblemRef[]>();
 
   private constructor(
     filePath: string,
@@ -367,6 +369,11 @@ export class JsonlFileEngine {
     const fingerprintAbort = new AbortController();
     try {
       const sourceStat = await handle.stat({ bigint: true });
+      const expected = options.expectedFileIdentity;
+      if (expected !== undefined && (sourceStat.dev.toString() !== expected.device || sourceStat.ino.toString() !== expected.inode
+        || sourceStat.size < BigInt(expected.minimumSizeBytes))) {
+        throw new JsonlEngineError('SOURCE_CHANGED', 'The source identity changed before the snapshot could open.');
+      }
       if (!sourceStat.isFile()) {
         throw new JsonlEngineError('NOT_A_FILE', `JSONL source is not a regular file: ${absolutePath}`);
       }
@@ -388,8 +395,9 @@ export class JsonlFileEngine {
       // append decision, keeping first-page work bounded.
       let fullFingerprint: Promise<FullSourceFingerprint | undefined> | undefined;
       let fullFingerprintKnown = false;
+      let baseline: FullSourceFingerprint | undefined;
       if (sourceStat.size <= INLINE_FULL_FINGERPRINT_BYTES) {
-        const baseline = await fingerprintStableRange(
+        baseline = await fingerprintStableRange(
           handle,
           sourceStat.size,
           sourceStat.mtimeNs,
@@ -416,7 +424,7 @@ export class JsonlFileEngine {
       if (sourceStat.dev !== 0n) snapshot.device = sourceStat.dev.toString();
       if (sourceStat.ino !== 0n) snapshot.inode = sourceStat.ino.toString();
 
-      return new JsonlFileEngine(
+      const engine = new JsonlFileEngine(
         absolutePath,
         handle,
         sourceStat.size,
@@ -433,6 +441,11 @@ export class JsonlFileEngine {
         fullFingerprintKnown,
         fingerprintAbort,
       );
+      if (options.exactSnapshotIndex !== undefined) {
+        engine.exactSnapshotIndexWork = createExactSnapshotIndexWork(options.exactSnapshotIndex, baseline, handle,
+          absolutePath, sourceStat, normalized, engine.index, () => engine.validateObservedSource());
+      }
+      return engine;
     } catch (error) {
       fingerprintAbort.abort();
       await handle.close();
@@ -462,12 +475,19 @@ export class JsonlFileEngine {
   }
 
   indexMore(options: IndexMoreOptions = {}): Promise<DocumentSummary> {
+    return this.advanceIndex(options, false);
+  }
+
+  private advanceIndex(options: IndexMoreOptions, useExactSnapshotIndex: boolean): Promise<DocumentSummary> {
     return this.enqueue('index_more', async () => {
       const guard = this.makeGuard(options);
       guard();
       await this.assertSnapshotUnchanged(guard);
+      const exactIndex = useExactSnapshotIndex ? this.exactSnapshotIndexWork : undefined;
+      if (exactIndex) await exactIndex.restore(guard);
       await this.index.indexMore(options.maxBytes ?? this.options.readChunkBytes, guard);
       await this.assertSnapshotUnchanged(guard);
+      if (exactIndex) await exactIndex.save(guard);
       return this.getSummary();
     });
   }
@@ -477,8 +497,10 @@ export class JsonlFileEngine {
       const guard = this.makeGuard(context);
       guard();
       await this.assertSnapshotUnchanged(guard);
+      if (this.exactSnapshotIndexWork) await this.exactSnapshotIndexWork.restore(guard);
       await this.index.finish(guard);
       await this.assertSnapshotUnchanged(guard);
+      if (this.exactSnapshotIndexWork) await this.exactSnapshotIndexWork.save(guard);
       return this.getSummary();
     });
   }
@@ -516,11 +538,11 @@ export class JsonlFileEngine {
         settle();
         return;
       }
-      void this.indexMore({
+      void this.advanceIndex({
         maxBytes: this.options.readChunkBytes,
         ...(context.generation === undefined ? {} : { generation: context.generation }),
         signal: controller.signal,
-      }).then((summary) => {
+      }, true).then((summary) => {
         if (onProgress !== undefined) {
           const now = performance.now();
           if (
@@ -862,8 +884,6 @@ export class JsonlFileEngine {
     const direction = sort.direction === 'desc' ? 'backward' : 'forward';
     const scanBudget = normalizeRowScanBudget(options.scanBudget, direction);
     const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
-    await withAsyncTrace(timing, 'indexWorkMs', () => this.index.finish(guard, onReadWait));
-    const total = this.index.totalRecords ?? this.index.indexedRecords;
     const selected: Array<{ hydrated: HydratedRecord; profile?: AgentRowProjection }> = [];
     let retainedBytes = 0n;
     let examinedRecords = 0n;
@@ -873,16 +893,43 @@ export class JsonlFileEngine {
     let truncatedReason: ScanTruncationReason | undefined;
     let sawUninspectableRecord = false;
     let hydrationTruncated = false;
+    const deadlineExceeded = Symbol('ordinal-index-deadline');
+    const indexGuard = () => {
+      guard();
+      if (scanBudget?.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
+        throw deadlineExceeded;
+      }
+    };
+    try {
+      indexGuard();
+      await withAsyncTrace(timing, 'indexWorkMs', () => this.index.finish(indexGuard, onReadWait));
+      indexGuard();
+    } catch (error) {
+      if (error !== deadlineExceeded) throw error;
+      truncatedReason = 'time_limit';
+    }
+    const total = this.index.totalRecords ?? this.index.indexedRecords;
 
-    if (options.predicate === undefined) {
+    if (truncatedReason === undefined && options.predicate === undefined) {
       // With no predicate, logical offset maps directly to a physical ordinal.
       const first = direction === 'forward' ? offset : total - 1n - offset;
       for (let index = 0; index < limit; index += 1) {
         const ordinal = direction === 'forward' ? first + BigInt(index) : first - BigInt(index);
         if (ordinal < 0n || ordinal >= total) break;
         guard();
+        truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
+        if (truncatedReason !== undefined) break;
         const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
         if (internal === undefined) break;
+        truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
+        if (truncatedReason !== undefined) break;
+        if (
+          scanBudget?.maxExaminedBytes !== undefined
+          && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
+        ) {
+          truncatedReason = 'byte_limit';
+          break;
+        }
         if (
           selected.length > 0
           && retainedBytes + internal.contentByteLength > returnedByteLimit
@@ -893,6 +940,7 @@ export class JsonlFileEngine {
         }
         const hydrated = await this.hydrate(internal, guard, false, undefined, timing, onReadWait);
         options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
+        guard();
         const profile = hydrated.value === undefined
           ? undefined
           : withTrace(timing, 'projectionMs', () => options.enricher?.project(hydrated.value, hydrated.ref));
@@ -903,7 +951,7 @@ export class JsonlFileEngine {
         scanCursor = ordinal;
       }
       matchedRecords = total;
-    } else {
+    } else if (truncatedReason === undefined) {
       let ordinal = direction === 'forward' ? 0n : total - 1n;
       const targetEnd = offset + BigInt(limit);
       while (ordinal >= 0n && ordinal < total) {
@@ -970,7 +1018,7 @@ export class JsonlFileEngine {
     const firstOrdinal = selected[0]?.hydrated.internal.ordinal;
     const lastOrdinal = selected.at(-1)?.hydrated.internal.ordinal;
     const hasMoreMatches = options.predicate === undefined
-      ? offset + BigInt(selected.length) < total
+      ? selected.length > 0 && offset + BigInt(selected.length) < total
       : matchedRecords > offset + BigInt(selected.length);
     // A scan limit establishes an incomplete result, not another logical page.
     // Restarting a rank-based request cannot continue beyond that same budget.
@@ -985,10 +1033,11 @@ export class JsonlFileEngine {
       hasBefore: offset > 0n,
       hasAfter,
       indexedRecords: this.index.indexedRecords.toString(),
-      totalRecords: total.toString(),
+      ...(this.index.totalRecords === undefined ? {} : { totalRecords: total.toString() }),
       sort,
       sortOffset: offset.toString(),
-      ...(hydrationTruncated && selected.length < limit
+      ...(selected.length > 0 && selected.length < limit
+        && (hydrationTruncated || (options.predicate === undefined && truncatedReason !== undefined))
         ? { sortNextOffset: (offset + BigInt(selected.length)).toString() }
         : {}),
       matchedRecords: matchedRecords.toString(),
@@ -1202,12 +1251,7 @@ export class JsonlFileEngine {
           break;
         }
 
-        let problems = this.problemCache.get(ordinal);
-        if (problems === undefined) {
-          const hydrated = await this.hydrate(internal, guard);
-          problems = hydrated.problems;
-          this.problemCache.set(ordinal, problems);
-        }
+        const { problems } = await this.hydrate(internal, guard);
         examinedRecords += 1n;
         examinedBytes += internal.contentByteLength;
         firstExamined ??= ordinal;
@@ -1574,11 +1618,7 @@ export class JsonlFileEngine {
       ) {
         const original = await this.getFullFingerprint(onReadWait);
         if (original === undefined) {
-          // Keep the already-open generation readable while a large writer is
-          // still moving. The recovery coordinator will establish a stable
-          // baseline and atomically publish a replacement generation; bytes
-          // beyond this snapshot are never admitted by this engine.
-          return;
+          throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source has no stable baseline; rebuild after the writer settles.', { sourceUpdating: true });
         }
         const currentOldRange = await fingerprintWholeRange(this.handle, this.fileSize, undefined, guard, onReadWait);
         if (currentOldRange.hash !== original.hash || currentOldRange.length !== original.length) {
@@ -1594,7 +1634,7 @@ export class JsonlFileEngine {
           && latest.dev === current.dev
           && latest.ino === current.ino
         ) return;
-        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed while the snapshot was being checked.');
+        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed while the snapshot was being checked.', { sourceUpdating: true });
       }
       this.invalidateSnapshot();
       throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed at the beginning of the snapshot range.');
@@ -1605,7 +1645,7 @@ export class JsonlFileEngine {
     ) {
       const original = await this.getFullFingerprint(onReadWait);
       if (original === undefined) {
-        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source has no stable baseline; rebuild after the writer settles.');
+        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source has no stable baseline; rebuild after the writer settles.', { sourceUpdating: true });
       }
       const currentRange = await fingerprintWholeRange(this.handle, this.fileSize, undefined, guard, onReadWait);
       if (currentRange.hash !== original.hash || currentRange.length !== original.length) {
@@ -1621,7 +1661,7 @@ export class JsonlFileEngine {
         && latest.dev === current.dev
         && latest.ino === current.ino
       ) return;
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed while the snapshot was being checked.');
+      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed while the snapshot was being checked.', { sourceUpdating: true });
     }
     this.invalidateSnapshot();
     throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed after this snapshot opened.');
@@ -1678,7 +1718,6 @@ export class JsonlFileEngine {
 
   private invalidateSnapshot(): void {
     this.invalidated = true;
-    this.problemCache.clear();
   }
 
   private async hydrate(
@@ -1944,14 +1983,14 @@ function normalizeOptions(options: JsonlEngineOptions): NormalizedOptions {
     segmentTargetRecords: boundedInteger(options.segmentTargetRecords ?? 4096, 1, 65_536, 'segmentTargetRecords'),
     exactCacheSegments: boundedInteger(options.exactCacheSegments ?? 4, 1, 64, 'exactCacheSegments'),
     maxQueuedOperations: boundedInteger(options.maxQueuedOperations ?? 64, 1, 4096, 'maxQueuedOperations'),
-    maxRecordBytes: boundedInteger(options.maxRecordBytes ?? 1024 * 1024, 1, 64 * 1024 * 1024, 'maxRecordBytes'),
+    maxRecordBytes: boundedInteger(options.maxRecordBytes ?? DEFAULT_HYDRATION_LIMITS.maxRecordBytes, 1, MAX_HYDRATION_LIMITS.maxRecordBytes, 'maxRecordBytes'),
     fullRecordMaxBytes: boundedInteger(
-      options.fullRecordMaxBytes ?? 16 * 1024 * 1024,
+      options.fullRecordMaxBytes ?? DEFAULT_HYDRATION_LIMITS.fullRecordMaxBytes,
       1,
-      256 * 1024 * 1024,
+      MAX_HYDRATION_LIMITS.fullRecordMaxBytes,
       'fullRecordMaxBytes',
     ),
-    pageHydrationMaxBytes: boundedInteger(options.pageHydrationMaxBytes ?? 8 * 1024 * 1024, 1, 256 * 1024 * 1024, 'pageHydrationMaxBytes'),
+    pageHydrationMaxBytes: boundedInteger(options.pageHydrationMaxBytes ?? DEFAULT_HYDRATION_LIMITS.pageHydrationMaxBytes, 1, MAX_HYDRATION_LIMITS.pageHydrationMaxBytes, 'pageHydrationMaxBytes'),
     previewBytes: boundedInteger(options.previewBytes ?? 16 * 1024, 1, 1024 * 1024, 'previewBytes'),
     rowPreviewCharacters: boundedInteger(options.rowPreviewCharacters ?? 240, 16, 4096, 'rowPreviewCharacters'),
     defaultColumnLimit: boundedInteger(options.defaultColumnLimit ?? 12, 1, 64, 'defaultColumnLimit'),

@@ -3,6 +3,7 @@ import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { CompactQueryHud, type CompactQueryHudProps } from '../../src/webview/features/record-query/CompactQueryHud';
+import { AppWorkspaceHeader, type AppWorkspaceHeaderProps } from '../../src/webview/features/app-shell/AppWorkspaceHeader';
 import { WorkspaceHeader, type WorkspaceHeaderProps } from '../../src/webview/workspace-header';
 
 const workspaceHeaderStyles = readFileSync(new URL('../../src/webview/styles/workspace-header.css', import.meta.url), 'utf8');
@@ -41,9 +42,12 @@ const status: WorkspaceHeaderProps = {
   appendPending: false,
   rebuildAvailable: false,
   rebuildBusy: false,
-  navigatorVisible: false,
+  sessionsVisible: false,
+  detailVisible: false,
+  detailDisabled: true,
   onRebuild: () => undefined,
-  onOpenNavigator: () => undefined,
+  onToggleSessions: () => undefined,
+  onToggleDetail: () => undefined,
 };
 
 function render(overrides: Partial<WorkspaceHeaderProps> = {}): string {
@@ -95,6 +99,33 @@ const queryToolbar: CompactQueryHudProps = {
 };
 
 describe('workspace header status', () => {
+  it('labels the scanner backend as last reported and preserves Follow and Problems', () => {
+    const summary = {
+      snapshot: { documentId: 'document', generation: 'generation', uri: 'file:///x', scheme: 'file', sizeBytes: '1024',
+        mtimeMs: 0, prefixFingerprint: 'fp', observedAt: '2026-01-01T00:00:00Z' },
+      profileId: 'generic', profileSuggestions: [], indexedBytes: '512', indexedRecords: '24', validRecords: '22',
+      problemRecords: '2', indexingComplete: false,
+    };
+    const renderSummary = (current: AppWorkspaceHeaderProps['summary']) => renderToStaticMarkup(React.createElement(AppWorkspaceHeader, {
+      summary: current, phase: 'ready', tabs: null, appendPending: false, rebuildAvailable: false,
+      headerStatus: { sessionsVisible: false, detailVisible: false, detailDisabled: true, onToggleSessions: noop, onToggleDetail: noop },
+      rebuildBusy: false, onRebuild: noop, profileOptions: { options: [] }, profileDisabled: false, onProfileChange: noop,
+      followMode: true, followDisabled: false, onFollowChange: noop,
+    }));
+    const native = renderSummary({ ...summary, scanner: { version: 1, backend: 'native' } });
+    expect(native).toContain('Last reported scanner: Native');
+    const node = renderSummary({ ...summary, scanner: { version: 1, backend: 'node' } });
+    expect(node).toContain('Last reported scanner: Node');
+    expect(node).not.toContain('Native');
+    expect(node).not.toContain('fallback');
+    expect(node).toContain('aria-label="Follow appended records"');
+    expect(node).toContain('2 problem records observed during hydration');
+    expect(renderSummary(undefined)).not.toContain('status-scanner');
+    expect(renderSummary(summary)).not.toContain('status-scanner');
+    expect(renderSummary({ ...summary, scanner: { version: 1, backend: 'unknown' } })).not.toContain('status-scanner');
+    expect(renderSummary({ ...summary, scanner: { version: 2, backend: 'node' } })).not.toContain('status-scanner');
+  });
+
   it('uses CSS container queries for the compact icon presentation at 760px', () => {
     const compactToolbarRules = blockFor(accessibilityStyles, '@container query-toolbar (max-width: 760px)');
     const labels = blockFor(compactToolbarRules, '.table-query-toolbar .query-tool-label,');
@@ -110,7 +141,7 @@ describe('workspace header status', () => {
 
     expect(compactHeaderRules).toContain('.workspace-tabs button');
     expect(compactHeaderRules).toContain('min-width: 68px');
-    expect(compactHeaderRules).toContain('scrollbar-color: var(--vscode-scrollbarSlider-background) transparent');
+    expect(compactHeaderRules).not.toContain('scrollbar-color:');
     expect(styles).not.toContain('.follow-toggle > span');
   });
 
@@ -130,17 +161,40 @@ describe('workspace header status', () => {
 
     expect(wrapRules).toContain('.workspace-header-primary {');
     expect(wrapRules).toContain('flex: 0 0 auto');
-    expect(wrapRules).toContain('flex-basis: calc(100% - 34px)');
+    expect(wrapRules).toContain('flex-basis: calc(100% - 68px)');
   });
 
-  it('renders Navigator visibility as an expanded state with a separate half-panel glyph', () => {
+  it('renders asymmetric left and right layout controls with independent expanded states', () => {
     const closed = render();
-    const open = render({ navigatorVisible: true });
+    const open = render({ sessionsVisible: true, detailVisible: true, detailDisabled: false });
+    const leftOpenRightClosed = render({ sessionsVisible: true });
+    const leftClosedRightOpen = render({ detailVisible: true, detailDisabled: false });
 
-    expect(closed).toContain('aria-label="Session Navigator"');
+    expect(closed).toContain('aria-label="Open Agent Sessions"');
+    expect(closed).toContain('aria-controls="studio-drawer" aria-expanded="false"');
+    expect(closed).toContain('aria-label="Open last opened record detail"');
     expect(closed).toContain('aria-expanded="false"');
+    expect(closed).toContain('class="layout-glyph layout-glyph-left" data-expanded="false"');
+    expect(closed).toContain('class="layout-glyph layout-glyph-right" data-expanded="false"');
+    expect(open).toContain('aria-label="Close left pane"');
+    expect(render({ sessionsVisible: true, leftPaneControls: 'query-studio' })).toContain('aria-controls="query-studio" aria-expanded="true"');
+    expect(open).toContain('aria-label="Close last opened record detail"');
     expect(open).toContain('aria-expanded="true"');
-    expect(open).toContain('class="navigator-glyph"');
+    expect(open).toContain('class="layout-glyph layout-glyph-left" data-expanded="true"');
+    expect(open).toContain('class="layout-glyph layout-glyph-right" data-expanded="true"');
+    expect(leftOpenRightClosed).toContain('class="layout-glyph layout-glyph-left" data-expanded="true"');
+    expect(leftOpenRightClosed).toContain('class="layout-glyph layout-glyph-right" data-expanded="false"');
+    expect(leftClosedRightOpen).toContain('class="layout-glyph layout-glyph-left" data-expanded="false"');
+    expect(leftClosedRightOpen).toContain('class="layout-glyph layout-glyph-right" data-expanded="true"');
+    expect(render()).toMatch(/class="icon-button detail-layout-action"[^>]*disabled=""/u);
+    expect(workspaceHeaderStyles).toMatch(/\.layout-glyph-left::before\s*\{[^}]*left:\s*38%/su);
+    expect(workspaceHeaderStyles).toMatch(/\.layout-glyph-left\[data-expanded='false'\]::before\s*\{[^}]*left:\s*20%/su);
+    expect(workspaceHeaderStyles).toMatch(/\.layout-glyph-left\[data-expanded='true'\]::after\s*\{[^}]*width:\s*36%/su);
+    expect(workspaceHeaderStyles).toMatch(/\.layout-glyph-right\s*\{[^}]*width:\s*17px;[^}]*height:\s*14px/su);
+    expect(workspaceHeaderStyles).toMatch(/\.layout-glyph-right\[data-expanded='false'\]::before\s*\{[^}]*left:\s*80%/su);
+    expect(workspaceHeaderStyles).toMatch(/\.layout-glyph-right\[data-expanded='true'\]::after\s*\{[^}]*width:\s*36%/su);
+    expect(viewsStyles).toMatch(/\.workspace-header-primary\s*\{[^}]*position:\s*relative/su);
+    expect(viewsStyles).toMatch(/\.workspace-header-primary\s*>\s*\.detail-layout-action\s*\{[^}]*position:\s*absolute;[^}]*right:/su);
   });
 
   it('keeps the base query toolbar as a single row with shrinkable children', () => {
@@ -237,12 +291,12 @@ describe('workspace header status', () => {
     expect(search).toMatch(/min-width:\s*70px\s*;/u);
   });
 
-  it('places workspace tabs in the same header while preserving the Navigator action', () => {
+  it('places workspace tabs between the fixed layout actions in the same header row', () => {
     const markup = render({ navigation: React.createElement('nav', { 'aria-label': 'Workspace views' }, 'Table') });
-    expect(markup.indexOf('aria-label="Session Navigator"')).toBeLessThan(markup.indexOf('<nav'));
+    expect(markup.indexOf('aria-label="Open Agent Sessions"')).toBeLessThan(markup.indexOf('<nav'));
     expect(markup.indexOf('<nav')).toBeLessThan(markup.indexOf('<div class="status-strip"'));
-    expect(markup).toContain('aria-label="Session Navigator"');
-    expect(markup).toContain('lucide-panel-left');
+    expect(markup.indexOf('<nav')).toBeLessThan(markup.indexOf('aria-label="Open last opened record detail"'));
+    expect(markup).toContain('data-detail-toggle="true"');
   });
 
   it('keeps Navigator, view tabs, and workspace options in the requested order', () => {
@@ -254,7 +308,7 @@ describe('workspace header status', () => {
       ),
     });
 
-    const navigatorIndex = markup.indexOf('aria-label="Session Navigator"');
+    const navigatorIndex = markup.indexOf('aria-label="Open Agent Sessions"');
     const tabsIndex = markup.indexOf('aria-label="Workspace views"');
     const optionsIndex = markup.indexOf('class="toolbar workspace-controls"');
     const profileIndex = markup.indexOf('class="profile-field"');
@@ -300,7 +354,7 @@ describe('workspace header status', () => {
     const markup = render();
 
     expect(markup).toContain('<header class="workspace-header"');
-    expect(markup).toContain('aria-label="Session Navigator"');
+    expect(markup).toContain('aria-label="Open Agent Sessions"');
     expect(markup).toContain('24 rows');
     expect(markup).toContain('512 B / 1.0 KB');
     expect(markup).toContain('2 problem records observed during hydration; not a complete-file total');

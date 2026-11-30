@@ -1,18 +1,7 @@
 @media (forced-colors: active) {
-  .data-grid-scroll::-webkit-scrollbar-thumb:horizontal,
-  .data-grid-scroll:hover::-webkit-scrollbar-thumb:horizontal,
-  .data-grid-scroll:focus-within::-webkit-scrollbar-thumb:horizontal,
-  .data-grid-scroll::-webkit-scrollbar-thumb:horizontal:hover {
-    background: CanvasText;
-  }
-
-  .navigator-action[aria-expanded='true'] {
+  .navigator-action[aria-expanded='true'],
+  .detail-layout-action[aria-expanded='true'] {
     outline: 1px solid Highlight;
-  }
-
-  .navigator-action[aria-expanded='true'] .navigator-glyph::before {
-    background: Highlight;
-    opacity: 1;
   }
 
   .row-order-option.is-active,
@@ -33,6 +22,39 @@
     background: Highlight;
     outline: 1px solid Highlight;
   }
+
+  .json-token-key,
+  .json-token-string,
+  .json-token-number,
+  .json-token-boolean,
+  .json-token-null,
+  .json-token-punctuation,
+  .tree-kind,
+  .kind-string,
+  .kind-integer,
+  .kind-number,
+  .kind-boolean,
+  .kind-null,
+  .data-grid-cell .cell-text[data-json-kind],
+  .data-grid-cell.is-active-cell .json-token-key,
+  .data-grid-cell.is-active-cell .json-token-string,
+  .data-grid-cell.is-active-cell .json-token-number,
+  .data-grid-cell.is-active-cell .json-token-boolean,
+  .data-grid-cell.is-active-cell .json-token-null,
+  .data-grid-cell.is-active-cell .json-token-punctuation,
+  .data-grid-cell.is-active-cell .cell-text[data-json-kind] {
+    color: CanvasText;
+  }
+
+  .data-grid-row.is-selected .json-token-key,
+  .data-grid-row.is-selected .json-token-string,
+  .data-grid-row.is-selected .json-token-number,
+  .data-grid-row.is-selected .json-token-boolean,
+  .data-grid-row.is-selected .json-token-null,
+  .data-grid-row.is-selected .json-token-punctuation,
+  .data-grid-row.is-selected .cell-text[data-json-kind] {
+    color: HighlightText;
+  }
 }
 
 @keyframes spin {
@@ -45,7 +67,8 @@
 
 /* The App measures the workspace container (not the viewport) before it
  * publishes data-detail-layout. Keep the responsive drawer rules on that
- * marker so a narrow host pane cannot drift from the modal/focus semantics. */
+ * marker so narrow overlay geometry follows the actual host pane width.
+ * The record Inspector remains non-modal in both layouts. */
 .workspace[data-detail-layout='overlay'].has-drawer {
   grid-template-columns: minmax(0, 1fr);
 }
@@ -84,10 +107,6 @@
   .workspace-header-primary > .workspace-tabs button {
     min-width: 68px;
     padding-inline: 8px;
-  }
-
-  .workspace-header-primary > .workspace-tabs {
-    scrollbar-color: var(--vscode-scrollbarSlider-background) transparent;
   }
 
   .profile-suggestion,
@@ -181,7 +200,7 @@
 
 @container workspace (max-width: 520px) {
   .workspace-header-primary > .workspace-tabs {
-    flex-basis: calc(100% - 34px);
+    flex-basis: calc(100% - 68px);
   }
 
   .workspace-header-primary > .workspace-controls {

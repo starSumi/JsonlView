@@ -1,6 +1,10 @@
 import { useEffect, type RefObject } from 'react';
 
-const menus = new Map<HTMLDetailsElement, number>();
+interface MenuRegistration {
+  order: number;
+  readonly restoreFocus: (() => void) | undefined;
+}
+const menus = new Map<HTMLDetailsElement, MenuRegistration>();
 let openSequence = 0;
 
 function dismissOutside(event: Event): void {
@@ -17,7 +21,7 @@ function dismissOutside(event: Event): void {
 }
 
 function dismissOnEscape(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || event.keyCode === 229) {
     return;
   }
   if (typeof Element !== 'undefined'
@@ -34,7 +38,7 @@ function dismissOnEscape(event: KeyboardEvent): void {
   event.preventDefault();
   event.stopPropagation();
   let focusMenu = openMenus.find(([menu]) => menu.contains(document.activeElement))?.[0]
-    ?? openMenus.sort((left, right) => right[1] - left[1])[0]?.[0];
+    ?? openMenus.sort((left, right) => right[1].order - left[1].order)[0]?.[0];
   for (const [menu] of openMenus) {
     // The outer summary remains visible after the entire nested chain closes.
     if (focusMenu && menu.contains(focusMenu)) {
@@ -42,13 +46,16 @@ function dismissOnEscape(event: KeyboardEvent): void {
     }
     menu.open = false;
   }
-  focusMenu?.querySelector<HTMLElement>(':scope > summary')?.focus();
+  const restoreFocus = focusMenu && menus.get(focusMenu)?.restoreFocus;
+  if (restoreFocus) restoreFocus();
+  else focusMenu?.querySelector<HTMLElement>(':scope > summary')?.focus();
 }
 
-function registerMenu(menu: HTMLDetailsElement): () => void {
+function registerMenu(menu: HTMLDetailsElement, restoreFocus: (() => void) | undefined): () => void {
+  const registration = { order: menu.open ? ++openSequence : 0, restoreFocus };
   const onToggle = (): void => {
     if (menu.open) {
-      menus.set(menu, ++openSequence);
+      registration.order = ++openSequence;
       for (const other of menus.keys()) {
         if (other.open && !menu.contains(other) && !other.contains(menu)) {
           other.open = false;
@@ -62,7 +69,7 @@ function registerMenu(menu: HTMLDetailsElement): () => void {
     document.addEventListener('focusin', dismissOutside, true);
     document.addEventListener('keydown', dismissOnEscape, true);
   }
-  menus.set(menu, menu.open ? ++openSequence : 0);
+  menus.set(menu, registration);
   menu.addEventListener('toggle', onToggle);
 
   return () => {
@@ -76,9 +83,9 @@ function registerMenu(menu: HTMLDetailsElement): () => void {
   };
 }
 
-export function useLightDismiss(ref: RefObject<HTMLDetailsElement | null>): void {
+export function useLightDismiss(ref: RefObject<HTMLDetailsElement | null>, restoreFocus?: () => void): void {
   useEffect(() => {
     const menu = ref.current;
-    return menu ? registerMenu(menu) : undefined;
-  }, [ref]);
+    return menu ? registerMenu(menu, restoreFocus) : undefined;
+  }, [ref, restoreFocus]);
 }

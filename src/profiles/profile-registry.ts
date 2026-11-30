@@ -5,6 +5,7 @@ import { CodexExecProfile } from './codex-exec-profile';
 import { CodexRolloutProfile } from './codex-profile';
 import { CodexTraceProfile } from './codex-trace-profile';
 import { correlateBatch } from './correlation';
+import { DatasetProfile } from './dataset-profile';
 import { GenericAgentEventsProfile } from './generic-agent-profile';
 import { GENERIC_PROFILE_ID, GenericProfile } from './generic-profile';
 import { KimiCodeProfile } from './kimi-profile';
@@ -56,6 +57,7 @@ export class AgentProfileRegistry {
       this.register(new OpenTelemetryProfile());
       this.register(new SoftwareEngineeringAgentProfile());
       this.register(new StructuredApplicationLogProfile());
+      this.register(new DatasetProfile());
     }
   }
 

@@ -1,0 +1,25 @@
+/* Visual range focus never filters, reorders or changes a virtual row's geometry. */
+.data-grid-row[data-waterfall-focus="outside"] .data-grid-cell {
+  color: var(--vscode-descriptionForeground);
+}
+.data-grid-row[data-waterfall-focus="inside"]::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  background: var(--vscode-focusBorder);
+  content: '';
+  pointer-events: none;
+}
+.data-grid-row[data-waterfall-focus="unknown"]::before {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 2px;
+  border-left: 1px dashed var(--vscode-descriptionForeground);
+  content: '';
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .data-grid-row[data-waterfall-focus="inside"]::before { background: Highlight; }
+  .data-grid-row[data-waterfall-focus="unknown"]::before { border-color: CanvasText; }
+  .data-grid-row[data-waterfall-focus="outside"] .data-grid-cell { color: GrayText; }
+}

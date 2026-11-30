@@ -13,7 +13,7 @@ const childPath = (path: FieldPath, value: string | number): FieldPath => ({
 });
 
 /** A UTF-16 cap that never introduces a split surrogate or forwards malformed Unicode. */
-function boundedText(value: string, limit: number): string {
+export function boundedText(value: string, limit: number): string {
   let text = value.slice(0, limit);
   if (text.length < value.length && /[\uD800-\uDBFF]$/.test(text)) text = text.slice(0, -1);
   return text.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');

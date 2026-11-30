@@ -57,7 +57,7 @@ export function ColumnChooser(props: ColumnChooserProps): React.JSX.Element {
       <Columns3 size={15} aria-hidden /><span className="query-tool-label">Columns</span>
       {selectedTypes ? <span className="query-tool-count" aria-hidden="true">({selectedTypes})</span> : null}
     </summary>
-    <div className="columns-popover column-chooser" data-popover-width="320" data-popover-height="480">
+    <div className="columns-popover column-chooser jv-scroll-popover" data-popover-width="320" data-popover-height="480">
       <strong>Columns and row types</strong>
       <small>Column checkboxes change the display. Match row values filters records independently.</small>
       {props.rowTypes ? <small>Choose row values from one field at a time. Values within that field match any selected value.</small> : null}

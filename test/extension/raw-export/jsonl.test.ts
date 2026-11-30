@@ -7,7 +7,6 @@ import {
   RAW_JSONL_EXPORT_RECEIPT_SCHEMA,
   RawJsonlExportError,
   exportRawJsonl,
-  nodeRawJsonlExportFileSystem,
   type RawJsonlAuthorizedSource,
   type RawJsonlExportDependencies,
   type RawJsonlExportFileHandle,
@@ -147,6 +146,24 @@ function fakeSource(
 }
 
 describe('raw JSONL export', () => {
+  it('reserves before exclusive creation and records the created identity before the first byte', async () => {
+    const fs = new FakeFileSystem();
+    const bytes = new TextEncoder().encode('{"exact":true}\r\n');
+    const source = fakeSource(fs, bytes);
+    const order: string[] = [];
+    const result = await exportRawJsonl({ source: source.snapshot, destinationPath: outputPath }, dependencies(source, {
+      fileSystem: fs, createTemporaryId: () => 'ordered', retainPreparedTemporary: true,
+      async onBeforeCreate({ temporaryPath }) { order.push('reserved'); expect(fs.files.has(temporaryPath)).toBe(false); },
+      async onCreated({ temporaryPath, identity }) {
+        order.push('identified'); expect(fs.files.get(temporaryPath)?.bytes).toHaveLength(0);
+        expect(identity.inode).not.toBe('0');
+      },
+      async onPrepared() { order.push('prepared'); },
+    }));
+    expect(result.status).toBe('committed');
+    expect(order).toEqual(['reserved', 'identified', 'prepared']);
+    expect(fs.files.get(outputPath)?.bytes).toEqual(bytes);
+  });
   it('copies exact physical bytes and returns a verified SHA-256 receipt', async () => {
     const fs = new FakeFileSystem();
     const bytes = new TextEncoder().encode('{"x":1}\r\n{"x":2}\n{"x":3}');

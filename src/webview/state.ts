@@ -23,15 +23,20 @@ import { analysisIntentEquals } from '@shared/analysis-intent';
 import { normalizeSortOffset, normalizeSortOffsetHistory, normalizeSortPage } from './paging';
 import { DEFAULT_DETAIL_WIDTH } from '@features/detail-splitter';
 import { snapshotIdentityChanged } from './snapshot-identity';
+import { canReadSnapshot, nextInvalidationReason } from './source-invalidation';
+export { canReadSnapshot, nextInvalidationReason } from './source-invalidation';
+import { sameRecordRef as samePhysicalRecord } from './record-identity';
 import type { RowTypeSelection } from '@features/record-query/query-selection';
 import { columnsAfterProfileChange } from '@features/record-query/model';
 import { reconcileProfileQueryState } from '@features/record-query/profile-query-state';
-import type { RequestKind, RequestState } from './shared/request-state';
+import { acceptRowsIdentity, type AcceptedRowsIdentity } from '@features/record-query/accepted-page';
+import { completeRequest, type RequestKind, type RequestState } from './shared/request-state';
 export type { RequestKind, RequestState } from './shared/request-state';
 
 export type WorkspaceTab = 'table' | 'timeline' | 'schema' | 'problems' | 'insights';
 export type DetailTab = 'tree' | 'raw' | 'derived' | 'bytes' | 'lineage';
 export type ViewportMode = 'following' | 'reading';
+export type QueryMode = 'text' | 'template';
 export type WorkspacePhase = 'booting' | 'loading' | 'ready' | 'invalidated' | 'degraded' | 'error';
 interface RebuildDetailIntent {
   documentId: string;
@@ -50,6 +55,8 @@ export interface WorkspaceState {
   phase: WorkspacePhase;
   summary?: DocumentSummary | undefined;
   rows: RowProjection[];
+  acceptedRowsRevision: number;
+  acceptedRowsIdentity?: AcceptedRowsIdentity | undefined;
   columns: ColumnSpec[];
   page?: Pick<RowPage, 'anchorOrdinal' | 'hasBefore' | 'hasAfter' | 'sort' | 'sortOffset' | 'sortNextOffset' | 'matchedRecords' | 'scan' | 'projection'> | undefined;
   /** Profile under which the retained result page was accepted. */
@@ -78,6 +85,7 @@ export interface WorkspaceState {
   detailTab: DetailTab;
   detailWidth: number;
   query: string;
+  queryMode: QueryMode;
   filter?: RowFilter | undefined;
   filters: RowFilter[];
   rowTypes?: RowTypeSelection | undefined;
@@ -110,19 +118,6 @@ export interface WorkspaceState {
   sourceRegistration?: SourceRegistrationFactsV1 | undefined;
 }
 
-export function canReadSnapshot(reason: WorkspaceState['invalidationReason']): boolean {
-  return reason === undefined || reason === 'append';
-}
-
-export function nextInvalidationReason(
-  current: WorkspaceState['invalidationReason'],
-  observed: NonNullable<WorkspaceState['invalidationReason']>,
-): NonNullable<WorkspaceState['invalidationReason']> {
-  return observed === 'append' && (current === 'truncate' || current === 'replace' || current === 'delete')
-    ? current
-    : observed;
-}
-
 export function shouldCloseDetailOnEscape(
   key: string,
   state: Pick<WorkspaceState, 'detailOpen'>,
@@ -130,7 +125,7 @@ export function shouldCloseDetailOnEscape(
   return key === 'Escape' && state.detailOpen;
 }
 
-export interface PersistedWorkspaceState {
+export type PersistedWorkspaceState = import('@features/app-shell/left-pane-width').PersistedStudioLayoutState & {
   /** UI handoff only; Host authorization remains authoritative and must be read back. */
   navigatorBridgeState?: 'disabled' | 'authorization-required' | 'authorized' | 'cancelled' | 'failed';
   /** Accept the retired workspace tab only to migrate old persisted state. */
@@ -139,6 +134,7 @@ export interface PersistedWorkspaceState {
   detailTab?: DetailTab;
   detailWidth?: number;
   query?: string;
+  queryMode?: QueryMode;
   filter?: RowFilter | undefined;
   filters?: RowFilter[];
   rowTypes?: RowTypeSelection | undefined;
@@ -153,7 +149,7 @@ export interface PersistedWorkspaceState {
   columnVisibility?: Record<string, boolean>;
   columnWidths?: Record<string, number>;
   columnOrder?: string[];
-}
+};
 
 export type WorkspaceAction =
   | { type: 'REQUEST_SENT'; request: RequestState }
@@ -167,7 +163,7 @@ export type WorkspaceAction =
   | { type: 'SET_ANALYSIS_INTENT'; intent: AnalysisIntentV1 }
   | { type: 'SET_DETAIL_TAB'; tab: DetailTab }
   | { type: 'SET_DETAIL_WIDTH'; width: number }
-  | { type: 'SET_QUERY'; query: string }
+  | { type: 'SET_QUERY'; query: string; queryMode?: QueryMode }
   | { type: 'SET_FILTER'; filter?: RowFilter | undefined }
   | { type: 'SET_FILTERS'; filters: RowFilter[] }
   | { type: 'SET_ROW_TYPES'; rowTypes?: RowTypeSelection | undefined }
@@ -182,7 +178,7 @@ export type WorkspaceAction =
   | { type: 'SET_COLUMN_WIDTH'; columnId: string; width?: number | undefined }
   | { type: 'SET_COLUMN_ORDER'; order: string[] }
   | { type: 'SELECT_ROW'; ref?: RecordRef; ordinal?: string }
-  | { type: 'CLOSE_DETAIL' }
+  | { type: 'CLOSE_DETAIL' | 'HIDE_DETAIL' }
   | { type: 'DISMISS_ERROR' };
 
 export function createInitialState(restored?: PersistedWorkspaceState, pageSize = 100): WorkspaceState {
@@ -198,6 +194,7 @@ export function createInitialState(restored?: PersistedWorkspaceState, pageSize 
   return {
     phase: 'booting',
     rows: [],
+    acceptedRowsRevision: 0,
     columns: [],
     schema: [],
     schemaTotal: 0,
@@ -212,6 +209,7 @@ export function createInitialState(restored?: PersistedWorkspaceState, pageSize 
     detailTab: restored?.detailTab ?? 'tree',
     detailWidth: restored?.detailWidth ?? DEFAULT_DETAIL_WIDTH,
     query: restored?.query ?? '',
+    queryMode: restored?.queryMode === 'template' ? 'template' : 'text',
     filter: filters[0],
     filters,
     rowTypes: restored?.rowTypes,
@@ -239,19 +237,6 @@ export function createInitialState(restored?: PersistedWorkspaceState, pageSize 
     columnOrder: restored?.columnOrder ?? [],
     pending: {},
   };
-}
-
-function completeRequest(
-  pending: WorkspaceState['pending'],
-  requestId: string,
-): WorkspaceState['pending'] {
-  const next = { ...pending };
-  for (const kind of Object.keys(next) as RequestKind[]) {
-    if (next[kind]?.id === requestId) {
-      delete next[kind];
-    }
-  }
-  return next;
 }
 
 function reconcileVisibility(
@@ -289,23 +274,25 @@ function sameRebuildRecord(left: RecordRef, right: RecordRef): boolean {
     && left.delimiterByteLength === right.delimiterByteLength;
 }
 
-function samePhysicalRecord(left: RecordRef, right: RecordRef): boolean {
-  return left.generation === right.generation
-    && left.ordinal === right.ordinal
-    && left.byteStart === right.byteStart
-    && left.byteEndExclusive === right.byteEndExclusive
-    && left.contentByteLength === right.contentByteLength
-    && left.delimiterByteLength === right.delimiterByteLength;
-}
-
 function receiveMessage(state: WorkspaceState, message: ExtensionMessage): WorkspaceState {
   const pending = completeRequest(state.pending, message.requestId);
   switch (message.type) {
+    case 'MATERIAL_RESULT':
+    case 'WATERFALL_PREFERENCE':
+    case 'SESSIONS_RESULT': return { ...state, pending };
+    case 'OPERATIONS_CONFIGURATION':
+    case 'STUDIO_MCP_RESULT': return { ...state, pending };
+    case 'OPEN_STUDIO_MCP': return state;
+    case 'STUDIO_MCP_CHANGED': return state;
+    case 'SESSIONS_CHANGED': return state;
+    case 'MATERIAL_CONTEXT': return state;
+    case 'STUDIO_INTAKE_RESULT': return { ...state, pending };
     case 'LINEAGE_LOOKUP_RESULT': return { ...state, pending };
     case 'GRAPH':
     case 'GRAPH_REVEAL_RESULT': return { ...state, pending };
     case 'PREVIEW_STATUS':
-    case 'NAVIGATOR_VISIBILITY': return state;
+    case 'NAVIGATOR_VISIBILITY':
+    case 'OPEN_EMBEDDED_SESSIONS': case 'OPEN_NATIVE_DOCUMENT': return state;
     case 'OPENED': {
       if (state.summary !== undefined
         && !snapshotIdentityChanged(state.summary.snapshot, message.payload.snapshot)
@@ -332,34 +319,38 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         && state.detailOpen && state.detailStale === true && state.detail !== undefined
         && state.rebuildDetail !== undefined;
       const preserveRecoveryViewport = preserveFollowViewport || preserveTransientViewport || preserveOngoingRecovery;
+      const resetViewport = snapshotChanged && !preserveRecoveryViewport;
       // Follow adoption changes the generation but keeps the same physical
       // file. Seed the existing rebuild intents so the viewport and drawer
       // remain mounted while the new page is queried, then let App's existing
       // stale-detail effect hydrate the selected record against that generation.
-      const recoveryRecordRef = preserveFollowViewport
-        ? state.rebuildDetail?.ref ?? state.selectedRef ?? state.detail?.ref
-          ?? state.rows.find((row) => row.ref.ordinal === state.selectedOrdinal)?.ref
-        : preserveTransientViewport ? state.detail?.ref
-        : preserveOngoingRecovery ? state.rebuildDetail?.ref
-        : undefined;
+      let recoveryRecordRef: WorkspaceState['selectedRef'];
+      if (preserveFollowViewport) {
+        recoveryRecordRef = state.rebuildDetail?.ref ?? state.selectedRef ?? state.detail?.ref
+          ?? state.rows.find((row) => row.ref.ordinal === state.selectedOrdinal)?.ref;
+      } else if (preserveTransientViewport) {
+        recoveryRecordRef = state.detail?.ref;
+      } else if (preserveOngoingRecovery) {
+        recoveryRecordRef = state.rebuildDetail?.ref;
+      }
       const recoverySelectionCompatible = recoveryRecordRef === undefined
         || state.rebuildSelection === undefined
         || sameRebuildRecord(state.rebuildSelection.ref, recoveryRecordRef);
-      const preserveRecoveryRecord = recoveryRecordRef !== undefined
-        && state.selectedOrdinal !== undefined
+      const recoveryRecord = state.selectedOrdinal !== undefined
         && recoverySelectionCompatible
-        && sameDocument;
+        && sameDocument ? recoveryRecordRef : undefined;
+      const preserveRecoveryRecord = recoveryRecord !== undefined;
       const recoverySelection = preserveRecoveryRecord && state.summary !== undefined
         ? {
             documentId: state.summary.snapshot.documentId,
             generation: message.payload.snapshot.generation,
-            ref: { ...recoveryRecordRef, generation: message.payload.snapshot.generation },
+            ref: { ...recoveryRecord, generation: message.payload.snapshot.generation },
           } satisfies RebuildDetailIntent
         : undefined;
       const recoveryDetail = preserveRecoveryRecord && state.detailOpen && state.detail !== undefined
         ? recoverySelection
         : undefined;
-      const preserveRebuildDetail = snapshotChanged && !preserveRecoveryViewport
+      const preserveRebuildDetail = resetViewport
         && state.rebuildDetail !== undefined
         && state.pending.rebuild !== undefined
         && state.rebuildDetail.documentId === message.payload.snapshot.documentId;
@@ -370,13 +361,18 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
             ref: { ...state.rebuildDetail.ref, generation: message.payload.snapshot.generation },
           } satisfies RebuildDetailIntent
         : undefined;
-      const selectedRef = preserveRebuildDetail
-        ? reboundRebuildDetail?.ref
-        : preserveRecoveryRecord
-          ? recoverySelection?.ref
-          : snapshotChanged && !preserveRecoveryViewport
-            ? undefined
-            : state.selectedRef;
+      let selectedRef = state.selectedRef;
+      let selectedOrdinal = state.selectedOrdinal;
+      if (preserveRebuildDetail) {
+        selectedRef = reboundRebuildDetail?.ref;
+        selectedOrdinal = state.rebuildDetail?.ref.ordinal;
+      } else if (preserveRecoveryRecord) {
+        selectedRef = recoverySelection?.ref;
+      } else if (resetViewport) {
+        selectedRef = undefined;
+        selectedOrdinal = state.rebuildSelection?.documentId === message.payload.snapshot.documentId
+          ? state.rebuildSelection.ref.ordinal : undefined;
+      }
       const keepActivity = sameDocument && safeRecovery;
       const latestSeq = keepActivity && BigInt(state.latestSeq) > BigInt(message.payload.indexedRecords)
         ? state.latestSeq : message.payload.indexedRecords;
@@ -388,19 +384,12 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         latestSeq,
         seenSeq,
         unseenActivity: BigInt(latestSeq) > BigInt(seenSeq),
-        rows: snapshotChanged && !preserveRecoveryViewport ? [] : state.rows,
-        columns: snapshotChanged && !preserveRecoveryViewport ? [] : state.columns,
-        page: snapshotChanged && !preserveRecoveryViewport ? undefined : state.page,
-        pageProjectionProfileId: snapshotChanged && !preserveRecoveryViewport
-          ? undefined : state.pageProjectionProfileId,
+        rows: resetViewport ? [] : state.rows,
+        columns: resetViewport ? [] : state.columns,
+        page: resetViewport ? undefined : state.page,
+        pageProjectionProfileId: resetViewport ? undefined : state.pageProjectionProfileId,
         problems: snapshotChanged ? undefined : state.problems,
-        selectedOrdinal: preserveRebuildDetail
-          ? state.rebuildDetail?.ref.ordinal
-          : snapshotChanged && !preserveRecoveryViewport && state.rebuildSelection !== undefined
-            && state.rebuildSelection.documentId === message.payload.snapshot.documentId
-            ? state.rebuildSelection.ref.ordinal
-          : preserveRecoveryRecord ? state.selectedOrdinal
-          : snapshotChanged && !preserveRecoveryViewport ? undefined : state.selectedOrdinal,
+        selectedOrdinal,
         selectedRef,
         detail: preserveRebuildDetail || preserveRecoveryRecord ? state.detail : snapshotChanged ? undefined : state.detail,
         detailOpen: snapshotChanged
@@ -415,7 +404,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         pending: snapshotChanged ? {} : pending,
         invalidationReason: undefined,
         blockedDetailOrdinal: undefined,
-        rebuildSelection: !snapshotChanged ? state.rebuildSelection : preserveRebuildDetail || (snapshotChanged && !preserveRecoveryViewport
+        rebuildSelection: !snapshotChanged ? state.rebuildSelection : preserveRebuildDetail || (resetViewport
           && state.rebuildSelection?.documentId === message.payload.snapshot.documentId)
           ? state.rebuildSelection : recoverySelection,
         rebuildDetail: !snapshotChanged ? state.rebuildDetail : reboundRebuildDetail ?? recoveryDetail,
@@ -424,7 +413,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
       };
     }
     case 'ROWS': {
-      if (!canReadSnapshot(state.invalidationReason)) return { ...state, pending };
+      if (!canReadSnapshot(state.invalidationReason) || state.acceptedRowsRevision >= Number.MAX_SAFE_INTEGER) return { ...state, pending };
       const retainedRebuildRow = state.rebuildSelection === undefined ? undefined : message.payload.rows.find(
         (row) => sameRebuildRecord(row.ref, state.rebuildSelection!.ref),
       );
@@ -464,6 +453,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
           ? 'invalidated'
           : state.summary?.indexingComplete === false ? 'loading' : 'ready',
         rows: message.payload.rows,
+        ...acceptRowsIdentity(state, message),
         columns: message.payload.columns,
         page: {
           anchorOrdinal: message.payload.anchorOrdinal,
@@ -793,7 +783,7 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
     case 'SET_DETAIL_WIDTH':
       return { ...state, detailWidth: action.width };
     case 'SET_QUERY':
-      return { ...state, query: action.query, sortOffset: '0', sortOffsetHistory: [], sortPage: '1',
+      return { ...state, query: action.query, queryMode: action.queryMode ?? 'text', sortOffset: '0', sortOffsetHistory: [], sortPage: '1',
         insights: undefined, analysisIntent: undefined, analysisIntentRevision: state.analysisIntentRevision + 1 };
     case 'SET_FILTER':
       return { ...state, filter: action.filter, filters: action.filter === undefined ? [] : [action.filter],
@@ -896,16 +886,16 @@ export function workspaceReducer(state: WorkspaceState, action: WorkspaceAction)
           : undefined,
       };
     }
-    case 'CLOSE_DETAIL':
+    case 'HIDE_DETAIL': case 'CLOSE_DETAIL':
       return {
         ...state,
-        detail: undefined,
+        detail: action.type === 'HIDE_DETAIL' ? state.detail : undefined,
         detailOpen: false,
         detailFollow: false,
-        blockedDetailOrdinal: undefined,
+        blockedDetailOrdinal: action.type === 'HIDE_DETAIL' ? state.blockedDetailOrdinal : undefined,
         rebuildSelection: undefined,
         rebuildDetail: undefined,
-        detailStale: false,
+        detailStale: action.type === 'HIDE_DETAIL' ? state.detailStale : false,
       };
     case 'DISMISS_ERROR':
       if (state.invalidationReason !== undefined) {
@@ -941,6 +931,7 @@ export function toPersistedState(state: WorkspaceState): PersistedWorkspaceState
     detailTab: state.detailTab,
     detailWidth: state.detailWidth,
     query: state.query,
+    queryMode: state.queryMode,
     ...(state.filter === undefined ? {} : { filter: state.filter }),
     filters: state.filters,
     ...(state.rowTypes === undefined ? {} : { rowTypes: state.rowTypes }),

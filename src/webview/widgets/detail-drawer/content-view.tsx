@@ -233,7 +233,7 @@ function MarkdownCodeBlock({ language, source }: MarkdownCode): React.JSX.Elemen
   if (json !== undefined) {
     const bounded = stringifyJsonBounded(json, { maxChars: 256 * 1024, maxNodes: 10_000, maxDepth: 32, maxChildren: 1_000 });
     body = (
-      <div className="content-json-block">
+      <div className="content-json-block jv-scroll-pane">
         {bounded.truncated ? <div className="content-budget-notice" role="status">Embedded JSON is bounded for display.</div> : null}
         <JsonCode source={bounded.text} ariaLabel={`${label} JSON`} {...(wrap ? { className: 'json-wrap' } : {})} collapsible />
       </div>
@@ -281,7 +281,7 @@ function MarkdownView({ source }: { source: string }): React.JSX.Element {
         }
         if (block.kind === 'rule') return <hr key={blockKey} />;
         if (block.kind === 'table') return (
-          <div className="content-table-wrap" key={blockKey}>
+          <div className="content-table-wrap jv-scroll-pane" key={blockKey}>
             <table className="content-table"><thead><tr>{block.header.map((cell, cellIndex) => <th key={childKey('head', cell)}>{renderInline(cell, `table-head:${index}:${cellIndex}`)}</th>)}</tr></thead><tbody>{block.rows.map((row, rowIndex) => <tr key={childKey('row', row.join('|'))}>{block.header.map((_, cellIndex) => <td key={childKey('cell', row[cellIndex] ?? '')}>{renderInline(row[cellIndex] ?? '', `table:${index}:${rowIndex}:${cellIndex}`)}</td>)}</tr>)}</tbody></table>
           </div>
         );
@@ -310,7 +310,7 @@ function jsonPresentation(source: string): React.JSX.Element | undefined {
   const value = parseJsonObjectOrArray(source);
   if (value === undefined) return undefined;
   const bounded = stringifyJsonBounded(value, { maxChars: 256 * 1024, maxNodes: 10_000, maxDepth: 32, maxChildren: 1_000 });
-  return <div className="content-json-block">{bounded.truncated ? <div className="content-budget-notice" role="status">Embedded JSON is bounded for display.</div> : null}<JsonCode source={bounded.text} ariaLabel="Embedded JSON" collapsible /></div>;
+  return <div className="content-json-block jv-scroll-pane">{bounded.truncated ? <div className="content-budget-notice" role="status">Embedded JSON is bounded for display.</div> : null}<JsonCode source={bounded.text} ariaLabel="Embedded JSON" collapsible /></div>;
 }
 
 function autoPresentation(source: string): React.JSX.Element {
@@ -376,7 +376,7 @@ export function ContentView({ text, truncated = false, ariaLabel = 'Event conten
       </div>
       {truncated ? <div className="content-budget-notice" role="status">Preview limited to 8,000 characters. Choose Show full to inspect the complete field.</div> : null}
       {analysisTruncated ? <div className="content-budget-notice" role="status">Rendering is limited to the first {richTextLimit.toLocaleString()} characters; use Raw or Copy for the complete value.</div> : null}
-      <div className="content-body">{body}</div>
+      <div className="content-body jv-scroll-pane">{body}</div>
     </section>
   );
 }

@@ -18,6 +18,12 @@ security boundaries, and reliability gates. It must remain readable from a
 clean product checkout without access to a developer machine or an evidence
 workspace.
 
+Navigator keybinding migration is defined by the
+[navigation compatibility amendment in ADR-092](decisions/092-sessions-spa-and-activitybar-lifecycle.md#navigation-compatibility-superseding-amendment):
+17 deprecated entry IDs open Agent Sessions without repeating their previous
+actions. Disable and stale-data handlers are retired; select the current source,
+session or collection in the SPA before acting.
+
 ## Ownership
 
 The Detail Drawer Lineage view and its current-result-page coverage contract
@@ -31,7 +37,8 @@ that record does not describe an active workspace Graph tab.
  - `security/` contains the threat model and security control map.
  - `operations/` contains the stable incident-response and postmortem policy;
    incident instances and raw evidence remain external.
-- `assets/` contains reviewed public screenshots used by the README.
+- `assets/` contains reviewed public screenshots and attributed demonstration
+  excerpts linked from product documentation.
 - Root documents cover format boundaries, the roadmap, and publication flow.
 
 An external validation workspace owns synthetic fixtures, benchmark records,
@@ -47,7 +54,10 @@ Use the documentation by intent before opening a decision record:
   [A Real Use Path](../README.md#a-real-use-path) in the repository README.
 - **How-to guides** give steps for a concrete task: use the [Marketplace publication
   guide](marketplace-publishing.md) for a read-only plan or manual handoff, and the
-  [promotion runbook](promotion-runbook.md) for the release sequence.
+  [promotion runbook](promotion-runbook.md) for the release sequence. The
+  [steel-energy guide](showcase-steel-energy.md) provides a reviewed JSONL
+  dataset specimen and distinguishes local candidate implementation from
+  pending combined runtime checks, current-host capture and publication.
 - **Reference** documents state stable formats, protocol fields, limits, and
   commands; begin with [format and profile boundaries](format-and-profile-boundaries.md),
   [metadata governance](metadata/README.md), or the applicable reference document.
@@ -90,6 +100,15 @@ These domain links provide progressive disclosure; they do not reclassify or dup
 
 ## Design baselines
 
+- [V3 Unified Studio](designs/v3-unified-studio.md) and proposed
+  [ADR-088](decisions/088-v3-studio-host-and-material-boundaries.md) define the
+  40px/272px direction, isolated material/HostRuntime first slices and later
+  persistence, transport and standalone gates. They distinguish actual,
+  proposed and deferred behavior; architecture/runtime acceptance is pending.
+- [AppShell v0.3.0 milestone](designs/app-shell-milestone.md) plans the selected
+  command rail, drawers, Import guidance and durable material history from the
+  frozen studio baseline. Its [acceptance checklist](designs/app-shell-acceptance.md)
+  tracks implementation and installed-host validation; both remain proposed.
 - [Theme adaptation design](designs/theme-adaptation.md) records the accepted
   Neutral Contrast direction, Compact Focus density guidance for dark host
   themes, semantic VS Code token contract, and visual acceptance boundary.

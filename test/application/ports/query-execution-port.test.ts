@@ -1,3 +1,6 @@
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import {
   createQueryExecutionRequestV1,
@@ -10,6 +13,7 @@ import {
 } from '../../../src/application';
 import type { RecordPageRequest } from '../../../src/application';
 import type { RowPage } from '../../../src/shared/types';
+import { JsonlFileEngine } from '../../../src/engine';
 
 const source = {
   sourceId: 'source-1',
@@ -60,8 +64,62 @@ describe('QueryExecutionPort', () => {
       anchorOrdinal: '4',
       direction: 'forward',
       maxReturnedBytes: '536870912',
+      scanBudget: { deadlineEpochMs: query.dto.budget.deadlineEpochMs },
       predicate: { op: 'text_search', value: 'needle', caseSensitive: false },
     }, expect.any(AbortSignal));
+  });
+
+  it.each(['explicit', 'default'] as const)('enforces a %s deadline after a real scan starts without count or byte limits', async (deadlineKind) => {
+    const directory = await mkdtemp(join(tmpdir(), 'jsonl-view-port-deadline-'));
+    let engine: JsonlFileEngine | undefined;
+    let restoreClock: (() => void) | undefined;
+    try {
+      const path = join(directory, 'fixture.jsonl');
+      await writeFile(path, '{"ok":true}\n'.repeat(200));
+      engine = await JsonlFileEngine.open(path, { newlineScanner: 'off' });
+      const reader = engine;
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      restoreClock = () => clock.mockRestore();
+      const identity = { ...source, generation: reader.snapshot.generation };
+      const query = createQueryExecutionRequestV1(identity, 'deadline-after-start', {
+        limit: 10,
+        columns: [],
+        predicate: { op: 'compare', path: { tokens: [{ kind: 'key', value: 'ok' }] }, cmp: 'eq', value: false },
+        ...(deadlineKind === 'explicit' ? { scanBudget: { deadlineEpochMs: 2_000 } } : {}),
+      }, 1_000);
+      const deadline = query.dto.budget.deadlineEpochMs;
+      let hydrated = 0;
+      const getRows = vi.fn(async (options: RecordPageRequest, signal: AbortSignal) => reader.getRows({
+        ...options,
+        signal,
+        onHydrated: () => {
+          hydrated += 1;
+          clock.mockReturnValue(deadline);
+        },
+      }));
+      const port = new QueryExecutionPort(() => ({ identity, recordPage: { getRows } }));
+      const controller = new AbortController();
+
+      const result = await port.execute(query, controller.signal);
+
+      expect(getRows.mock.calls[0]?.[0].scanBudget).toEqual({ deadlineEpochMs: deadline });
+      expect(hydrated).toBe(1);
+      expect(controller.signal.aborted).toBe(false);
+      expect(result.settlement).toMatchObject({
+        status: 'truncated',
+        source: identity,
+        truncation: { reason: 'time_limit', nextOrdinal: '0' },
+      });
+      expect(result.target).toBe('record-page');
+      if (result.target === 'record-page') {
+        expect(result.page.rows).toEqual([]);
+        expect(result.page.scan).toMatchObject({ examinedRecords: '1', examinedBytes: '11', cursorOrdinal: '0' });
+      }
+    } finally {
+      restoreClock?.();
+      await engine?.dispose();
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 
   it('maps a portable scan truncation into a status-consistent settlement', async () => {
