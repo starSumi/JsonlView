@@ -102,7 +102,7 @@ test('protected delivery independently verifies isolated receipts against each h
     const target = getExtensionTarget(key);
     const local = plans[key].targets.localVsCode;
     const { extensionId, sha256 } = local.evidence;
-    const build = { extensionId, extensionVersion: version, sourceRevision: revision, sourceState: 'clean',
+    const build = { extensionId: 'fixture.shared-build-identity', extensionVersion: version, sourceRevision: revision, sourceState: 'clean',
       buildMode: 'production', manifestSha256: hash('execution identity') };
     const files = DISTRIBUTION_FILES.map((path) => ({ path, bytes: 1, sha256: hash(path) }));
     const bundle = { files, sha256: bundleInventoryDigest(files) };
@@ -118,9 +118,9 @@ test('protected delivery independently verifies isolated receipts against each h
     const receipt = { schema: 'jsonlview.isolated-vsix-reload.v2', profileScope: 'isolated-production-vsix', synthetic: true,
       activeWindowReloaded: true, syntheticFixturesUnchanged: true, cleanupPassed: true,
       host: { executableSha256: hash('host'), commit: revision, version: '1.143.1' },
-      candidate: { vsixSha256: sha256, buildExtensionId: extensionId, manifestSha256: build.manifestSha256,
+      candidate: { vsixSha256: sha256, buildExtensionId: build.extensionId, manifestSha256: build.manifestSha256,
         installed: { extensionId, version, bundles: Object.fromEntries(files.map((file) => [`dist/${file.path}`, file.sha256])) } },
-      window: { commandId: 'workbench.action.reloadWindow', targetBefore: 'window', targetAfter: 'window',
+      window: { commandId: 'workbench.action.reloadWindow', targetBefore: hash(key), targetAfter: hash(key),
         beforeEpoch: 1000, requestedAt: 2000, afterEpoch: 3000 },
       activation: { before: activation(1500), after: activation(3500) } };
     local.evidence.activeWindowReloaded = false;
@@ -138,9 +138,11 @@ test('protected delivery independently verifies isolated receipts against each h
     local.isolatedReload = evidence;
     await assert.rejects(delivery(changed), /marketplace.*isolated reload receipt/);
   }
-  const receipt = { ...original.receipt, window: { ...original.receipt.window, afterEpoch: 1000 } };
-  local.isolatedReload = { ...original, receipt, sha256: hash(JSON.stringify(receipt)) };
-  await assert.rejects(delivery(changed), /marketplace.*isolated reload receipt/);
+  for (const window of [{ afterEpoch: 1000 }, { targetBefore: 'raw-window', targetAfter: 'raw-window' }]) {
+    const receipt = { ...original.receipt, window: { ...original.receipt.window, ...window } };
+    local.isolatedReload = { ...original, receipt, sha256: hash(JSON.stringify(receipt)) };
+    await assert.rejects(delivery(changed), /marketplace.*isolated reload receipt/);
+  }
 });
 
 test('commissioning uses the exact official prepare attempt archive without rebuilding', async (context) => {

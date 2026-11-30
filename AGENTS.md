@@ -387,6 +387,8 @@ Use narrower gates when appropriate:
   for each hosted VSIX. An isolated reload receipt is verified again against
   that target's hosted preflight and manifest; it cannot replace installation
   evidence or turn an operator assertion into a verified reload.
+  Keep raw window identifiers out of dispatch inputs and exercise the protected
+  delivery verifier in the PR quality job as well as in the release workflow.
 - The optional real-DOM RecordTable smoke requires an explicit Chromium
   executable and an output directory outside this checkout:
   `node test/webview/record-table.dom-smoke.mjs <chromium-executable> <external-output-directory>`.

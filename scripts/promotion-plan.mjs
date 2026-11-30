@@ -2,7 +2,7 @@ import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { artifactDirectory } from './artifact-directory.mjs';
-import { isolatedReloadDigest, verifyIsolatedReload } from './isolated-reload-evidence.mjs';
+import { isolatedReloadDigest, prepareIsolatedReload } from './isolated-reload-evidence.mjs';
 import { isApprovedPublicLicense } from './license-policy.mjs';
 import { assertOutsideTree } from './path-boundary.mjs';
 import { getExtensionTarget, getReleaseTargets } from './release-targets.mjs';
@@ -206,7 +206,7 @@ export function buildPromotionPlan({ preflight, local, vsix, npm, reloadReceipt,
 
   const localInstalled = local?.vscode?.status === 'installed';
   const manifestReloaded = local?.vscode?.activeWindowReloaded === true;
-  const isolatedReload = reloadReceipt === undefined ? undefined : verifyIsolatedReload(reloadReceipt, preflightChecks.vsixCandidate, vsix);
+  const isolatedReload = reloadReceipt === undefined ? undefined : prepareIsolatedReload(reloadReceipt, preflightChecks.vsixCandidate, vsix);
   const reloadEvidence = isolatedReload?.status === 'verified' ? 'isolated-receipt'
     : isolatedReload?.status === 'rejected' ? 'missing'
       : manifestReloaded ? 'manifest' : localReloaded ? 'operator-asserted' : 'missing';

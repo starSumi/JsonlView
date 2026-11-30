@@ -115,8 +115,9 @@ manifests and candidates belong outside the product checkout.
    `reloadEvidence: "manifest"` with actual `activeWindowReloaded: true`, or
    `reloadEvidence: "isolated-receipt"` produced by adding
    `--reload-receipt <sanitized-v2-receipt.json>`. The latter keeps the
-   installer flag unchanged and carries the receipt and the SHA-256 of its
-   compact JSON in the approval envelope. The protected workflow verifies it
+   installer flag unchanged and replaces raw window IDs with per-receipt opaque
+   IDs before carrying the receipt and its compact JSON SHA-256 in the approval
+   envelope. The protected workflow verifies it
    again against the hosted preflight and VSIX manifest for that target.
    Without host readback for both targets, stop; do not edit an installer
    receipt or substitute an operator assertion.

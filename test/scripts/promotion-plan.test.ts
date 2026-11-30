@@ -76,8 +76,13 @@ describe('promotion plan', () => {
   it('accepts an independently recheckable isolated reload without changing the installer readback', () => {
     const input = isolatedFixture();
     const plan = buildPromotionPlan(input);
-    expect(plan.targets.localVsCode.isolatedReload).toMatchObject({ status: 'verified', schema: 'jsonlview.isolated-vsix-reload.v2',
-      profileScope: 'isolated-production-vsix', ...input.reloadReceipt });
+    const isolated = plan.targets.localVsCode.isolatedReload;
+    expect(isolated).toMatchObject({ status: 'verified', schema: 'jsonlview.isolated-vsix-reload.v2',
+      profileScope: 'isolated-production-vsix' });
+    expect(isolated.receipt.window.targetBefore).toMatch(/^[a-f0-9]{64}$/);
+    expect(isolated.receipt.window.targetAfter).toBe(isolated.receipt.window.targetBefore);
+    expect(isolated.receipt.window.targetBefore).not.toBe(input.reloadReceipt.receipt.window.targetBefore);
+    expect(isolated.sha256).toBe(createHash('sha256').update(JSON.stringify(isolated.receipt)).digest('hex'));
     expect(plan.targets.localVsCode.reloadEvidence).toBe('isolated-receipt');
     expect(plan.targets.localVsCode.evidence.activeWindowReloaded).toBe(false);
     expect(plan.readyForPromotion).toBe(true);

@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { compareBundleInventories } from './bundle-integrity.mjs';
 
@@ -13,7 +13,22 @@ export function isolatedReloadDigest(receipt) {
   return createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
 }
 
+export function prepareIsolatedReload(input, preflightVsix, vsix) {
+  const local = checkIsolatedReload(input, preflightVsix, vsix, /^[A-Za-z0-9._:-]{1,128}$/);
+  if (local.status !== 'verified') return local;
+  const salt = randomBytes(32);
+  const opaqueTarget = (target) => createHmac('sha256', salt).update(target).digest('hex');
+  const { window } = local.receipt;
+  const receipt = { ...local.receipt, window: { ...window,
+    targetBefore: opaqueTarget(window.targetBefore), targetAfter: opaqueTarget(window.targetAfter) } };
+  return { ...local, receipt, sha256: isolatedReloadDigest(receipt) };
+}
+
 export function verifyIsolatedReload(input, preflightVsix, vsix) {
+  return checkIsolatedReload(input, preflightVsix, vsix, sha256);
+}
+
+function checkIsolatedReload(input, preflightVsix, vsix, targetPattern) {
   const { receipt, sha256: receiptSha256 } = input ?? {};
   const reject = (reason) => ({ status: 'rejected', reason });
   if (!hasKeys(receipt, ['schema', 'profileScope', 'synthetic', 'activeWindowReloaded', 'syntheticFixturesUnchanged',
@@ -53,7 +68,7 @@ export function verifyIsolatedReload(input, preflightVsix, vsix) {
   }
 
   const { commandId, targetBefore, targetAfter, beforeEpoch, requestedAt, afterEpoch } = receipt.window ?? {};
-  if (commandId !== 'workbench.action.reloadWindow' || typeof targetBefore !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(targetBefore)
+  if (commandId !== 'workbench.action.reloadWindow' || typeof targetBefore !== 'string' || !targetPattern.test(targetBefore)
     || targetBefore !== targetAfter || ![beforeEpoch, requestedAt, afterEpoch].every(Number.isFinite)
     || !(beforeEpoch > 0 && beforeEpoch < requestedAt && requestedAt <= afterEpoch)) {
     return reject('window or renderer epochs');
