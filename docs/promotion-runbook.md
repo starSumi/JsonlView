@@ -110,12 +110,16 @@ manifests and candidates belong outside the product checkout.
    ```
 
    `--local-reloaded` remains available for read-only operator planning; it
-   cannot authorize protected publication. Both protected plans must record
-   `reloadEvidence: "manifest"` and an installed manifest with
-   `activeWindowReloaded: true` from actual active-window readback of those
-   exact VSIX bytes. The local-sync installer alone records `false` and is
-   insufficient. Without a host readback producer for both targets, stop;
-   do not edit an installer receipt or substitute an operator assertion.
+   cannot authorize protected publication. Each protected plan needs an
+   installed manifest and exact-target reload evidence: either
+   `reloadEvidence: "manifest"` with actual `activeWindowReloaded: true`, or
+   `reloadEvidence: "isolated-receipt"` produced by adding
+   `--reload-receipt <sanitized-v2-receipt.json>`. The latter keeps the
+   installer flag unchanged and carries the receipt and the SHA-256 of its
+   compact JSON in the approval envelope. The protected workflow verifies it
+   again against the hosted preflight and VSIX manifest for that target.
+   Without host readback for both targets, stop; do not edit an installer
+   receipt or substitute an operator assertion.
 6. Join the two green plans before any target is authorized. This proves they
    came from the same exact VSIX pair rather than two independently valid but
    incompatible pairs:

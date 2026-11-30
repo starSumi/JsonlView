@@ -1,18 +1,34 @@
+import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { compareBundleInventories } from './bundle-integrity.mjs';
 
 const schema = 'jsonlview.isolated-vsix-reload.v2';
 const profileScope = 'isolated-production-vsix';
 const sha256 = /^[0-9a-f]{64}$/;
+const timestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
+const hasKeys = (value, keys) => value != null && typeof value === 'object'
+  && Object.keys(value).length === keys.length && keys.every((key) => Object.hasOwn(value, key));
+
+export function isolatedReloadDigest(receipt) {
+  return createHash('sha256').update(JSON.stringify(receipt)).digest('hex');
+}
 
 export function verifyIsolatedReload(input, preflightVsix, vsix) {
   const { receipt, sha256: receiptSha256 } = input ?? {};
   const reject = (reason) => ({ status: 'rejected', reason });
-  if (typeof receiptSha256 !== 'string' || !sha256.test(receiptSha256)
+  if (!hasKeys(receipt, ['schema', 'profileScope', 'synthetic', 'activeWindowReloaded', 'syntheticFixturesUnchanged',
+    'cleanupPassed', 'host', 'candidate', 'window', 'activation'])
+    || !hasKeys(receipt.host, ['executableSha256', 'commit', 'version'])
+    || !hasKeys(receipt.candidate, ['vsixSha256', 'buildExtensionId', 'manifestSha256', 'installed'])
+    || !hasKeys(receipt.candidate.installed, ['extensionId', 'version', 'bundles'])
+    || !hasKeys(receipt.window, ['commandId', 'targetBefore', 'targetAfter', 'beforeEpoch', 'requestedAt', 'afterEpoch'])
+    || !hasKeys(receipt.activation, ['before', 'after'])
+    || typeof receiptSha256 !== 'string' || !sha256.test(receiptSha256)
     || receipt?.schema !== schema || receipt.profileScope !== profileScope || receipt.synthetic !== true
     || receipt.activeWindowReloaded !== true || receipt.syntheticFixturesUnchanged !== true || receipt.cleanupPassed !== true
     || typeof receipt.host?.executableSha256 !== 'string' || !sha256.test(receipt.host.executableSha256)
-    || !/^[0-9a-f]{40}$/.test(receipt.host.commit ?? '') || !/^\d+\.\d+\.\d+$/.test(receipt.host.version ?? '')) {
+    || typeof receipt.host.commit !== 'string' || !/^[0-9a-f]{40}$/.test(receipt.host.commit)
+    || typeof receipt.host.version !== 'string' || !/^\d+\.\d+\.\d+$/.test(receipt.host.version)) {
     return reject('schema, scope, host or completion checks');
   }
 
@@ -37,12 +53,16 @@ export function verifyIsolatedReload(input, preflightVsix, vsix) {
   }
 
   const { commandId, targetBefore, targetAfter, beforeEpoch, requestedAt, afterEpoch } = receipt.window ?? {};
-  if (commandId !== 'workbench.action.reloadWindow' || typeof targetBefore !== 'string' || targetBefore.length === 0
+  if (commandId !== 'workbench.action.reloadWindow' || typeof targetBefore !== 'string' || !/^[A-Za-z0-9._:-]{1,128}$/.test(targetBefore)
     || targetBefore !== targetAfter || ![beforeEpoch, requestedAt, afterEpoch].every(Number.isFinite)
     || !(beforeEpoch > 0 && beforeEpoch < requestedAt && requestedAt <= afterEpoch)) {
     return reject('window or renderer epochs');
   }
   const { before, after } = receipt.activation ?? {};
+  if (![before, after].every((activation) => hasKeys(activation, ['time', 'executionIdentity', 'runtimeIdentity'])
+    && typeof activation.time === 'string' && timestamp.test(activation.time))) {
+    return reject('activation shape or timestamp format');
+  }
   const beforeTime = Date.parse(before?.time);
   const afterTime = Date.parse(after?.time);
   if (!(beforeEpoch <= beforeTime && beforeTime < requestedAt && afterEpoch <= afterTime)) {
@@ -54,5 +74,6 @@ export function verifyIsolatedReload(input, preflightVsix, vsix) {
       return reject('production activation identities');
     }
   }
-  return { status: 'verified', schema, profileScope, sha256: receiptSha256 };
+  if (isolatedReloadDigest(receipt) !== receiptSha256) return reject('receipt digest');
+  return { status: 'verified', schema, profileScope, sha256: receiptSha256, receipt };
 }
