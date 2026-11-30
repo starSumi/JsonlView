@@ -383,6 +383,9 @@ Use narrower gates when appropriate:
   gate, including full coverage. The Windows package job preserves checkout
   line endings and runs its native checks, type checks, and paired VSIX
   preflights before retaining release artifacts.
+- Windows PR coverage and npm release checks resolve the runner temporary
+  directory to its native filesystem path before launching tests. The PR job
+  verifies coverage without uploading release artifacts or publishing packages.
 - Protected extension delivery requires local installation and reload evidence
   for each hosted VSIX. An isolated reload receipt is verified again against
   that target's hosted preflight and manifest; it cannot replace installation
