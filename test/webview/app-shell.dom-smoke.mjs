@@ -9,6 +9,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CdpClient } from '../../scripts/cdp-measurement-lifecycle.mjs';
+import { domSmokeClickPoint } from './dom-smoke-click-point.mjs';
 import { assertOutsideTree } from '../../scripts/path-boundary.mjs';
 import { createExecutionIdentity, createExecutionIdentityPlugin } from '../../scripts/execution-identity.mjs';
 
@@ -293,8 +294,7 @@ const evaluate = async (expression) => {
 const paint = () => evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
 const setViewport = async settings => { await client.send('Emulation.setDeviceMetricsOverride',settings); await paint(); };
 const click = async (selector) => {
-  const point = await evaluate(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if (!e) throw new Error('Missing click target');
-    const r=e.getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+  const point = await domSmokeClickPoint(client, selector);
   await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
   await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
 };
@@ -791,8 +791,7 @@ async function checkWorkspaceTabs() {
   await act(`window.bottomResourceRow=[...document.querySelectorAll('#studio-workspace-panel-collections [data-studio-resource-item]')].at(-1);
     window.bottomResourceRow.scrollIntoView({block:'end',behavior:'instant'});window.beforeMenuRequests=window.realAppReceipt.sent.length;`);await paint();
   const bottomMenuTrigger='#studio-workspace-panel-collections [data-studio-resource-item]:last-child summary';
-  const bottomMenuPoint=await evaluate(`(()=>{const r=document.querySelector(${JSON.stringify(bottomMenuTrigger)}).getBoundingClientRect();
-    return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+  const bottomMenuPoint=await domSmokeClickPoint(client, bottomMenuTrigger);
   await client.send('Input.dispatchMouseEvent',{type:'mouseMoved',...bottomMenuPoint});await paint();
   await click(bottomMenuTrigger);await paint();
   const bottomMenu = await evaluate(`(()=>{

@@ -30,7 +30,7 @@ function sessionTab(markup: string): string {
 function expectInfo(button: string): void {
   expect(button).toContain('title="Session info"');
   expect(button).toMatch(/<svg[^>]*width="14"[^>]*height="14"[^>]*stroke="currentColor"[^>]*class="lucide lucide-info"[^>]*aria-hidden="true"/u);
-  expect(button.replace(/<[^>]+>/gu, '')).toBe('Session info');
+  expect(button).toMatch(/^<button\b[^<>]*><svg\b[^<>]*>(?:<\/?(?:circle|path)\b[^<>]*>)*<\/svg>Session info<\/button>$/u);
 }
 
 describe('native scrollbar surface composition', () => {

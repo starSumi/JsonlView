@@ -8,6 +8,7 @@ import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CdpClient } from '../../scripts/cdp-measurement-lifecycle.mjs';
+import { domSmokeClickPoint } from './dom-smoke-click-point.mjs';
 import { assertOutsideTree } from '../../scripts/path-boundary.mjs';
 import { createExecutionIdentity, createExecutionIdentityPlugin } from '../../scripts/execution-identity.mjs';
 
@@ -82,7 +83,7 @@ const until = async read => { const end=performance.now()+10_000; while(performa
 const evaluate = async expression => { const result=await client.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});
   if(result.exceptionDetails)throw new Error(result.exceptionDetails.exception?.description??result.exceptionDetails.text);return result.result.value; };
 const paint = () => evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
-const click = async selector => { const point=await evaluate(`(()=>{const e=document.querySelector(${JSON.stringify(selector)});if(!e)throw Error('Missing target');const r=e.getBoundingClientRect();return{x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+const click = async selector => { const point=await domSmokeClickPoint(client, selector);
   await client.send('Input.dispatchMouseEvent',{type:'mousePressed',...point,button:'left',clickCount:1});
   await client.send('Input.dispatchMouseEvent',{type:'mouseReleased',...point,button:'left',clickCount:1});await paint(); };
 const check = async (name, expression) => { assert.ok(await evaluate(`Boolean(${expression})`),name);checks.push(name); };

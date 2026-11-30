@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CdpClient } from '../../scripts/cdp-measurement-lifecycle.mjs';
+import { domSmokeClickPoint } from './dom-smoke-click-point.mjs';
 import { createExecutionIdentity, createExecutionIdentityPlugin } from '../../scripts/execution-identity.mjs';
 import { assertOutsideTree } from '../../scripts/path-boundary.mjs';
 
@@ -151,22 +152,22 @@ const record = (name,pass) => {checks.push({name,pass:Boolean(pass)});assert.ok(
 const tab = route => '#studio-workspace-tab-'+route;
 const active = () => evaluate(`document.querySelector('.studio-workspace-tab[aria-selected="true"]')?.id.replace('studio-workspace-tab-','')??null`);
 const opened = () => evaluate(`Array.from(document.querySelectorAll('.studio-workspace-tab')).map(e=>e.id.replace('studio-workspace-tab-',''))`);
-const point = async expression => evaluate(`(()=>{const e=${expression};if(!e)throw new Error('Missing target');e.scrollIntoView({block:'nearest',inline:'nearest'});
-  const r=e.getBoundingClientRect();if(r.width<=0||r.height<=0||e.closest('[hidden],[inert]'))throw new Error('Hidden target');
-  const x=r.x+r.width/2,y=r.y+r.height/2;if(!e.contains(document.elementFromPoint(x,y)))throw new Error('Occluded target');return{x,y};})()`);
-const clickExpression = async (expression,button='left') => {
-  const location=await point(expression);
+const point = (selector,options) => domSmokeClickPoint(client, selector, {
+  scroll: { block: 'nearest', inline: 'nearest' }, requireHit: true, ...options,
+});
+const click = async (selector,button='left',options) => {
+  const location=await point(selector, options);
   await client.send('Input.dispatchMouseEvent',{type:'mousePressed',...location,button,clickCount:1});
   await client.send('Input.dispatchMouseEvent',{type:'mouseReleased',...location,button,clickCount:1});
   await paint();
 };
-const click = selector => clickExpression(`document.querySelector(${JSON.stringify(selector)})`);
 const key = async (value,code=value,modifiers=0) => {
   await client.send('Input.dispatchKeyEvent',{type:'keyDown',key:value,code,modifiers});
   await client.send('Input.dispatchKeyEvent',{type:'keyUp',key:value,code,modifiers});await paint();
 };
-const menu = label => clickExpression(`Array.from(document.querySelectorAll('[role="menuitem"]')).find(e=>e.textContent.replace(/^[✓⌖ ]+/u,'')===${JSON.stringify(label)})`);
-const context = route => clickExpression(`document.querySelector(${JSON.stringify(tab(route))})`,'right');
+const clickByLabel = (selector,label,trimMenuPrefix=false) => click(selector,'left',{label,trimMenuPrefix});
+const menu = label => clickByLabel('[role="menuitem"]',label,true);
+const context = route => click(tab(route),'right');
 const toolsMenu = async label => {await click('[aria-label="Workspace tab actions"]');await menu(label);};
 const rail = label => click(`.studio-rail-action[aria-label="${label}"]`);
 const state = () => evaluate('window.__jsonlViewVscodeApi.getState().studioWorkspaceTabState');
@@ -286,7 +287,7 @@ try {
     record(mode+' Import reopen retains the same textarea and exact multibyte text',await evaluate(`document.querySelector(${JSON.stringify(importEditor)})===window.importNode&&window.importNode.value===window.expectedImportDraft`));
     record(mode+' draft presentation sends no intake or source-open command',await evaluate(`!window.trace.sent.some(r=>['STUDIO_INTAKE','STUDIO_CONNECT'].includes(r.type)||r.payload?.type==='intake'||r.payload?.type==='open')`));
     if (mode==='workbench') {
-      const action = label => clickExpression(`Array.from(document.querySelectorAll('.studio-import button')).find(button=>button.textContent===${JSON.stringify(label)})`);
+      const action = label => clickByLabel('.studio-import button',label);
       const noPreviewWrites = () => evaluate(`!window.trace.sent.some(message=>message.payload?.action==='create-inline-preview'||message.payload?.type==='preview-open')`);
       await click('[aria-label="Expand import workspace"]');
       await action('Check draft');
@@ -332,7 +333,7 @@ try {
     record(mode+' has no script errors',await evaluate('window.trace.errors.length===0'));
   }
 
-  const importAction = label => clickExpression(`Array.from(document.querySelectorAll('.studio-import button')).find(button=>button.textContent===${JSON.stringify(label)})`);
+  const importAction = label => clickByLabel('.studio-import button',label);
   const importCounts = () => evaluate(`({creates:window.trace.sent.filter(r=>r.payload?.action==='create-inline-preview').length,
     opens:window.trace.sent.filter(r=>r.payload?.type==='preview-open').length})`);
   const showImport = async () => {
@@ -448,7 +449,7 @@ try {
     const draft = '{"genericPaneRestore":true}\n';
     await input('.studio-import textarea', draft);
     await act(`window.holdResourceType='add-source';window.heldResource=undefined;`);
-    const action = label => clickExpression(`Array.from(document.querySelectorAll('.studio-import button')).find(button=>button.textContent===${JSON.stringify(label)})`);
+    const action = label => clickByLabel('.studio-import button',label);
     if (entrance === 'sidebar') await action('Preview draft');
     else { await action('Check draft'); await action('Open temporary preview'); }
     await until(() => evaluate('Boolean(window.heldResource)'), 'held Import generic-pane operation');
@@ -543,7 +544,7 @@ try {
     const routes=mode==='native'?['sessions','collections','previews','document']:['sessions','collections','previews','import'];
     await boot(mode,{...tabsSeed(routes,mode==='native'?'document':'sessions'),studioActiveDrawer:'sessions',studioLeftPaneWidth:340,studioWorkbenchDetailOpen:false});
     await until(()=>evaluate(`document.querySelector('.studio-session-tree [title="Open session in JsonlView"]')?.textContent==='Bounded session 0'`),mode+' initial catalog');
-    await clickExpression(`Array.from(document.querySelectorAll('.studio-tree-paging button')).find(e=>e.textContent==='Next page')`);
+    await clickByLabel('.studio-tree-paging button','Next page');
     await until(()=>evaluate(`document.querySelector('.studio-session-tree [title="Open session in JsonlView"]')?.textContent==='Bounded session 200'`),mode+' second catalog page');
     await click('[data-session-tree-item="provider:claude"] .studio-tree-provider-heading');
     await act(`const viewport=document.querySelector('[data-session-tree-viewport]');viewport.scrollTop=350;`);
@@ -575,7 +576,7 @@ try {
     const routes=mode==='native'?['sessions','collections','previews','history','import','query','mcp','diagnostics','document']:['sessions','collections','previews','import'];
     await boot(mode,{...tabsSeed(routes,'sessions'),studioActiveDrawer:'sessions'});
     await client.send('Emulation.setDeviceMetricsOverride',{width:360,height:900,deviceScaleFactor:1,mobile:false});await paint();
-    const position=await point(`document.querySelector('.studio-workspace-tab-list')`);
+    const position=await point('.studio-workspace-tab-list');
     await client.send('Input.dispatchMouseEvent',{type:'mouseWheel',...position,deltaX:2500,deltaY:0});
     await until(()=>evaluate(`(()=>{const list=document.querySelector('.studio-workspace-tab-list'),tab=document.querySelector('#studio-workspace-tab-sessions');
       return list.scrollLeft>0&&tab.getBoundingClientRect().right<=list.getBoundingClientRect().left;})()`),mode+' active tab offscreen after wheel');
@@ -620,7 +621,7 @@ try {
     }
     await act(`window.holdResourceType=${JSON.stringify(action)};window.heldResource=undefined;window.resourceStart=window.trace.sent.length;`);
     if(action==='collections-list') await click('#studio-workspace-panel-collections .studio-resource-open');
-    else await clickExpression(`Array.from(document.querySelectorAll('#studio-workspace-panel-collections button')).find(e=>e.textContent==='Rename')`);
+    else await clickByLabel('#studio-workspace-panel-collections button','Rename');
     await until(()=>evaluate(`window.heldResource?.payload.type===${JSON.stringify(action)}`),mode+' held '+action);
     await click(mode==='native'?'[aria-label="Close studio drawer"]':'.sessions-workbench > .studio-workspace-tabs .navigator-action');
     if(mode==='native') {await rail('Agent Sessions');await rail('Collections');}

@@ -9,6 +9,7 @@ import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CdpClient } from '../../scripts/cdp-measurement-lifecycle.mjs';
+import { domSmokeClickPoint } from './dom-smoke-click-point.mjs';
 import { assertOutsideTree } from '../../scripts/path-boundary.mjs';
 import { createExecutionIdentity, createExecutionIdentityPlugin } from '../../scripts/execution-identity.mjs';
 
@@ -98,8 +99,7 @@ const evaluate = async (expression) => {
   return result.result.value;
 };
 const click = async (selector) => {
-  const point = await evaluate(`(() => { const e=document.querySelector(${JSON.stringify(selector)}); if(!e) throw new Error('Missing click target');
-    e.scrollIntoView({block:'nearest'});const r=e.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2};})()`);
+  const point = await domSmokeClickPoint(client, selector, { scroll: { block: 'nearest' } });
   await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
   await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
 };

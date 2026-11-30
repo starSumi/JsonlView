@@ -240,12 +240,19 @@ mod windows {
     struct Reservation;
     impl Reservation {
         fn acquire() -> Result<Self, ()> {
-            LIVE_LEASES
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |n| {
-                    (n < MAX_LEASES).then_some(n + 1)
-                })
-                .map(|_| Self)
-                .map_err(|_| ())
+            let mut current = LIVE_LEASES.load(Ordering::Acquire);
+            while current < MAX_LEASES {
+                match LIVE_LEASES.compare_exchange_weak(
+                    current,
+                    current + 1,
+                    Ordering::AcqRel,
+                    Ordering::Acquire,
+                ) {
+                    Ok(_) => return Ok(Self),
+                    Err(observed) => current = observed,
+                }
+            }
+            Err(())
         }
     }
     impl Drop for Reservation {
