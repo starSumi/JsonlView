@@ -37,6 +37,10 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.target == 'prepare'
     runs-on: windows-latest
     timeout-minutes: 60
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - name: Checkout the reviewed main revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +63,7 @@ jobs:
       - name: Install locked dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Require green CI and CodeQL for this revision
+      - name: Require green CI (including full coverage) and CodeQL for this revision
         shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
@@ -72,7 +76,7 @@ jobs:
             if ($matches.Count -eq 0) { throw "Required successful check is missing for $env:GITHUB_SHA - $name" }
           }
 
-      - name: Run release checks
+      - name: Run Windows release checks
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -81,8 +85,6 @@ jobs:
           pnpm check:contract
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm typecheck
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pnpm test:coverage
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pnpm native:check
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
