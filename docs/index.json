@@ -2473,8 +2473,8 @@
       "x-review-cadence": "before implementation and at each contract change",
       "x-last-reviewed": "2026-11-01",
       "summary": "Current implementation boundary (2026-11-06)",
-      "bytes": 10982,
-      "sha256": "c865748e7acf1318e632d931e16632f07946deae848af8d12f198b9f576d6adb"
+      "bytes": 10994,
+      "sha256": "50452d2e3b4035422059b71242ce6db03c6ac10bac8945c23b24b33e1ac850d7"
     },
     {
       "id": "navigator-collections-pre-split",
@@ -2501,8 +2501,8 @@
       "x-last-reviewed": "2026-11-01",
       "x-superseded-by": "docs/designs/navigator-collections.md",
       "summary": "Navigator collections: metadata and application contract",
-      "bytes": 98499,
-      "sha256": "7c61f2bf679ab5cba791d329e08be54228cc058e6d26d388b36626a4ac9c8b11"
+      "bytes": 98511,
+      "sha256": "553b137b833694ae2a415cbd00d4cdf9e636d3cb063b35c7efdf9b0e9cbb8cb3"
     },
     {
       "id": "navigator-collections-sqlite",
