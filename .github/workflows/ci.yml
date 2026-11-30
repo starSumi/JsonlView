@@ -53,6 +53,8 @@ jobs:
       - run: pnpm check:cargo-notices
       - run: pnpm check:runtime-notices
       - run: pnpm test:coverage
+      - name: Test protected release delivery proof
+        run: node --test test/scripts/release-delivery-proof.test.mjs
       - name: Test dataset intake without downloading datasets
         run: python3 -B test/scripts/jlv_intake_test.py
       - name: Test independent MCP CLI and library

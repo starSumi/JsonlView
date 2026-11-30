@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -68,16 +69,30 @@ describe('promotion plan', () => {
       preflight: { ...input.preflight, checks: { ...input.preflight.checks,
         vsixCandidate: { ...input.preflight.checks.vsixCandidate, bundleSha256: bundle.sha256 } } },
       vsix: { ...input.vsix, source: { ...source, executionIdentity: build }, bundle },
-      reloadReceipt: { receipt, sha256: '5'.repeat(64) },
+      reloadReceipt: { receipt, sha256: createHash('sha256').update(JSON.stringify(receipt)).digest('hex') },
     };
   }
 
-  it('records an isolated reload for paired build and runtime IDs without upgrading the active-window gate', () => {
-    const plan = buildPromotionPlan(isolatedFixture());
-    expect(plan.targets.localVsCode.isolatedReload).toEqual({ status: 'verified', schema: 'jsonlview.isolated-vsix-reload.v2',
-      profileScope: 'isolated-production-vsix', sha256: '5'.repeat(64) });
-    expect(plan.targets.localVsCode.reloadEvidence).toBe('missing');
+  it('accepts an independently recheckable isolated reload without changing the installer readback', () => {
+    const input = isolatedFixture();
+    const plan = buildPromotionPlan(input);
+    const isolated = plan.targets.localVsCode.isolatedReload;
+    expect(isolated).toMatchObject({ status: 'verified', schema: 'jsonlview.isolated-vsix-reload.v2',
+      profileScope: 'isolated-production-vsix' });
+    expect(isolated.receipt.window.targetBefore).toMatch(/^[a-f0-9]{64}$/);
+    expect(isolated.receipt.window.targetAfter).toBe(isolated.receipt.window.targetBefore);
+    expect(isolated.receipt.window.targetBefore).not.toBe(input.reloadReceipt.receipt.window.targetBefore);
+    expect(isolated.sha256).toBe(createHash('sha256').update(JSON.stringify(isolated.receipt)).digest('hex'));
+    expect(plan.targets.localVsCode.reloadEvidence).toBe('isolated-receipt');
+    expect(plan.targets.localVsCode.evidence.activeWindowReloaded).toBe(false);
+    expect(plan.readyForPromotion).toBe(true);
+  });
+
+  it('does not let an isolated reload replace installation evidence', () => {
+    const input = isolatedFixture();
+    const plan = buildPromotionPlan({ ...input, local: { ...input.local, vscode: { ...input.local.vscode, status: 'failed' } } });
     expect(plan.readyForPromotion).toBe(false);
+    expect(plan.targets.localVsCode.status).not.toBe('accepted');
   });
 
   it.each([
@@ -89,9 +104,11 @@ describe('promotion plan', () => {
     ['epoch', (receipt) => { receipt.window.afterEpoch = 1000; }],
     ['activation', (receipt) => { receipt.activation.after.time = receipt.activation.before.time; }],
     ['mode', (receipt) => { receipt.activation.after.runtimeIdentity.extensionMode = 'development'; }],
+    ['unexpected data', (receipt) => { Object.assign(receipt, { unexpected: 'do not transport' }); }],
   ] satisfies Array<[string, (receipt: ReturnType<typeof isolatedFixture>['reloadReceipt']['receipt']) => void]>)('rejects mismatched isolated reload %s', (_name, modify) => {
     const input = isolatedFixture();
     modify(input.reloadReceipt.receipt);
+    input.reloadReceipt.sha256 = createHash('sha256').update(JSON.stringify(input.reloadReceipt.receipt)).digest('hex');
     input.local.vscode.activeWindowReloaded = true;
     const plan = buildPromotionPlan(input);
     expect(plan.targets.localVsCode.isolatedReload.status).toBe('rejected');

@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { bundleInventoryDigest, DISTRIBUTION_FILES } from '../../scripts/bundle-integrity.mjs';
 import { buildPromotionJoin } from '../../scripts/promotion-join-contract.mjs';
 import { downloadAndVerifyApprovedDelivery, npmEvidenceName, verifyApprovedDelivery, verifyCommissionedNpmPromotion, verifyCommissionRun, verifyNpmPromotion } from '../../scripts/release-delivery-proof.mjs';
 import { getExtensionTarget, getReleaseTargets } from '../../scripts/release-targets.mjs';
@@ -92,6 +93,55 @@ test('protected delivery rejects assertions and installed receipts without activ
       const approval = approve(changed['open-vsx'], changed.marketplace);
       await assert.rejects(verifyApprovedDelivery({ ...inputs, ...approval }), /active-window reload readback manifest/);
     }
+  }
+});
+
+test('protected delivery independently verifies isolated receipts against each hosted candidate', async (context) => {
+  const { inputs, plans, json } = await fixture(context);
+  for (const key of ['open-vsx', 'marketplace']) {
+    const target = getExtensionTarget(key);
+    const local = plans[key].targets.localVsCode;
+    const { extensionId, sha256 } = local.evidence;
+    const build = { extensionId: 'fixture.shared-build-identity', extensionVersion: version, sourceRevision: revision, sourceState: 'clean',
+      buildMode: 'production', manifestSha256: hash('execution identity') };
+    const files = DISTRIBUTION_FILES.map((path) => ({ path, bytes: 1, sha256: hash(path) }));
+    const bundle = { files, sha256: bundleInventoryDigest(files) };
+    await json(`${key}-manifest.json`, { source: { ...source, executionIdentity: build }, bundle,
+      artifact: { sha256 }, package: { publisher: target.publisher, name: target.name, version } });
+    await json(`preflight-${key}.json`, { ok: true, mode: 'public-release', checks: {
+      git: { ...source, revision }, npmCandidate: { package: packageIdentity, tarball: { sha256: npmSha } },
+      vsixCandidate: { target: { key, extensionId }, artifactSha256: sha256, actualSha256: sha256,
+        integrity: true, bundleSha256: bundle.sha256 }, vsixPair: { ok: true, pairSha256 },
+    } });
+    const runtimeIdentity = { extensionId, extensionVersion: version, extensionMode: 'production' };
+    const activation = (time) => ({ time: new Date(time).toISOString(), executionIdentity: build, runtimeIdentity });
+    const receipt = { schema: 'jsonlview.isolated-vsix-reload.v2', profileScope: 'isolated-production-vsix', synthetic: true,
+      activeWindowReloaded: true, syntheticFixturesUnchanged: true, cleanupPassed: true,
+      host: { executableSha256: hash('host'), commit: revision, version: '1.143.1' },
+      candidate: { vsixSha256: sha256, buildExtensionId: build.extensionId, manifestSha256: build.manifestSha256,
+        installed: { extensionId, version, bundles: Object.fromEntries(files.map((file) => [`dist/${file.path}`, file.sha256])) } },
+      window: { commandId: 'workbench.action.reloadWindow', targetBefore: hash(key), targetAfter: hash(key),
+        beforeEpoch: 1000, requestedAt: 2000, afterEpoch: 3000 },
+      activation: { before: activation(1500), after: activation(3500) } };
+    local.evidence.activeWindowReloaded = false;
+    local.reloadEvidence = 'isolated-receipt';
+    local.isolatedReload = { status: 'verified', schema: receipt.schema, profileScope: receipt.profileScope,
+      sha256: hash(JSON.stringify(receipt)), receipt };
+  }
+  const delivery = (changed) => verifyApprovedDelivery({ ...inputs, ...approve(changed['open-vsx'], changed.marketplace) });
+  assert.equal((await delivery(plans)).npmSha, npmSha);
+  const changed = structuredClone(plans);
+  const local = changed.marketplace.targets.localVsCode;
+  const original = local.isolatedReload;
+  for (const evidence of [{ ...original, receipt: undefined }, { ...original, sha256: hash('wrong digest') },
+    plans['open-vsx'].targets.localVsCode.isolatedReload]) {
+    local.isolatedReload = evidence;
+    await assert.rejects(delivery(changed), /marketplace.*isolated reload receipt/);
+  }
+  for (const window of [{ afterEpoch: 1000 }, { targetBefore: 'raw-window', targetAfter: 'raw-window' }]) {
+    const receipt = { ...original.receipt, window: { ...original.receipt.window, ...window } };
+    local.isolatedReload = { ...original, receipt, sha256: hash(JSON.stringify(receipt)) };
+    await assert.rejects(delivery(changed), /marketplace.*isolated reload receipt/);
   }
 });
 

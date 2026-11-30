@@ -383,6 +383,12 @@ Use narrower gates when appropriate:
   gate, including full coverage. The Windows package job preserves checkout
   line endings and runs its native checks, type checks, and paired VSIX
   preflights before retaining release artifacts.
+- Protected extension delivery requires local installation and reload evidence
+  for each hosted VSIX. An isolated reload receipt is verified again against
+  that target's hosted preflight and manifest; it cannot replace installation
+  evidence or turn an operator assertion into a verified reload.
+  Keep raw window identifiers out of dispatch inputs and exercise the protected
+  delivery verifier in the PR quality job as well as in the release workflow.
 - The optional real-DOM RecordTable smoke requires an explicit Chromium
   executable and an output directory outside this checkout:
   `node test/webview/record-table.dom-smoke.mjs <chromium-executable> <external-output-directory>`.

@@ -1,9 +1,8 @@
-import { createHash } from 'node:crypto';
 import { lstat, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { artifactDirectory } from './artifact-directory.mjs';
-import { verifyIsolatedReload } from './isolated-reload-evidence.mjs';
+import { isolatedReloadDigest, prepareIsolatedReload } from './isolated-reload-evidence.mjs';
 import { isApprovedPublicLicense } from './license-policy.mjs';
 import { assertOutsideTree } from './path-boundary.mjs';
 import { getExtensionTarget, getReleaseTargets } from './release-targets.mjs';
@@ -207,14 +206,17 @@ export function buildPromotionPlan({ preflight, local, vsix, npm, reloadReceipt,
 
   const localInstalled = local?.vscode?.status === 'installed';
   const manifestReloaded = local?.vscode?.activeWindowReloaded === true;
-  const isolatedReload = reloadReceipt === undefined ? undefined : verifyIsolatedReload(reloadReceipt, preflightChecks.vsixCandidate, vsix);
+  const isolatedReload = reloadReceipt === undefined ? undefined : prepareIsolatedReload(reloadReceipt, preflightChecks.vsixCandidate, vsix);
+  const reloadEvidence = isolatedReload?.status === 'verified' ? 'isolated-receipt'
+    : isolatedReload?.status === 'rejected' ? 'missing'
+      : manifestReloaded ? 'manifest' : localReloaded ? 'operator-asserted' : 'missing';
   if (isolatedReload?.status === 'rejected') blockers.push(`isolated VS Code reload receipt rejected (${isolatedReload.reason})`);
   if (!localInstalled) blockers.push('local VSIX sync is not verified as installed');
-  if (!localReloaded && !manifestReloaded) blockers.push('active VS Code window has not been reloaded/read back');
+  if (reloadEvidence === 'missing' && isolatedReload?.status !== 'rejected') blockers.push('active VS Code window has not been reloaded/read back');
 
   const readyForPromotion = blockers.length === 0;
   const targetStatus = readyForPromotion ? 'pending-authorization' : 'blocked-by-gate';
-  const localStatus = localInstalled && (localReloaded || manifestReloaded) ? 'accepted' : 'awaiting-reload';
+  const localStatus = localInstalled && reloadEvidence !== 'missing' ? 'accepted' : 'awaiting-reload';
 
   return {
     schemaVersion: 2,
@@ -244,7 +246,7 @@ export function buildPromotionPlan({ preflight, local, vsix, npm, reloadReceipt,
       localVsCode: {
         status: localStatus,
         evidence: redactLocalEvidence(local),
-        reloadEvidence: manifestReloaded ? 'manifest' : localReloaded ? 'operator-asserted' : 'missing',
+        reloadEvidence,
         ...(isolatedReload === undefined ? {} : { isolatedReload }),
         readbackRequired: true,
       },
@@ -443,7 +445,8 @@ async function readReloadReceipt(path) {
   if (!details.isFile() || details.size > 64 * 1024) throw new Error('isolated reload receipt must be a bounded regular file');
   const bytes = await readFile(path);
   if (bytes.length > 64 * 1024) throw new Error('isolated reload receipt exceeds 64 KiB');
-  return { receipt: JSON.parse(bytes.toString('utf8')), sha256: createHash('sha256').update(bytes).digest('hex') };
+  const receipt = JSON.parse(bytes.toString('utf8'));
+  return { receipt, sha256: isolatedReloadDigest(receipt) };
 }
 
 async function readJson(path, label) {

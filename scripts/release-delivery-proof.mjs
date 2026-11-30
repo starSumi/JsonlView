@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { isDeepStrictEqual } from 'node:util';
+import { verifyIsolatedReload } from './isolated-reload-evidence.mjs';
 import { buildPromotionJoin } from './promotion-join-contract.mjs';
 import { getExtensionTarget, getReleaseTargets } from './release-targets.mjs';
 
@@ -93,7 +94,7 @@ export async function verifyCommissionRun(proof, runId, { repository, execute = 
   return commissionRun;
 }
 
-async function verifyPreflights(directory, { revision, version, npmSha, vsix, source, pairSha }) {
+async function verifyPreflights(directory, { revision, version, npmSha, vsix, source, pairSha, isolatedReloads }) {
   const manifest = await readJson(join(directory, 'npm-manifest.json'));
   requireProof(manifest.package?.name === npmName && manifest.package?.version === version
     && manifest.tarball?.sha256 === npmSha, 'npm manifest does not bind this identity and tarball');
@@ -110,6 +111,15 @@ async function verifyPreflights(directory, { revision, version, npmSha, vsix, so
         && vsixCandidate.artifactSha256 === vsix[key]
         && vsixPair?.ok === true && vsixPair.pairSha256 === pairSha,
       `${key} public preflight does not bind the approved VSIX pair`);
+    }
+    if (isolatedReloads?.has(key)) {
+      const approved = isolatedReloads.get(key);
+      requireProof(approved?.status === 'verified', `${key} plan lacks a verified isolated reload receipt`);
+      const vsixManifest = await readJson(join(directory, `${key}-manifest.json`));
+      const verified = verifyIsolatedReload(approved, vsixCandidate, vsixManifest);
+      requireProof(vsixCandidate.actualSha256 === vsix[key] && vsixManifest.source?.gitSha === revision
+        && vsixManifest.package?.version === version && verified.status === 'verified' && isDeepStrictEqual(verified, approved),
+      `${key} plan does not prove an isolated reload receipt for the exact hosted VSIX`);
     }
   }
 }
@@ -128,6 +138,7 @@ export async function verifyApprovedDelivery({ directory, revision, version, app
     && proof.candidate.version === version && proof.candidate.npmName === npmName && npmSha,
   'Promotion proof does not match this revision and package identity');
   const vsix = {};
+  const isolatedReloads = new Map();
   for (const [key, plan] of [['open-vsx', openVsx], ['marketplace', marketplace]]) {
     const target = getExtensionTarget(key);
     const local = plan.targets?.localVsCode;
@@ -136,15 +147,16 @@ export async function verifyApprovedDelivery({ directory, revision, version, app
     requireProof(plan.source.gitState === 'clean' && plan.candidate.approvedNpmName === npmName
       && plan.candidate.publisher === target.publisher && plan.candidate.extensionName === target.name
       && digestPattern.test(digest ?? '') && local?.status === 'accepted'
-      && local.reloadEvidence === 'manifest'
       && local.evidence?.status === 'installed'
-      && local.evidence.activeWindowReloaded === true
+      && (local.reloadEvidence === 'isolated-receipt'
+        || (local.reloadEvidence === 'manifest' && local.evidence.activeWindowReloaded === true))
       && local.evidence?.extensionId?.toLowerCase() === extensionId.toLowerCase()
       && local.evidence.version === version && local.evidence.sha256 === digest,
-    `${key} plan does not prove local acceptance of the exact target with an active-window reload readback manifest`);
+    `${key} plan does not prove local acceptance of the exact target with an active-window reload readback manifest or isolated reload receipt`);
+    if (local.reloadEvidence === 'isolated-receipt') isolatedReloads.set(key, local.isolatedReload);
     vsix[key] = digest;
   }
-  await verifyPreflights(directory, { revision, version, npmSha, vsix, source, pairSha: proof.pairSha256 });
+  await verifyPreflights(directory, { revision, version, npmSha, vsix, source, pairSha: proof.pairSha256, isolatedReloads });
   requireProof(await readFile(join(directory, 'version.txt'), 'utf8') === version,
     'Candidate version file does not match the approved version');
   for (const [file, digest] of [[tarball, npmSha], ...targets.map((key) => [`${key}.vsix`, vsix[key]])]) {
