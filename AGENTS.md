@@ -379,6 +379,10 @@ Use narrower gates when appropriate:
   change; do not pass an extra `--` through the pnpm script runner.
 - pnpm native:check, pnpm native:fmt, pnpm native:clippy, and pnpm native:test
   for native changes.
+- Extension release preparation requires the same-revision Linux CI quality
+  gate, including full coverage. The Windows package job preserves checkout
+  line endings and runs its native checks, type checks, and paired VSIX
+  preflights before retaining release artifacts.
 - The optional real-DOM RecordTable smoke requires an explicit Chromium
   executable and an output directory outside this checkout:
   `node test/webview/record-table.dom-smoke.mjs <chromium-executable> <external-output-directory>`.
