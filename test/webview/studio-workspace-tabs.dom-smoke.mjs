@@ -147,7 +147,20 @@ const evaluate = async expression => {
   return result.result.value;
 };
 const paint = () => evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
-const act = async expression => {await evaluate(`(()=>{${expression};return true;})()`);await paint();};
+const callInPage = async (operation,...values) => {
+  const {result:global}=await client.send('Runtime.evaluate',{expression:'globalThis'});
+  try {
+    const reply=await client.send('Runtime.callFunctionOn',{
+      objectId:global.objectId,functionDeclaration:operation.toString(),
+      arguments:values.map(value=>value===undefined?{}:{value}),returnByValue:true,awaitPromise:true,
+    });
+    if(reply.exceptionDetails) throw new Error(reply.result?.description??reply.exceptionDetails.text);
+    return reply.result.value;
+  } finally {
+    await client.send('Runtime.releaseObject',{objectId:global.objectId});
+  }
+};
+const act = async (operation,...values) => {await callInPage(operation,...values);await paint();};
 const record = (name,pass) => {checks.push({name,pass:Boolean(pass)});assert.ok(pass,name);};
 const tab = route => '#studio-workspace-tab-'+route;
 const active = () => evaluate(`document.querySelector('.studio-workspace-tab[aria-selected="true"]')?.id.replace('studio-workspace-tab-','')??null`);
@@ -172,12 +185,12 @@ const toolsMenu = async label => {await click('[aria-label="Workspace tab action
 const rail = label => click(`.studio-rail-action[aria-label="${label}"]`);
 const state = () => evaluate('window.__jsonlViewVscodeApi.getState().studioWorkspaceTabState');
 const visibleFocus = () => evaluate(`(()=>{const e=document.activeElement;return Boolean(e&&!e.closest('[hidden],[inert]')&&e.getBoundingClientRect().width>0);})()`);
-const survivorFocus = async route => await visibleFocus() && await evaluate(`document.activeElement.id===${JSON.stringify('studio-workspace-tab-'+route)}`);
-const input = async (selector,value) => act(`const e=document.querySelector(${JSON.stringify(selector)});
-  Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${JSON.stringify(value)});
-  e.dispatchEvent(new Event('input',{bubbles:true}));`);
+const survivorFocus = async route => await visibleFocus() && await callInPage(function (tabId) { return (document.activeElement.id===tabId); }, 'studio-workspace-tab-'+route);
+const input = async (selector,value) => act(function (targetSelector, inputValue) { const e=document.querySelector(targetSelector);
+  Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,inputValue);
+  e.dispatchEvent(new Event('input',{bubbles:true})); }, selector, value);
 const boot = async (mode,saved) => {
-  await act(`sessionStorage.setItem('driver-next-state',${JSON.stringify(JSON.stringify(saved??null))});window.oldBoot=true;`);
+  await act(function (savedState) { sessionStorage.setItem('driver-next-state',savedState);window.oldBoot=true; }, JSON.stringify(saved??null));
   await client.send('Page.navigate',{url:pathToFileURL(join(output,'index.html')).href+'?mode='+mode});
   await until(()=>evaluate(`!window.oldBoot&&Boolean(document.querySelector('.studio-workspace-tabs'))`),'boot '+mode);
   if(mode==='native') await until(()=>evaluate(`document.querySelectorAll('[data-row-ordinal]').length===20
@@ -186,7 +199,7 @@ const boot = async (mode,saved) => {
   await paint();
 };
 const reload = async () => {
-  await act('window.oldBoot=true');await client.send('Page.reload');
+  await act(function () { window.oldBoot=true; });await client.send('Page.reload');
   await until(()=>evaluate(`!window.oldBoot&&Boolean(document.querySelector('.studio-workspace-tabs'))`),'persisted reload');await paint();
 };
 const close = label => click(`[aria-label="Close ${label} workspace"]`);
@@ -246,19 +259,19 @@ try {
   record('runtime execution binding equals the source build identity',true);
   await rail('Query Studio');
   await input('#query-studio [aria-label="Search current records"]','synthetic retained query');
-  await act(`window.queryNode=document.querySelector('#query-studio [aria-label="Search current records"]');window.holdRows=true;`);
+  await act(function () { window.queryNode=document.querySelector('#query-studio [aria-label="Search current records"]');window.holdRows=true; });
   await click('#query-studio [aria-label="Run query"]');
   await until(()=>evaluate('window.heldRows.length===1'),'held query request');
   record('real Query is pending before close',await evaluate(`Boolean(document.querySelector('#query-studio [aria-label="Cancel running query"]'))`));
-  await act('window.closeStart=window.trace.sent.length');await close('Query Studio');
+  await act(function () { window.closeStart=window.trace.sent.length; });await close('Query Studio');
   record('closing active Query focuses its visible Document survivor',await active()==='document'&&await survivorFocus('document'));
   record('closing Query dispatches no CANCEL or second row request',await evaluate(`!window.trace.sent.slice(window.closeStart).some(r=>['CANCEL','GET_ROWS'].includes(r.type))`));
-  await act('window.holdRows=false;window.rowsReply(window.heldRows[0])');
+  await act(function () { window.holdRows=false;window.rowsReply(window.heldRows[0]); });
   record('late query reply cannot reopen or activate Query',await active()==='document'&&!(await opened()).includes('query'));
   await rail('Query Studio');
   record('Query reopens the same mounted editor and draft',await evaluate(`document.querySelector('#query-studio [aria-label="Search current records"]')===window.queryNode&&window.queryNode.value==='synthetic retained query'`));
   await until(()=>evaluate(`Boolean(document.querySelector('#query-studio [aria-label="Run query"]:not([disabled])'))`),'settled query');
-  await act('window.rerunStart=window.trace.sent.length');await click('#query-studio [aria-label="Run query"]');
+  await act(function () { window.rerunStart=window.trace.sent.length; });await click('#query-studio [aria-label="Run query"]');
   await until(()=>evaluate(`window.trace.sent.slice(window.rerunStart).some(r=>r.type==='GET_ROWS')`),'resubmitted query');await paint();
   record('query submits again after hidden completion without cancellation',await evaluate(`window.trace.sent.slice(window.rerunStart).filter(r=>r.type==='GET_ROWS').length===1&&!window.trace.sent.slice(window.rerunStart).some(r=>r.type==='CANCEL')`));
   record('query lifetime scenarios have no script errors',await evaluate('window.trace.errors.length===0'));
@@ -272,9 +285,9 @@ try {
     assert.ok(draft.length<64*1024&&Buffer.byteLength(draft)>64*1024&&Buffer.byteLength(draft)<1024*1024);
     // Same-node memory retention is separate from the existing 64 KiB UTF-8 reload-draft limit.
     await input(importEditor,draft);
-    await act(`window.importNode=document.querySelector(${JSON.stringify(importEditor)});window.expectedImportDraft=${JSON.stringify(draft)};`);
+    await act(function (editorSelector, expectedDraft) { window.importNode=document.querySelector(editorSelector);window.expectedImportDraft=expectedDraft; }, importEditor, draft);
     if (mode === 'workbench') {
-      await act(`window.importReader=document.querySelector('.sessions-workbench-center');window.importPanel=document.querySelector('#studio-workspace-panel-import');`);
+      await act(function () { window.importReader=document.querySelector('.sessions-workbench-center');window.importPanel=document.querySelector('#studio-workspace-panel-import'); });
       record('default import sidebar retains the visible session reader', await evaluate(`window.importPanel.dataset.sidebar==='true'&&!window.importReader.hidden`));
       await click('[aria-label="Expand import workspace"]');
       record('expanded import keeps the exact draft, panel and reader mounted', await evaluate(`window.importPanel.dataset.sidebar==='false'&&window.importReader.hidden&&window.importReader.isConnected&&window.importNode===document.querySelector('.studio-import textarea')&&window.importNode.value===window.expectedImportDraft&&document.activeElement.getAttribute('aria-label')==='Collapse to import sidebar'`));
@@ -284,7 +297,7 @@ try {
     await close('Import & Paste');
     record(mode+' Import close keeps the complete multibyte draft connected and hidden',await evaluate(`window.importNode.isConnected&&window.importNode.value===window.expectedImportDraft&&Boolean(window.importNode.closest('[hidden],[inert]'))`));
     await rail('Import & Paste');
-    record(mode+' Import reopen retains the same textarea and exact multibyte text',await evaluate(`document.querySelector(${JSON.stringify(importEditor)})===window.importNode&&window.importNode.value===window.expectedImportDraft`));
+    record(mode+' Import reopen retains the same textarea and exact multibyte text',await callInPage(function (editorSelector) { return (document.querySelector(editorSelector)===window.importNode&&window.importNode.value===window.expectedImportDraft); }, importEditor));
     record(mode+' draft presentation sends no intake or source-open command',await evaluate(`!window.trace.sent.some(r=>['STUDIO_INTAKE','STUDIO_CONNECT'].includes(r.type)||r.payload?.type==='intake'||r.payload?.type==='open')`));
     if (mode==='workbench') {
       const action = label => clickByLabel('.studio-import button',label);
@@ -297,28 +310,28 @@ try {
       await until(()=>evaluate(`window.trace.sent.some(message=>message.payload?.type==='preview-open')`),'exact inline receipt opens preview');
       record('expanded candidate opens once by its exact receipt after explicit submit',await evaluate(`window.trace.sent.filter(message=>message.payload?.type==='preview-open').length===1&&window.trace.sent.find(message=>message.payload?.type==='preview-open').payload.previewId===window.importPreviewId`));
       await input(importEditor,'{"sidebar":true}\n');
-      await act(`window.holdResourceType='add-source';window.heldResource=undefined;`);
+      await act(function () { window.holdResourceType='add-source';window.heldResource=undefined; });
       await action('Preview draft');
       await until(()=>evaluate('Boolean(window.heldResource)'),'held sidebar create');
       await click('[aria-label="Expand import workspace"]');
-      await act('window.holdResourceType=undefined;window.hostReply(window.heldResource)');
+      await act(function () { window.holdResourceType=undefined;window.hostReply(window.heldResource); });
       await until(()=>evaluate(`window.trace.sent.filter(message=>message.payload?.type==='preview-open').length===2`),'sidebar intent opens while expanded');
       record('sidebar submission still opens exactly once after expanding ahead of its receipt',await evaluate(`window.trace.sent.filter(message=>message.payload?.type==='preview-open').length===2&&window.trace.sent.filter(message=>message.payload?.type==='preview-open').every(message=>message.payload.previewId===window.importPreviewId)`));
       await click('[aria-label="Collapse to import sidebar"]');
       await input(importEditor,'{"obsolete":true}\n');
-      await act(`window.holdResourceType='add-source';window.heldResource=undefined;`);
+      await act(function () { window.holdResourceType='add-source';window.heldResource=undefined; });
       await action('Preview draft');
       await until(()=>evaluate('Boolean(window.heldResource)'),'held stale create');
       await input(importEditor,'{"replacement":true}\n');
-      await act('window.holdResourceType=undefined;window.hostReply(window.heldResource)');
+      await act(function () { window.holdResourceType=undefined;window.hostReply(window.heldResource); });
       record('late create receipt cannot clear the replacement or open a preview',await evaluate(`window.importNode.value==='{"replacement":true}\\n'&&window.trace.sent.filter(message=>message.payload?.type==='preview-open').length===2`));
-      await act(`window.dropStart=window.trace.sent.length;
-        const transfer=new DataTransfer();transfer.items.add(new File(['{"drop":true}\\n'],'synthetic.jsonl'));
+      await act(function () { window.dropStart=window.trace.sent.length;
+        const transfer=new DataTransfer();transfer.items.add(new File(['{"drop":true}\n'],'synthetic.jsonl'));
         const target=document.querySelector('.studio-import-drop strong');
-        target.dispatchEvent(new DragEvent('dragenter',{bubbles:true,cancelable:true,dataTransfer:transfer}));`);
+        target.dispatchEvent(new DragEvent('dragenter',{bubbles:true,cancelable:true,dataTransfer:transfer})); });
       record('file hover highlights the plus drop target',await evaluate(`document.querySelector('.studio-import-drop').dataset.dragging==='true'`));
-      await act(`const transfer=new DataTransfer();transfer.items.add(new File(['{"drop":true}\\n'],'synthetic.jsonl'));
-        document.querySelector('.studio-import-drop strong').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));`);
+      await act(function () { const transfer=new DataTransfer();transfer.items.add(new File(['{"drop":true}\n'],'synthetic.jsonl'));
+        document.querySelector('.studio-import-drop strong').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer})); });
       await until(()=>evaluate(`window.trace.sent.slice(window.dropStart).some(message=>message.payload?.type==='preview-open')`),'nested file drop opens byte preview');
       record('nested file drop submits once, clears highlight and preserves the pasted draft',await evaluate(`window.trace.sent.slice(window.dropStart).filter(message=>message.payload?.action==='create-inline-preview').length===1&&window.trace.sent.slice(window.dropStart).filter(message=>message.payload?.type==='preview-open').length===1&&document.querySelector('.studio-import-drop').dataset.dragging==='false'&&window.importNode.value==='{"replacement":true}\\n'`));
     }
@@ -346,34 +359,34 @@ try {
     await boot('workbench');await showImport();
     const draft='{"retained":"'+scenario+'"}\n';
     await input('.studio-import textarea',draft);
-    await act(`window.importPreviewId=crypto.randomUUID();window.holdResourceType='preview-open';window.heldResource=undefined;`);
+    await act(function () { window.importPreviewId=crypto.randomUUID();window.holdResourceType='preview-open';window.heldResource=undefined; });
     await importAction('Preview draft');
     await until(()=>evaluate(`window.heldResource?.payload.type==='preview-open'`),scenario+' held open');
-    await act(`window.originalOpen=window.heldResource;window.originalCreate=window.trace.sent.find(r=>r.payload?.action==='create-inline-preview');`);
-    if(cause==='inactive-late-done') await act(`window.dispatchEvent(new MessageEvent('message',{data:{type:'SESSIONS_WORKBENCH_STATE',protocolVersion:1,generation:document.body.dataset.generation,active:false,visible:false}}));`);
+    await act(function () { window.originalOpen=window.heldResource;window.originalCreate=window.trace.sent.find(r=>r.payload?.action==='create-inline-preview'); });
+    if(cause==='inactive-late-done') await act(function () { window.dispatchEvent(new MessageEvent('message',{data:{type:'SESSIONS_WORKBENCH_STATE',protocolVersion:1,generation:document.body.dataset.generation,active:false,visible:false}})); });
     else if(cause==='navigation-late-done') await rail('Previews');
-    await act(`window.holdResourceType=undefined;window.importOpenOutcome=${JSON.stringify(cause==='failed-open'?'unavailable':'shown')};window.hostReply(window.originalOpen);`);
-    if(cause==='inactive-late-done') await act(`window.dispatchEvent(new MessageEvent('message',{data:{type:'SESSIONS_WORKBENCH_STATE',protocolVersion:1,generation:document.body.dataset.generation,active:true,visible:true}}));`);
+    await act(function (openOutcome) { window.holdResourceType=undefined;window.importOpenOutcome=openOutcome;window.hostReply(window.originalOpen); }, cause==='failed-open'?'unavailable':'shown');
+    if(cause==='inactive-late-done') await act(function () { window.dispatchEvent(new MessageEvent('message',{data:{type:'SESSIONS_WORKBENCH_STATE',protocolVersion:1,generation:document.body.dataset.generation,active:true,visible:true}})); });
     else if(cause==='navigation-late-done') await showImport();
-    record(scenario+' retains the exact draft after late or failed open',await evaluate(`document.querySelector('.studio-import textarea').value===${JSON.stringify(draft)}`));
+    record(scenario+' retains the exact draft after late or failed open',await callInPage(function (expectedDraft) { return (document.querySelector('.studio-import textarea').value===expectedDraft); }, draft));
     await click('[aria-label="Expand import workspace"]');
     if(edit) {
       await input('.studio-import textarea',draft+' ');
       await input('.studio-import textarea',draft);
-      record(scenario+' changed-value input roundtrip retires the old review',await evaluate(`document.querySelector('.studio-import textarea').value===${JSON.stringify(draft)}&&!document.querySelector('.studio-import-review')`));
+      record(scenario+' changed-value input roundtrip retires the old review',await callInPage(function (expectedDraft) { return (document.querySelector('.studio-import textarea').value===expectedDraft&&!document.querySelector('.studio-import-review')); }, draft));
     }
     const before=await importCounts();await importAction('Check draft');
     assert.deepEqual(await importCounts(),before);
     record(scenario+' B Check is idle, ready and produces no create or open',await evaluate(`document.querySelector('.studio-import-review h3')?.textContent==='Ready to preview'
       &&!Array.from(document.querySelectorAll('.studio-import button')).find(e=>e.textContent==='Check draft').disabled
       &&!document.querySelector('.studio-import-error')&&!document.querySelector('.studio-import [role="status"]').textContent`));
-    await act(`window.importOpenOutcome='shown';`);await importAction('Open temporary preview');
+    await act(function () { window.importOpenOutcome='shown'; });await importAction('Open temporary preview');
     await until(async()=> (await importCounts()).opens===before.opens+1,scenario+' explicit Open');
     const after=await importCounts();
     record(scenario+' explicit Open has exact retained preview and expected create ownership',after.creates===before.creates+(edit?1:0)
-      &&await evaluate(`window.trace.sent.filter(r=>r.payload?.type==='preview-open').at(-1).payload.previewId===window.originalOpen.payload.previewId
+      &&await callInPage(function (hasEdit) { return (window.trace.sent.filter(r=>r.payload?.type==='preview-open').at(-1).payload.previewId===window.originalOpen.payload.previewId
         &&window.trace.sent.filter(r=>r.payload?.type==='preview-open').at(-1).requestId!==window.originalOpen.requestId
-        &&${edit?"window.trace.sent.filter(r=>r.payload?.action==='create-inline-preview').at(-1).payload.operationId!==window.originalCreate.payload.operationId":"window.trace.sent.filter(r=>r.payload?.action==='create-inline-preview').length===1"}`));
+        &&(hasEdit ? window.trace.sent.filter(r=>r.payload?.action==='create-inline-preview').at(-1).payload.operationId!==window.originalCreate.payload.operationId : window.trace.sent.filter(r=>r.payload?.action==='create-inline-preview').length===1)); }, edit));
     await until(()=>evaluate(`document.querySelector('.studio-import textarea').value===''`),scenario+' successful settlement');
   }
 
@@ -393,20 +406,20 @@ try {
   ];
   for(const fixture of validationCases) {
     const before=await importCounts();await input('.studio-import textarea',fixture.text);await importAction('Check draft');
-    if(fixture.error) record('V06 '+fixture.name+' presents an alert and no stale ready review',await evaluate(`document.querySelector('.studio-import [role="alert"]')?.textContent.includes(${JSON.stringify(fixture.error)})&&!document.querySelector('.studio-import-review')`));
+    if(fixture.error) record('V06 '+fixture.name+' presents an alert and no stale ready review',await callInPage(function (expectedError) { return (document.querySelector('.studio-import [role="alert"]')?.textContent.includes(expectedError)&&!document.querySelector('.studio-import-review')); }, fixture.error));
     else {
       const expectedCount=fixture.records+' records · '+Buffer.byteLength(fixture.text).toLocaleString()+' bytes';
-      record('V06 '+fixture.name+' presents ready, exact counts and unchanged original text',await evaluate(`document.querySelector('.studio-import-review h3')?.textContent==='Ready to preview'
-        &&Array.from(document.querySelectorAll('.studio-import-review p')).some(p=>p.textContent===${JSON.stringify(expectedCount)})
-        &&document.querySelector('.studio-import textarea').value===${JSON.stringify(fixture.text)}&&!document.querySelector('.studio-import [role="alert"]')`));
-      if(fixture.samples) record('V06 browser samples are first three physical lines with code-unit truncation',await evaluate(`document.querySelector('.studio-import-review pre').textContent===${JSON.stringify(fixture.samples.join('\n'))}`));
+      record('V06 '+fixture.name+' presents ready, exact counts and unchanged original text',await callInPage(function (countLabel, expectedText) { return (document.querySelector('.studio-import-review h3')?.textContent==='Ready to preview'
+        &&Array.from(document.querySelectorAll('.studio-import-review p')).some(p=>p.textContent===countLabel)
+        &&document.querySelector('.studio-import textarea').value===expectedText&&!document.querySelector('.studio-import [role="alert"]')); }, expectedCount, fixture.text));
+      if(fixture.samples) record('V06 browser samples are first three physical lines with code-unit truncation',await callInPage(function (expectedSamples) { return (document.querySelector('.studio-import-review pre').textContent===expectedSamples); }, fixture.samples.join('\n')));
     }
     assert.deepEqual(await importCounts(),before);
     record('V06 '+fixture.name+' Check has no preview write/open',true);
   }
   // Malformed bytes belong to File decoding, independently of the lone-surrogate string above.
-  await act(`const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array([0x7b,0xff,0x7d])],'invalid.jsonl'));
-    document.querySelector('.studio-import-drop').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));`);
+  await act(function () { const transfer=new DataTransfer();transfer.items.add(new File([new Uint8Array([0x7b,0xff,0x7d])],'invalid.jsonl'));
+    document.querySelector('.studio-import-drop').dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer})); });
   await until(()=>evaluate(`document.querySelector('.studio-import [role="alert"]')?.textContent.includes('not valid UTF-8')`),'malformed UTF-8 drop alert');
   record('V06 actual drop decoding rejects malformed UTF-8 without create/open',(await importCounts()).creates===0&&(await importCounts()).opens===0);
 
@@ -416,22 +429,22 @@ try {
     assert.equal(Buffer.byteLength(draft),bytes);assert.ok(draft.length<65_536);
     await input('.studio-import textarea',draft);
     const expected=bytes===65_536?draft:'';
-    record('V08 '+bytes+' bytes has exact persisted cache boundary',await evaluate(`window.__jsonlViewVscodeApi.getState().studioImportDraft===${JSON.stringify(expected)}`));
-    await act(`window.preReconstructNode=document.querySelector('.studio-import textarea');window.reconstruct();`);
+    record('V08 '+bytes+' bytes has exact persisted cache boundary',await callInPage(function (expectedDraft) { return (window.__jsonlViewVscodeApi.getState().studioImportDraft===expectedDraft); }, expected));
+    await act(function () { window.preReconstructNode=document.querySelector('.studio-import textarea');window.reconstruct(); });
     await until(()=>evaluate(`Boolean(document.querySelector('.studio-import textarea'))`),'component reconstruction');
-    record('V08 '+bytes+' bytes reconstructs the actual component from persisted state',await evaluate(`!window.preReconstructNode.isConnected&&document.querySelector('.studio-import textarea')!==window.preReconstructNode
-      &&document.querySelector('.studio-import textarea').value===${JSON.stringify(expected)}`));
+    record('V08 '+bytes+' bytes reconstructs the actual component from persisted state',await callInPage(function (expectedDraft) { return (!window.preReconstructNode.isConnected&&document.querySelector('.studio-import textarea')!==window.preReconstructNode
+      &&document.querySelector('.studio-import textarea').value===expectedDraft); }, expected));
     await reload();
-    record('V08 '+bytes+' bytes survives full browser Webview reconstruction at the same cache boundary',await evaluate(`document.querySelector('.studio-import textarea').value===${JSON.stringify(expected)}`));
+    record('V08 '+bytes+' bytes survives full browser Webview reconstruction at the same cache boundary',await callInPage(function (expectedDraft) { return (document.querySelector('.studio-import textarea').value===expectedDraft); }, expected));
   }
   await boot('workbench');await showImport();await input('.studio-import textarea','{"obsoleteBeforeUnmount":true}\n');
-  await act(`window.holdResourceType='add-source';window.heldResource=undefined;`);await importAction('Preview draft');
+  await act(function () { window.holdResourceType='add-source';window.heldResource=undefined; });await importAction('Preview draft');
   await until(()=>evaluate(`Boolean(window.heldResource)`),'held create before actual unmount');
   await input('.studio-import textarea','{"replacementAfterUnmount":true}\n');
-  await act(`window.preReconstructNode=document.querySelector('.studio-import textarea');window.reconstruct();`);
+  await act(function () { window.preReconstructNode=document.querySelector('.studio-import textarea');window.reconstruct(); });
   await until(()=>evaluate(`Boolean(document.querySelector('.studio-import textarea'))`),'replacement component reconstruction');
   const reconstructedCounts=await importCounts();
-  await act(`window.holdResourceType=undefined;window.hostReply(window.heldResource);`);
+  await act(function () { window.holdResourceType=undefined;window.hostReply(window.heldResource); });
   record('V08 late old create after actual unmount cannot clear or open the reconstructed replacement',await evaluate(`!window.preReconstructNode.isConnected
     &&document.querySelector('.studio-import textarea').value==='{"replacementAfterUnmount":true}\\n'
     &&window.__jsonlViewVscodeApi.getState().studioImportDraft==='{"replacementAfterUnmount":true}\\n'`)
@@ -448,22 +461,22 @@ try {
     else await click('[aria-label="Expand import workspace"]');
     const draft = '{"genericPaneRestore":true}\n';
     await input('.studio-import textarea', draft);
-    await act(`window.holdResourceType='add-source';window.heldResource=undefined;`);
+    await act(function () { window.holdResourceType='add-source';window.heldResource=undefined; });
     const action = label => clickByLabel('.studio-import button',label);
     if (entrance === 'sidebar') await action('Preview draft');
     else { await action('Check draft'); await action('Open temporary preview'); }
     await until(() => evaluate('Boolean(window.heldResource)'), 'held Import generic-pane operation');
     if (entrance === 'sidebar') await click('[aria-label="Expand import workspace"]');
-    await act(`window.paneRestore={panel:document.querySelector('#studio-workspace-panel-import'),input:document.querySelector('.studio-import textarea'),reader:document.querySelector('.sessions-workbench-center'),button:document.querySelector('.sessions-workbench-pane-toggle.navigator-action'),request:window.heldResource,sent:JSON.stringify(window.trace.sent)};`);
-    record(`expanded Import generic button identifies its sidebar (${scenario})`, await evaluate(`innerWidth===${width}&&window.paneRestore.button.getAttribute('aria-label')==='Open Import Source sidebar'&&window.paneRestore.button.getAttribute('aria-controls')==='studio-workspace-panel-import'&&window.paneRestore.button.getAttribute('aria-expanded')==='false'`));
+    await act(function () { window.paneRestore={panel:document.querySelector('#studio-workspace-panel-import'),input:document.querySelector('.studio-import textarea'),reader:document.querySelector('.sessions-workbench-center'),button:document.querySelector('.sessions-workbench-pane-toggle.navigator-action'),request:window.heldResource,sent:JSON.stringify(window.trace.sent)}; });
+    record(`expanded Import generic button identifies its sidebar (${scenario})`, await callInPage(function (expectedWidth) { return (innerWidth===expectedWidth&&window.paneRestore.button.getAttribute('aria-label')==='Open Import Source sidebar'&&window.paneRestore.button.getAttribute('aria-controls')==='studio-workspace-panel-import'&&window.paneRestore.button.getAttribute('aria-expanded')==='false'); }, width));
     await click('.sessions-workbench-pane-toggle.navigator-action');
-    record(`generic B-to-A restore preserves panel, visible draft, reader and button focus (${scenario})`, await active() === 'import' && await evaluate(`window.paneRestore.panel===document.querySelector('#studio-workspace-panel-import')&&window.paneRestore.panel.dataset.sidebar==='true'&&window.paneRestore.input===document.querySelector('.studio-import textarea')&&window.paneRestore.input.value===${JSON.stringify(draft)}&&!window.paneRestore.input.closest('[hidden],[inert]')&&window.paneRestore.reader===document.querySelector('.sessions-workbench-center')&&!window.paneRestore.reader.hidden&&document.activeElement===window.paneRestore.button&&window.paneRestore.button.getAttribute('aria-label')==='Close Import Source sidebar'&&window.paneRestore.button.getAttribute('aria-expanded')==='true'`));
-    record(`generic B-to-A restore retains the pending operation and both pane preferences (${scenario})`, await evaluate(`window.heldResource===window.paneRestore.request&&JSON.stringify(window.trace.sent)===window.paneRestore.sent&&window.__jsonlViewVscodeApi.getState().studioActiveDrawer===${JSON.stringify(preference)}&&window.__jsonlViewVscodeApi.getState().studioWorkbenchDetailOpen===true`));
-    await act('window.holdResourceType=undefined;window.hostReply(window.heldResource)');
+    record(`generic B-to-A restore preserves panel, visible draft, reader and button focus (${scenario})`, await active() === 'import' && await callInPage(function (expectedDraft) { return (window.paneRestore.panel===document.querySelector('#studio-workspace-panel-import')&&window.paneRestore.panel.dataset.sidebar==='true'&&window.paneRestore.input===document.querySelector('.studio-import textarea')&&window.paneRestore.input.value===expectedDraft&&!window.paneRestore.input.closest('[hidden],[inert]')&&window.paneRestore.reader===document.querySelector('.sessions-workbench-center')&&!window.paneRestore.reader.hidden&&document.activeElement===window.paneRestore.button&&window.paneRestore.button.getAttribute('aria-label')==='Close Import Source sidebar'&&window.paneRestore.button.getAttribute('aria-expanded')==='true'); }, draft));
+    record(`generic B-to-A restore retains the pending operation and both pane preferences (${scenario})`, await callInPage(function (drawerPreference) { return (window.heldResource===window.paneRestore.request&&JSON.stringify(window.trace.sent)===window.paneRestore.sent&&window.__jsonlViewVscodeApi.getState().studioActiveDrawer===drawerPreference&&window.__jsonlViewVscodeApi.getState().studioWorkbenchDetailOpen===true); }, preference));
+    await act(function () { window.holdResourceType=undefined;window.hostReply(window.heldResource); });
     await until(() => evaluate(`window.trace.sent.some(message=>message.payload?.type==='preview-open')`), 'restored Import operation opens its preview');
     record(`restored pending operation opens once using its exact preview receipt (${scenario})`, await evaluate(`window.trace.sent.filter(message=>message.payload?.action==='create-inline-preview').length===1&&window.trace.sent.filter(message=>message.payload?.type==='preview-open').length===1&&window.trace.sent.find(message=>message.payload?.type==='preview-open').payload.previewId===window.importPreviewId`));
     await click('.sessions-workbench-pane-toggle.navigator-action');
-    record(`generic A close restores the prior workspace, visible tab focus and both pane preferences (${scenario})`, await active() === 'collections' && await survivorFocus('collections') && await evaluate(`window.__jsonlViewVscodeApi.getState().studioActiveDrawer===${JSON.stringify(preference)}&&window.__jsonlViewVscodeApi.getState().studioWorkbenchDetailOpen===true&&document.querySelector('.sessions-workbench').dataset.leftOpen===${JSON.stringify(String(savedLeft))}&&window.paneRestore.panel.isConnected&&window.paneRestore.panel.hidden&&window.trace.errors.length===0&&(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()`));
+    record(`generic A close restores the prior workspace, visible tab focus and both pane preferences (${scenario})`, await active() === 'collections' && await survivorFocus('collections') && await callInPage(function (drawerPreference, leftOpen) { return (window.__jsonlViewVscodeApi.getState().studioActiveDrawer===drawerPreference&&window.__jsonlViewVscodeApi.getState().studioWorkbenchDetailOpen===true&&document.querySelector('.sessions-workbench').dataset.leftOpen===leftOpen&&window.paneRestore.panel.isConnected&&window.paneRestore.panel.hidden&&window.trace.errors.length===0&&(()=>{const e=document.activeElement,r=e.getBoundingClientRect();return r.left>=0&&r.right<=innerWidth&&r.top>=0&&r.bottom<=innerHeight&&e.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2));})()); }, preference, String(savedLeft)));
   }
 
   if (!importOnly) {
@@ -495,22 +508,22 @@ try {
   await key('Escape');record('Escape dismisses menu and restores tab focus',await evaluate(`!document.querySelector('[role="menu"]')&&document.activeElement.id==='studio-workspace-tab-collections'`));
   await context('collections');await menu('Move workspace right');
   record('menu reorders within unpinned partition',JSON.stringify(await opened())==='["previews","collections","document"]');
-  await act(`const source=document.querySelector('#studio-workspace-tab-document');
+  await act(function () { const source=document.querySelector('#studio-workspace-tab-document');
     const target=document.querySelector('#studio-workspace-tab-previews'),rect=target.getBoundingClientRect();
     const transfer=new DataTransfer();source.dispatchEvent(new DragEvent('dragstart',{bubbles:true,cancelable:true,dataTransfer:transfer}));
     const over=new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:transfer});target.dispatchEvent(over);
     target.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer,clientX:rect.left+1}));
-    source.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));window.internalDragAccepted=over.defaultPrevented;`);
+    source.dispatchEvent(new DragEvent('dragend',{bubbles:true,dataTransfer:transfer}));window.internalDragAccepted=over.defaultPrevented; });
   record('internal typed DOM drag reorders the real tab strip',await evaluate('window.internalDragAccepted')&&JSON.stringify(await opened())==='["document","previews","collections"]');
   for(const kind of ['files','text']) {
-    await act(`window.externalBefore=Array.from(document.querySelectorAll('.studio-workspace-tab')).map(e=>e.id).join(',');
+    await act(function (hasFiles) { window.externalBefore=Array.from(document.querySelectorAll('.studio-workspace-tab')).map(e=>e.id).join(',');
       window.externalBubble={dragover:0,drop:0};window.externalListener=e=>window.externalBubble[e.type]++;
       window.addEventListener('dragover',window.externalListener);window.addEventListener('drop',window.externalListener);
-      const transfer=new DataTransfer();${kind==='files'?'transfer.items.add(new File([\'{"synthetic":1}\\n\'],\'synthetic.jsonl\',{type:\'application/json\'}));':"transfer.setData('text/plain','{\"synthetic\":1}\\n');"}
+      const transfer=new DataTransfer();if (hasFiles) { transfer.items.add(new File(['{"synthetic":1}\n'],'synthetic.jsonl',{type:'application/json'})); } else { transfer.setData('text/plain','{"synthetic":1}\n'); }
       const target=document.querySelector('.studio-workspace-tab');
       target.dispatchEvent(new DragEvent('dragover',{bubbles:true,cancelable:true,dataTransfer:transfer}));
       target.dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:transfer}));
-      window.removeEventListener('dragover',window.externalListener);window.removeEventListener('drop',window.externalListener);`);
+      window.removeEventListener('dragover',window.externalListener);window.removeEventListener('drop',window.externalListener); }, kind==='files');
     record('external '+kind+' drag/drop bubbles beyond tabs and never reorders existing tabs',await evaluate(`window.externalBubble.dragover===1&&window.externalBubble.drop===1&&window.externalBefore===Array.from(document.querySelectorAll('.studio-workspace-tab')).map(e=>e.id).filter(id=>window.externalBefore.split(',').includes(id)).join(',')`));
   }
   record('final real component scenarios have no script errors',await evaluate('window.trace.errors.length===0'));
@@ -520,10 +533,10 @@ try {
     await click('#query-studio [aria-label="Search current records"]');
     if(mechanism!=='escape') {
       await input('#query-studio [aria-label="Search current records"]','bounded pending close');
-      await act('window.holdRows=true');await click('#query-studio [aria-label="Run query"]');
+      await act(function () { window.holdRows=true; });await click('#query-studio [aria-label="Run query"]');
       await until(()=>evaluate('window.heldRows.length===1'),'pending close '+mechanism);
     }
-    await act('window.queryCloseStart=window.trace.sent.length');
+    await act(function () { window.queryCloseStart=window.trace.sent.length; });
     if(mechanism==='tab') await close('Query Studio');
     else if(mechanism==='header') await click('#query-studio [aria-label="Close Query Studio"]');
     else await key('Escape');
@@ -533,7 +546,7 @@ try {
           :await active()==='previews'&&await survivorFocus('previews')));
     record(mechanism+' presentation close emits no CANCEL',await evaluate(`!window.trace.sent.slice(window.queryCloseStart).some(r=>r.type==='CANCEL')`));
     if(mechanism!=='escape') {
-      await act('window.holdRows=false;window.rowsReply(window.heldRows[0])');
+      await act(function () { window.holdRows=false;window.rowsReply(window.heldRows[0]); });
       record(mechanism+' late completion preserves closed Query and successor focus',!(await opened()).includes('query')
         &&(empty?await active()===null&&await visibleFocus():await active()==='previews'&&await survivorFocus('previews')));
     }
@@ -547,11 +560,11 @@ try {
     await clickByLabel('.studio-tree-paging button','Next page');
     await until(()=>evaluate(`document.querySelector('.studio-session-tree [title="Open session in JsonlView"]')?.textContent==='Bounded session 200'`),mode+' second catalog page');
     await click('[data-session-tree-item="provider:claude"] .studio-tree-provider-heading');
-    await act(`const viewport=document.querySelector('[data-session-tree-viewport]');viewport.scrollTop=350;`);
+    await act(function () { const viewport=document.querySelector('[data-session-tree-viewport]');viewport.scrollTop=350; });
     record(mode+' left continuity fixture has a real second page and nonzero scroll',await evaluate(`document.querySelector('[data-session-tree-viewport]').scrollTop>100`));
-    await act(`const pane=document.querySelector('#sessions-workbench-left')??document.querySelector('#studio-drawer');
+    await act(function () { const pane=document.querySelector('#sessions-workbench-left')??document.querySelector('#studio-drawer');
       window.leftBaseline={tree:document.querySelector('.studio-session-tree'),viewport:document.querySelector('[data-session-tree-viewport]'),
-        scroll:document.querySelector('[data-session-tree-viewport]').scrollTop,width:pane.getBoundingClientRect().width};`);
+        scroll:document.querySelector('[data-session-tree-viewport]').scrollTop,width:pane.getBoundingClientRect().width}; });
     await preserveLeft(mode,'baseline');
     await rail('Collections');await preserveLeft(mode,'right workspace activation');
     await resourceGeometry(mode,'wide Collections beside left tree');
@@ -595,7 +608,7 @@ try {
     await boot('workbench',{...tabsSeed(['sessions','collections','previews','import'],'sessions'),studioActiveDrawer:'sessions',studioLeftPaneWidth:340,studioWorkbenchDetailOpen:false});
     await click('.sessions-workbench > .studio-workspace-tabs .detail-layout-action');
     record('narrow '+route+' fixture explicitly opens Detail last with both wide panes visible',await evaluate(`!document.querySelector('#sessions-workbench-left').hidden&&!document.querySelector('#sessions-workbench-detail').hidden`));
-    await act(`window.narrowTree=document.querySelector('.studio-session-tree');`);
+    await act(function () { window.narrowTree=document.querySelector('.studio-session-tree'); });
     if(route===null) await toolsMenu('Close all workspaces');else await rail(route==='collections'?'Collections':'Previews');
     await client.send('Emulation.setDeviceMetricsOverride',{width:640,height:900,deviceScaleFactor:1,mobile:false});await paint();
     record('hidden Detail does not close LEFT when '+route+' shrinks below 760',await evaluate(`(()=>{
@@ -619,18 +632,18 @@ try {
       await until(()=>evaluate(`Boolean(document.querySelector('#studio-workspace-panel-collections [aria-label="Rename collection"]:not([disabled])'))`),mode+' selected collection');
       await input('#studio-workspace-panel-collections [aria-label="Rename collection"]','Renamed bounded collection');
     }
-    await act(`window.holdResourceType=${JSON.stringify(action)};window.heldResource=undefined;window.resourceStart=window.trace.sent.length;`);
+    await act(function (actionType) { window.holdResourceType=actionType;window.heldResource=undefined;window.resourceStart=window.trace.sent.length; }, action);
     if(action==='collections-list') await click('#studio-workspace-panel-collections .studio-resource-open');
     else await clickByLabel('#studio-workspace-panel-collections button','Rename');
-    await until(()=>evaluate(`window.heldResource?.payload.type===${JSON.stringify(action)}`),mode+' held '+action);
+    await until(()=>callInPage(function (actionType) { return (window.heldResource?.payload.type===actionType); }, action),mode+' held '+action);
     await click(mode==='native'?'[aria-label="Close studio drawer"]':'.sessions-workbench > .studio-workspace-tabs .navigator-action');
     if(mode==='native') {await rail('Agent Sessions');await rail('Collections');}
     else await click('.sessions-workbench > .studio-workspace-tabs .navigator-action');
     record(mode+' LEFT toggles preserve the original held '+action+' without cancel or reissue',await evaluate(`window.trace.sent.slice(window.resourceStart).filter(r=>r.payload?.type===window.holdResourceType).length===1
       &&!window.trace.sent.slice(window.resourceStart).some(r=>r.type==='CANCEL'&&r.payload?.targetRequestId===window.heldResource.requestId)`));
-    await act(`window.holdResourceType=undefined;${action==='collection-mutate'?"window.collectionName='Renamed bounded collection';":''}window.hostReply(window.heldResource);`);
+    await act(function (isMutation) { window.holdResourceType=undefined;if (isMutation) window.collectionName='Renamed bounded collection';window.hostReply(window.heldResource); }, action==='collection-mutate');
     await until(()=>evaluate(`Boolean(document.querySelector('#studio-workspace-panel-collections [aria-label="Rename collection"]:not([disabled])'))`),mode+' original resource reply accepted');
-    record(mode+' original '+action+' reply clears busy and shows current collection',await evaluate(`document.querySelector('#studio-workspace-panel-collections h3')?.textContent===${JSON.stringify(action==='collection-mutate'?'Renamed bounded collection':'Bounded collection')}`));
+    record(mode+' original '+action+' reply clears busy and shows current collection',await callInPage(function (expectedName) { return (document.querySelector('#studio-workspace-panel-collections h3')?.textContent===expectedName); }, action==='collection-mutate'?'Renamed bounded collection':'Bounded collection'));
     if(action==='collection-mutate') record(mode+' mutation is not replayed by completion refresh',await evaluate(`window.trace.sent.slice(window.resourceStart).filter(r=>r.payload?.type==='collection-mutate').length===1`));
     record(mode+' resource LEFT toggle scenario has no script errors for '+action,await evaluate('window.trace.errors.length===0'));
   }
