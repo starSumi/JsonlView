@@ -193,14 +193,17 @@ test('reports ambiguous publication or corrupt public bytes without modifying pu
 
 test('uses anonymous asset readback and does not forward the draft API token to redirects', async () => {
   const requests = [];
+  const asset = { ...assets[0], id: 5 };
   const client = githubClient(repository, 'test-token', async (url, options) => {
     requests.push([String(url), options]);
-    if (String(url).startsWith('https://api.github.com') && options.headers.Accept === 'application/octet-stream') {
+    const requestUrl = new URL(url);
+    if (requestUrl.origin === 'https://api.github.com'
+      && requestUrl.pathname === `/repos/${repository}/releases/assets/${asset.id}`
+      && options.headers.Accept === 'application/octet-stream') {
       return new Response(null, { status: 302, headers: { Location: 'https://release-assets.githubusercontent.com/signed' } });
     }
     return new Response('{}', { status: options.method === 'POST' ? 201 : 200 });
   });
-  const asset = { ...assets[0], id: 5 };
   await client.upload(1, asset);
   await client.download(candidate().tag, asset, true);
   await client.download(candidate().tag, asset, false);
