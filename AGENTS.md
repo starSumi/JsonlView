@@ -867,6 +867,12 @@ harness paths, private transcripts, credentials, and generated screenshots.
 The harness may retain review variants as external evidence, but the product
 must not load them at runtime.
 
+After writing or changing product Markdown (`.md`), run
+`pnpm check:docs-mermaid -- path/to/file.md` for the touched files. CI runs
+`pnpm check:docs-mermaid` across the repository, including archived documents.
+In Mermaid sequence message text, escape literal semicolons as `#59;`.
+The guard checks syntax, not visual parity with GitHub.
+
 ## Completion Levels
 
 Report the highest completion level reached:
