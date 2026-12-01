@@ -21,15 +21,24 @@ const archive = {
 
 async function withExternalDirectory(check: (root: string) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'jsonlview-marketplace-output-'));
-  try {
-    await check(root);
-  } finally {
+  const cleanup = async () => {
     const relativeRoot = relative(resolve(tmpdir()), await realpath(root));
     if (!relativeRoot || relativeRoot.startsWith('..') || isAbsolute(relativeRoot)) {
       throw new Error('Refusing to remove an unexpected report test directory');
     }
     await rm(root, { recursive: true });
+  };
+  try {
+    await check(root);
+  } catch (bodyError) {
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      throw new AggregateError([bodyError, cleanupError], 'Marketplace test and report directory cleanup both failed');
+    }
+    throw bodyError;
   }
+  await cleanup();
 }
 
 async function failedReport(output: string, inputs: string[]) {
