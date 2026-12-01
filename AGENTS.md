@@ -383,6 +383,10 @@ Use narrower gates when appropriate:
   gate, including full coverage. The Windows package job preserves checkout
   line endings and runs its native checks, type checks, and paired VSIX
   preflights before retaining release artifacts.
+- Windows PR coverage and npm release checks preserve checkout line endings,
+  require Git history for revision checks, and resolve the runner temporary
+  directory to its native filesystem path. The PR job verifies coverage
+  without uploading release artifacts or publishing packages.
 - Keep showcase image paths relative in the source README. During registry
   VSIX packaging, project allowlisted images to public GitHub Raw URLs pinned
   to the candidate commit, and verify the final archived README against the

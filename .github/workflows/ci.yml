@@ -102,9 +102,14 @@ jobs:
   native-windows:
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.autocrlf
+      GIT_CONFIG_VALUE_0: 'false'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          fetch-depth: 0
           persist-credentials: false
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1 peeled commit
         with:
@@ -114,6 +119,16 @@ jobs:
           node-version: 24.15.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - name: Run Windows coverage with canonical temp paths
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $testTemp = node -p 'require("node:fs").realpathSync.native(process.env.RUNNER_TEMP)'
+          if ($LASTEXITCODE -ne 0 -or -not $testTemp) { throw 'Failed to resolve the runner temporary directory.' }
+          $env:TEMP = $testTemp
+          $env:TMP = $testTemp
+          pnpm test:coverage
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Validate locked native manifest
         shell: pwsh
         run: cargo metadata --manifest-path native/jsonl-core/Cargo.toml --locked --no-deps --format-version 1 | Out-Null
