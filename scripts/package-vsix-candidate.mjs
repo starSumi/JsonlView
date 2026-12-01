@@ -60,17 +60,18 @@ try {
 
   const packageJson = JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8'));
   const readme = await readFile(resolve(root, 'README.md'), 'utf8');
+  const releaseTarget = options.target === undefined ? undefined : await resolveExtensionTarget(options.target);
   const projectedReadme = projectArtifactReadme(readme, {
     repositoryUrl: packageJson.repository?.url,
     commitSha: sourceState.sha,
     allowedPaths: [...VSIX_PUBLIC_FILES, ...VSIX_PUBLIC_ASSETS],
+    registryVsix: releaseTarget !== undefined,
   });
   for (const file of VSIX_PUBLIC_FILES) {
     if (file === 'README.md') continue;
     await cp(resolve(root, file), resolve(staging, file));
   }
   await writeFile(resolve(staging, 'README.md'), projectedReadme, 'utf8');
-  const releaseTarget = options.target === undefined ? undefined : await resolveExtensionTarget(options.target);
   if (releaseTarget !== undefined) {
     if (options.publisher !== undefined && options.publisher !== releaseTarget.publisher) {
       throw new Error(`publisher override differs from release target ${releaseTarget.key}`);
@@ -127,7 +128,9 @@ try {
     env: buildVsceEnvironment(process.env),
   });
 
-  const archive = await inspectVsixArchive(output);
+  const archive = await inspectVsixArchive(output, {
+    expectedReadmeSha256: createHash('sha256').update(projectedReadme, 'utf8').digest('hex'),
+  });
   const embeddedNative = archive.native;
   const embeddedBundle = archive.bundle;
   const archiveIdentityIssues = compareVsixArchiveIdentity(archive.identity, packageJson, 'staged package');

@@ -54,6 +54,41 @@ describe('VSIX package policy', () => {
       + `${'b'.repeat(40)}/docs/decisions/001.md) and [format](docs/format-and-profile-boundaries.md)`);
   });
 
+  it('projects every source showcase image for both registry VSIXs and leaves local and npm images relative', async () => {
+    const readme = await readFile(resolve(import.meta.dirname, '../../README.md'), 'utf8');
+    const assets: string[] = extractReferencedAssets(readme);
+    expect(assets.length).toBeGreaterThan(0);
+    const commitSha = 'b'.repeat(40);
+    const options = {
+      repositoryUrl: 'git+https://github.com/starSumi/JsonlView.git',
+      commitSha,
+      allowedPaths: [...VSIX_PUBLIC_FILES, ...VSIX_PUBLIC_ASSETS],
+    };
+    const defaultProjection = projectArtifactReadme(readme, options);
+    const registryProjection = projectArtifactReadme(readme, { ...options, registryVsix: true });
+    const rawBase = `https://raw.githubusercontent.com/starSumi/JsonlView/${commitSha}/`;
+    const expected = assets.reduce((text, asset) => text.replaceAll(`](${asset})`, `](${rawBase}${asset})`), defaultProjection);
+
+    expect(registryProjection).toBe(expected);
+    expect(extractReferencedAssets(registryProjection)).toEqual([]);
+    expect(extractReferencedAssets(defaultProjection)).toEqual(assets);
+    expect(() => projectArtifactReadme(readme, {
+      ...options, registryVsix: true, repositoryUrl: 'https://github.com/another/JsonlView',
+    })).toThrow(/public repository/);
+    expect(() => projectArtifactReadme(readme, {
+      ...options, registryVsix: true, commitSha: 'main',
+    })).toThrow(/full 40-character/);
+    expect(() => projectArtifactReadme('![Private](docs/assets/private.png)', {
+      ...options, registryVsix: true,
+    })).toThrow(/outside the artifact allowlist/);
+    expect(() => projectArtifactReadme('![Timeline][asset]\n\n[asset]: docs/assets/codex-timeline-exec.png', {
+      ...options, registryVsix: true,
+    })).toThrow(/pinned to the candidate commit/);
+    expect(() => projectArtifactReadme('<img src="docs/assets/codex-timeline-exec.png">', {
+      ...options, registryVsix: true,
+    })).toThrow(/not HTML images/);
+  });
+
   it('rejects source, test, governance, build, and credential paths', () => {
     expect(VSIX_FORBIDDEN_PREFIXES).toEqual(expect.arrayContaining([
       'src/', 'test/', 'scripts/', '.github/', 'report/', 'state/',

@@ -383,6 +383,11 @@ Use narrower gates when appropriate:
   gate, including full coverage. The Windows package job preserves checkout
   line endings and runs its native checks, type checks, and paired VSIX
   preflights before retaining release artifacts.
+- Keep showcase image paths relative in the source README. During registry
+  VSIX packaging, project allowlisted images to public GitHub Raw URLs pinned
+  to the candidate commit, and verify the final archived README against the
+  staged bytes. Both hosted VSIXs carry the same README. Publish the approved
+  packages unchanged; upload flags do not rewrite a prebuilt VSIX.
 - Protected extension delivery requires local installation and reload evidence
   for each hosted VSIX. An isolated reload receipt is verified again against
   that target's hosted preflight and manifest; it cannot replace installation

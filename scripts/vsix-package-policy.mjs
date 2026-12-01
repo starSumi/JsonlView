@@ -1,3 +1,4 @@
+import MarkdownIt from 'markdown-it';
 import { DISTRIBUTION_FILES } from './bundle-integrity.mjs';
 
 /**
@@ -65,6 +66,10 @@ const FORBIDDEN_FILE_PATTERN = /(?:^|\/)(?:\.vscodeignore|Cargo(?:\.lock|\.toml)
 const TEST_FILE_PATTERN = /(?:^|\/)[^/]+\.(?:test|spec)\.[^/]+$/iu;
 const SENSITIVE_NAME_PATTERN = /(?:^|\/)(?:fixtures?|transcripts?|recordings?)(?:\/|\.|$)|(?:^|\/)[^/]*\.(?:transcript|fixture)(?:\.[^/]*)?$/iu;
 const CREDENTIAL_NAME_PATTERN = /(?:^|\/)(?:credentials?|secrets?|tokens?)(?:[-_.]|\/|$)/iu;
+const PUBLIC_REPOSITORY = 'starSumi/JsonlView';
+const PUBLIC_IMAGE_ROOT = `https://raw.githubusercontent.com/${PUBLIC_REPOSITORY}/`;
+const FULL_COMMIT_SHA = /^[0-9a-f]{40}$/iu;
+const readmeMarkdown = new MarkdownIt({ html: true });
 
 /** Normalize both staging-relative and VSIX archive paths to one contract. */
 export function normalizeVsixPath(value) {
@@ -130,27 +135,61 @@ export function missingVsixRequiredFiles(paths) {
 
 /**
  * Project README links for a narrow public artifact while leaving the source
- * README untouched. Retained docs and showcase images stay package-relative;
- * links to repository docs outside the artifact point to the exact source
- * commit so they remain navigable without widening the package payload.
+ * README untouched. Only registry VSIXs rewrite showcase images; both need
+ * identical payloads for the pair gate. Retained documentation stays relative.
  */
-export function projectArtifactReadme(readme, { repositoryUrl, commitSha, allowedPaths }) {
+export function projectArtifactReadme(readme, { repositoryUrl, commitSha, allowedPaths, registryVsix = false }) {
   if (typeof readme !== 'string') throw new TypeError('README content must be a string.');
   const sourceBase = githubBlobBase(repositoryUrl, commitSha);
+  if (registryVsix && sourceBase !== `https://github.com/${PUBLIC_REPOSITORY}/blob/${commitSha}/`) {
+    throw new Error('Registry VSIX README images require the canonical public repository.');
+  }
   const allowed = new Set(allowedPaths.map(normalizeReadmePath));
-  return readme.replace(/(!?)\[([^\]]*)\]\((docs\/[^)\s]+)([^)]*)\)/g, (whole, imageMarker, label, target, suffix) => {
+  const projected = readme.replace(/(!?)\[([^\]]*)\]\((docs\/[^)\s]+)([^)]*)\)/g, (whole, imageMarker, label, target, suffix) => {
     const normalizedTarget = normalizeReadmePath(target);
-    if (allowed.has(normalizedTarget)) return whole;
+    if (allowed.has(normalizedTarget)) {
+      if (registryVsix && imageMarker === '!' && VSIX_PUBLIC_ASSETS.includes(normalizedTarget)) {
+        return `![${label}](${PUBLIC_IMAGE_ROOT}${commitSha}/${normalizedTarget}${suffix})`;
+      }
+      return whole;
+    }
     if (imageMarker === '!') {
       throw new Error(`README references an image outside the artifact allowlist: ${target}`);
     }
     const encodedTarget = normalizedTarget.split('/').map(encodeURIComponent).join('/');
     return `[${label}](${sourceBase}${encodedTarget}${suffix})`;
   });
+  if (registryVsix) assertRegistryVsixReadmeImages(projected, commitSha);
+  return projected;
+}
+
+export function assertRegistryVsixReadmeImages(readme, expectedRevision) {
+  if (typeof readme !== 'string') throw new Error('Registry VSIX README is missing.');
+  let revision = expectedRevision;
+  let imageCount = 0;
+  const tokens = readmeMarkdown.parse(readme, {});
+  while (tokens.length > 0) {
+    const token = tokens.pop();
+    if (token.children !== null) tokens.push(...token.children);
+    if ((token.type === 'html_block' || token.type === 'html_inline') && /<img\b/iu.test(token.content)) {
+      throw new Error('Registry VSIX README requires Markdown showcase images, not HTML images.');
+    }
+    if (token.type !== 'image') continue;
+    imageCount += 1;
+    const src = token.attrGet('src');
+    const [imageRevision, ...assetSegments] = src?.startsWith(PUBLIC_IMAGE_ROOT)
+      ? src.slice(PUBLIC_IMAGE_ROOT.length).split('/') : [];
+    revision ??= imageRevision;
+    if (!FULL_COMMIT_SHA.test(imageRevision ?? '') || imageRevision !== revision
+      || !VSIX_PUBLIC_ASSETS.includes(assetSegments.join('/'))) {
+      throw new Error('Registry VSIX README image must use an allowlisted public asset pinned to the candidate commit.');
+    }
+  }
+  if (imageCount === 0) throw new Error('Registry VSIX README has no showcase images.');
 }
 
 function githubBlobBase(repositoryUrl, commitSha) {
-  if (typeof commitSha !== 'string' || !/^[0-9a-f]{40}$/iu.test(commitSha)) {
+  if (typeof commitSha !== 'string' || !FULL_COMMIT_SHA.test(commitSha)) {
     throw new Error('README repository links require a full 40-character source commit SHA.');
   }
   if (typeof repositoryUrl !== 'string' || repositoryUrl.trim().length === 0) {

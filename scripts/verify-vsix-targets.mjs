@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -5,6 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { inspectVsixArchive, VSIX_MANIFEST_ENTRY, VSIX_PACKAGE_ENTRY } from './vsix-archive-integrity.mjs';
 import { resolveExtensionTarget } from './release-targets.mjs';
+import { assertRegistryVsixReadmeImages } from './vsix-package-policy.mjs';
 
 const IDENTITY_ENTRIES = new Set([VSIX_MANIFEST_ENTRY, VSIX_PACKAGE_ENTRY]);
 
@@ -12,13 +14,16 @@ if (isMainModule()) await main();
 
 async function main() {
   const options = parseArgs(process.argv.slice(2));
+  const expectedRevision = execFileSync('git', ['rev-parse', 'HEAD'], {
+    cwd: resolve(import.meta.dirname, '..'), encoding: 'utf8', windowsHide: true,
+  }).trim();
   const [openVsx, marketplace, openVsxTarget, marketplaceTarget] = await Promise.all([
     inspectVsixArchive(options.openVsx),
     inspectVsixArchive(options.marketplace),
     resolveExtensionTarget('open-vsx'),
     resolveExtensionTarget('marketplace'),
   ]);
-  const result = verifyVsixTargetEvidence({ openVsx, marketplace }, { openVsxTarget, marketplaceTarget });
+  const result = verifyVsixTargetEvidence({ openVsx, marketplace }, { openVsxTarget, marketplaceTarget, expectedRevision });
   if (options.out !== undefined) {
     await mkdir(dirname(options.out), { recursive: true });
     await writeFile(options.out, `${JSON.stringify(result, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
@@ -28,7 +33,7 @@ async function main() {
 }
 
 /** Prove that target VSIX files differ only in their declared registry identity. */
-export function verifyVsixTargetEvidence({ openVsx, marketplace }, { openVsxTarget, marketplaceTarget }) {
+export function verifyVsixTargetEvidence({ openVsx, marketplace }, { openVsxTarget, marketplaceTarget, expectedRevision }) {
   const failures = [];
   validateIdentity(openVsx?.identity?.package, openVsxTarget, 'Open VSX', failures);
   validateIdentity(marketplace?.identity?.package, marketplaceTarget, 'Marketplace', failures);
@@ -38,6 +43,11 @@ export function verifyVsixTargetEvidence({ openVsx, marketplace }, { openVsxTarg
   if (openVersion !== marketplaceVersion) failures.push('extension versions differ between target VSIX files');
 
   compareTargetMetadata(openVsx, marketplace, failures);
+  try {
+    assertRegistryVsixReadmeImages(openVsx?.metadata?.readme, expectedRevision);
+  } catch (error) {
+    failures.push(error.message);
+  }
   compareTargetDigest('native payload', openVsx?.native?.sha256, marketplace?.native?.sha256, failures);
   compareTargetDigest('production bundle', openVsx?.bundle?.sha256, marketplace?.bundle?.sha256, failures);
   const openFiles = comparableFileMap(openVsx?.files);
