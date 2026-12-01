@@ -12,6 +12,7 @@ const yauzl = require('yauzl');
 export const VSIX_CONTENT_TYPES_ENTRY = '[Content_Types].xml';
 export const VSIX_MANIFEST_ENTRY = 'extension.vsixmanifest';
 export const VSIX_PACKAGE_ENTRY = 'extension/package.json';
+const VSIX_README_ENTRY = 'extension/readme.md';
 export const VSIX_NATIVE_ENTRY = 'extension/native/jsonl-core/jsonl_core.win32-x64-msvc.node';
 export const VSIX_DIST_PREFIX = 'extension/dist/';
 export const VSIX_LEGAL_PREFIX = 'extension/';
@@ -43,7 +44,7 @@ const REQUIRED_ENTRIES = new Set([
  * traversal. The returned artifact, native, and dist digests therefore refer
  * to the same stable archive snapshot.
  */
-export async function inspectVsixArchive(vsixPath) {
+export async function inspectVsixArchive(vsixPath, { expectedReadmeSha256 } = {}) {
   const path = resolve(vsixPath);
   const pathBefore = await lstat(path, { bigint: true });
   assertRegularArchive(pathBefore);
@@ -65,6 +66,10 @@ export async function inspectVsixArchive(vsixPath) {
       sha256: createHash('sha256').update(snapshot).digest('hex'),
     };
     const contents = await scanCentralDirectory(snapshot);
+    if (expectedReadmeSha256 !== undefined
+      && contents.files.find((file) => file.path.toLowerCase() === VSIX_README_ENTRY)?.sha256 !== expectedReadmeSha256) {
+      throw new Error('finished VSIX README differs from the staged projection');
+    }
 
     const descriptorAfter = await handle.stat({ bigint: true });
     const pathAfter = await lstat(path, { bigint: true });
@@ -221,7 +226,7 @@ function scanCentralDirectory(snapshot) {
           zipfile,
           entry,
           payloadLimit(name) ?? MAX_OTHER_ENTRY_BYTES,
-          name === VSIX_PACKAGE_ENTRY || name === VSIX_MANIFEST_ENTRY,
+          name === VSIX_PACKAGE_ENTRY || name === VSIX_MANIFEST_ENTRY || name.toLowerCase() === VSIX_README_ENTRY,
         )
           .then((payload) => {
             if (settled) return;
@@ -296,6 +301,7 @@ function scanCentralDirectory(snapshot) {
             metadata: {
               packageJson: decodeUtf8(payloads.get(VSIX_PACKAGE_ENTRY)?.contents),
               vsixManifest: decodeUtf8(payloads.get(VSIX_MANIFEST_ENTRY)?.contents),
+              readme: decodeUtf8(payloads.get(portableNames.get(VSIX_README_ENTRY))?.contents),
             },
             entries: { count: entryCount, uncompressedBytes: totalUncompressedBytes },
           };
@@ -365,7 +371,8 @@ function validateEntryName(name) {
 }
 
 function payloadLimit(name) {
-  if (name === VSIX_CONTENT_TYPES_ENTRY || name === VSIX_PACKAGE_ENTRY || name === VSIX_MANIFEST_ENTRY) return MAX_METADATA_BYTES;
+  if (name === VSIX_CONTENT_TYPES_ENTRY || name === VSIX_PACKAGE_ENTRY
+    || name === VSIX_MANIFEST_ENTRY || name.toLowerCase() === VSIX_README_ENTRY) return MAX_METADATA_BYTES;
   if (name === VSIX_NATIVE_ENTRY) return MAX_NATIVE_BYTES;
   if (DIST_ENTRIES.has(name)) return MAX_DIST_FILE_BYTES;
   if (isLegalEntry(name)) return MAX_LEGAL_FILE_BYTES;

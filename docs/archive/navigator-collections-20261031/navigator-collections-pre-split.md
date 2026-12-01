@@ -145,9 +145,9 @@ sequenceDiagram
   participant Views as Upper/lower projections
   User->>Action: context command (fileInto/unfile/move/alias/archive)
   Action->>Host: bounded request + expectedRevision
-  Host->>Host: authorize selected source; verify identity and provider status
-  Host->>Host: Codex same-authority/thread resolves one anchor; no access grant
-  Host->>Store: BEGIN IMMEDIATE; CAS; mutate owned rows
+  Host->>Host: authorize selected source#59; verify identity and provider status
+  Host->>Host: Codex same-authority/thread resolves one anchor#59; no access grant
+  Host->>Store: BEGIN IMMEDIATE#59; CAS#59; mutate owned rows
   Store-->>Host: commit metadataRevision + receipt
   Host->>Views: invalidate once with shared revision
   Views->>Host: read upper/lower/archived with bound cursor

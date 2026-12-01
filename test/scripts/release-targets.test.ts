@@ -15,6 +15,8 @@ const sharedFiles = [
   { path: 'extension/package.json', bytes: 12, sha256: '3'.repeat(64) },
   { path: 'extension.vsixmanifest', bytes: 13, sha256: '4'.repeat(64) },
 ];
+const candidateRevision = 'a'.repeat(40);
+const candidateReadme = `![Timeline](https://raw.githubusercontent.com/starSumi/JsonlView/${candidateRevision}/docs/assets/codex-timeline-exec.png)`;
 
 function archive(
   name: string,
@@ -42,6 +44,7 @@ function archive(
     metadata: {
       packageJson: JSON.stringify(packageJson),
       vsixManifest: `<PackageManifest><Metadata><Identity Language="en-US" Id="${name}" Version="0.2.1" Publisher="Sumi-Sophia" /><DisplayName>${displayName}</DisplayName><Categories>Other</Categories>${manifestSuffix}</Metadata></PackageManifest>`,
+      readme: candidateReadme,
     },
   };
 }
@@ -114,6 +117,26 @@ describe('release target contract', () => {
         marketplace: { ...result.targets.marketplace, sha256: '9'.repeat(64) },
       },
     })).not.toBe(result.pairSha256);
+  });
+
+  it.each([
+    ['relative source link', '![Timeline](docs/assets/codex-timeline-exec.png)'],
+    ['floating revision', candidateReadme.replace(candidateRevision, 'main')],
+    ['different commit', candidateReadme.replace(candidateRevision, 'b'.repeat(40))],
+  ])('rejects an equally broken target pair with a %s', async (_label, readme) => {
+    const contract = await loadReleaseTargets();
+    const openVsx = archive('jsonl-view', 'JsonlView');
+    const marketplace = archive('jsonlview-data-studio', 'JsonlView Data Studio');
+    const result = verifyVsixTargetEvidence({
+      openVsx: { ...openVsx, metadata: { ...openVsx.metadata, readme } },
+      marketplace: { ...marketplace, metadata: { ...marketplace.metadata, readme } },
+    }, {
+      openVsxTarget: { key: 'open-vsx', ...contract.extensions['open-vsx'] },
+      marketplaceTarget: { key: 'marketplace', ...contract.extensions.marketplace },
+      expectedRevision: candidateRevision,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures).toEqual(['Registry VSIX README image must use an allowlisted public asset pinned to the candidate commit.']);
   });
 
   it('rejects shared payload drift and incorrect target identity', async () => {

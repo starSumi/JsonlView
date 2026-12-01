@@ -98,7 +98,7 @@ async function main() {
   }
   if (options.vsixPairReport !== undefined && options.pairedVsixArtifact !== undefined
     && options.vsixArtifact !== undefined && options.vsixTarget !== undefined) {
-    await checkVsixPairEvidence(options.vsixPairReport, options.vsixArtifact, options.pairedVsixArtifact, options.vsixTarget);
+    await checkVsixPairEvidence(options.vsixPairReport, options.vsixArtifact, options.pairedVsixArtifact, options.vsixTarget, revision);
   }
 
   const outputPath = options.out === undefined ? undefined : resolve(options.out);
@@ -537,7 +537,7 @@ async function checkVsixManifest(manifestPath, artifactPath, revision, gitIdenti
   };
 }
 
-async function checkVsixPairEvidence(reportPath, currentArtifactPath, pairedArtifactPath, selectedTarget) {
+async function checkVsixPairEvidence(reportPath, currentArtifactPath, pairedArtifactPath, selectedTarget, expectedRevision) {
   if (![reportPath, currentArtifactPath, pairedArtifactPath].every(isOutsideProductCheckout)) {
     fail('vsixPair.path', 'pair report and both VSIX artifacts must be outside the product checkout');
     return;
@@ -550,9 +550,10 @@ async function checkVsixPairEvidence(reportPath, currentArtifactPath, pairedArti
     ]);
     const openVsxTarget = getExtensionTarget('open-vsx');
     const marketplaceTarget = getExtensionTarget('marketplace');
-    const evidence = selectedTarget === 'open-vsx'
-      ? verifyVsixTargetEvidence({ openVsx: current, marketplace: paired }, { openVsxTarget, marketplaceTarget })
-      : verifyVsixTargetEvidence({ openVsx: paired, marketplace: current }, { openVsxTarget, marketplaceTarget });
+    const archives = selectedTarget === 'open-vsx'
+      ? { openVsx: current, marketplace: paired }
+      : { openVsx: paired, marketplace: current };
+    const evidence = verifyVsixTargetEvidence(archives, { openVsxTarget, marketplaceTarget, expectedRevision });
     if (!evidence.ok) fail('vsixPair.equality', evidence.failures.join('; '));
     const recordedPairSha256 = typeof recorded?.pairSha256 === 'string' ? recorded.pairSha256.toLowerCase() : undefined;
     const computedPairSha256 = computeVsixPairSha256(evidence);

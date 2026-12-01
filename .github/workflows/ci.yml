@@ -40,6 +40,8 @@ jobs:
         run: |
           pnpm check:agent-spec -- --base "$AGENT_SPEC_BASE" --head "$AGENT_SPEC_HEAD"
           pnpm check:docs-index -- --base "$AGENT_SPEC_BASE" --head "$AGENT_SPEC_HEAD"
+      - name: Validate Mermaid in product Markdown
+        run: pnpm check:docs-mermaid
       - name: Audit production dependencies
         run: pnpm audit --prod --audit-level high
       - name: Audit all dependencies

@@ -387,6 +387,11 @@ Use narrower gates when appropriate:
   require Git history for revision checks, and resolve the runner temporary
   directory to its native filesystem path. The PR job verifies coverage
   without uploading release artifacts or publishing packages.
+- Keep showcase image paths relative in the source README. During registry
+  VSIX packaging, project allowlisted images to public GitHub Raw URLs pinned
+  to the candidate commit, and verify the final archived README against the
+  staged bytes. Both hosted VSIXs carry the same README. Publish the approved
+  packages unchanged; upload flags do not rewrite a prebuilt VSIX.
 - Protected extension delivery requires local installation and reload evidence
   for each hosted VSIX. An isolated reload receipt is verified again against
   that target's hosted preflight and manifest; it cannot replace installation
@@ -402,6 +407,9 @@ Use narrower gates when appropriate:
 - A package version change is a release-contract change: update CHANGELOG.md,
   rerun the full mandatory commands, and bind every candidate artifact to the
   clean revision before any registry promotion.
+  Check that the candidate version is not already present on the destination
+  registry before preparing it for promotion; do not retry with altered bytes
+  under an existing version.
 
 ## Change Contract
 
@@ -870,6 +878,12 @@ also use the mandatory commands below. Design documents must remain free of
 harness paths, private transcripts, credentials, and generated screenshots.
 The harness may retain review variants as external evidence, but the product
 must not load them at runtime.
+
+After writing or changing product Markdown (`.md`), run
+`pnpm check:docs-mermaid -- path/to/file.md` for the touched files. CI runs
+`pnpm check:docs-mermaid` across the repository, including archived documents.
+In Mermaid sequence message text, escape literal semicolons as `#59;`.
+The guard checks syntax, not visual parity with GitHub.
 
 ## Completion Levels
 
