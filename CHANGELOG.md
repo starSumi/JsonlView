@@ -2,8 +2,13 @@
 
 ## Unreleased
 
-This section describes source changes prepared for 0.2.12, not a published
-package or installed-host acceptance result.
+- Fix broken showcase images in the Open VSX listing. Extension packages now
+  point to images from the same GitHub commit as the build.
+
+## 0.2.12
+
+These notes describe the source prepared for 0.2.12; they are not a record of
+installed-host acceptance.
 For comparison with public 0.2.8, also read the historical 0.2.9 notes below.
 Those local notes do not establish public distribution.
 

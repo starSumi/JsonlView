@@ -403,6 +403,9 @@ Use narrower gates when appropriate:
 - A package version change is a release-contract change: update CHANGELOG.md,
   rerun the full mandatory commands, and bind every candidate artifact to the
   clean revision before any registry promotion.
+  Check that the candidate version is not already present on the destination
+  registry before preparing it for promotion; do not retry with altered bytes
+  under an existing version.
 
 ## Change Contract
 
