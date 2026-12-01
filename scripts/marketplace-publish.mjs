@@ -40,9 +40,11 @@ export function parseArgs(args) {
     intervalMs: parseBoundedNumber(process.env.JSONLVIEW_MARKETPLACE_READBACK_INTERVAL_MS, DEFAULT_INTERVAL_MS, 1_000, 60_000),
   };
   const options = args[0] === '--' ? args.slice(1) : args;
+  let oidc = false;
   for (let index = 0; index < options.length; index += 1) {
     const arg = options[index];
     if (arg === '--publish') parsed.mode = 'publish';
+    else if (arg === '--oidc') oidc = true;
     else if (arg === '--vsix') parsed.vsix = nextValue(options, ++index, arg);
     else if (arg === '--provenance') parsed.provenance = nextValue(options, ++index, arg);
     else if (arg === '--preflight') parsed.preflight = nextValue(options, ++index, arg);
@@ -52,11 +54,13 @@ export function parseArgs(args) {
     else if (arg === '--out') parsed.out = nextValue(options, ++index, arg);
     else if (arg === '--timeout-ms') parsed.timeoutMs = parseBoundedNumber(nextValue(options, ++index, arg), DEFAULT_TIMEOUT_MS, 5_000, 900_000);
     else if (arg === '--interval-ms') parsed.intervalMs = parseBoundedNumber(nextValue(options, ++index, arg), DEFAULT_INTERVAL_MS, 1_000, 60_000);
-    else if (arg === '--pat') throw new Error('PATs must come from VSCE_PAT, never from command-line arguments');
+    else if (arg === '--pat' || arg.startsWith('--pat=')) throw new Error('Marketplace PAT authentication is not supported');
     else if (arg === '--') throw new Error('Unexpected argument separator');
-    else throw new Error(`Unknown argument: ${arg}`);
+    else throw new Error('Unknown Marketplace CLI argument');
   }
   if (parsed.vsix === undefined) throw new Error('--vsix <exact .vsix> is required');
+  if (parsed.mode === 'publish' && !oidc) throw new Error('--publish requires --oidc');
+  if (parsed.mode !== 'publish' && oidc) throw new Error('--oidc is only valid with --publish');
   if (parsed.intervalMs > parsed.timeoutMs) throw new Error('--interval-ms cannot exceed --timeout-ms');
   if (parsed.mode === 'publish' && (parsed.provenance === undefined || parsed.preflight === undefined)) {
     throw new Error('--publish requires both --provenance and --preflight');
@@ -184,8 +188,10 @@ async function main() {
     ...(options.provenance === undefined ? [] : [resolve(options.provenance)]),
     ...(options.preflight === undefined ? [] : [resolve(options.preflight)])];
   if (options.out !== undefined) await assertReportOutput(options.out, reportInputs);
-  await assertOutsideTree(root, archivePath, 'VSIX');
-  const archive = await inspectVsixArchive(archivePath);
+  await assertExternalPath(archivePath, 'VSIX');
+  const archive = await inspectVsixArchive(archivePath).catch(() => {
+    throw new Error('Cannot read or validate the VSIX archive');
+  });
   const target = buildTarget(options.publisher, options.extensionName, archive.identity.package.version);
   const report = {
     schemaVersion: 1,
@@ -200,12 +206,12 @@ async function main() {
   let reservedReport;
   const finishReport = (status, issues) => finish(report, status, issues, options.out, reportInputs, reservedReport);
   if (options.provenance !== undefined) {
-    await assertOutsideTree(root, resolve(options.provenance), 'provenance');
-    report.preconditions.provenance = validateProvenance(await readJson(options.provenance), archive, target);
+    await assertExternalPath(resolve(options.provenance), 'provenance');
+    report.preconditions.provenance = validateProvenance(await readJson(options.provenance, 'provenance'), archive, target);
   }
   if (options.preflight !== undefined) {
-    await assertOutsideTree(root, resolve(options.preflight), 'preflight');
-    report.preconditions.preflight = validatePreflight(await readJson(options.preflight), archive, target);
+    await assertExternalPath(resolve(options.preflight), 'preflight');
+    report.preconditions.preflight = validatePreflight(await readJson(options.preflight, 'preflight'), archive, target);
   }
   const issues = Object.values(report.preconditions).flat();
   if (issues.length > 0) return finishReport('blocked', issues);
@@ -218,31 +224,37 @@ async function main() {
   report.galleryBefore = before;
   if (before.versionPresent) return finishReport('already-present', ['The exact version already exists; public metadata cannot prove artifact digest, so no republish was attempted.']);
   if (options.mode === 'plan') return finishReport('ready-for-authorization', []);
-  const pat = process.env.VSCE_PAT?.trim();
-  if (!pat) return finishReport('blocked', ['VSCE_PAT is required for --publish and is never accepted as a CLI argument.']);
   if (options.confirmTarget !== target.confirmation) return finishReport('blocked', [`--confirm-target must exactly equal ${target.confirmation}`]);
 
   let publishOutcome;
   try {
-    publishOutcome = await publishWithReservation(archivePath, pat, options.out, reportInputs, report);
+    publishOutcome = await publishWithReservation(archivePath, options.out, reportInputs, report);
     reservedReport = publishOutcome.reportHandle;
-  } catch (error) {
-    report.reportReservationError = safeError(error);
+  } catch {
+    report.reportReservationError = { name: 'Error', message: 'Cannot reserve the external report' };
     return finish(report, 'blocked', ['Report could not be reserved before publication; no upload was attempted.'], undefined);
   }
-  if (publishOutcome.error !== undefined) {
+  if (publishOutcome.failed) {
     const observed = await safeQuery({ marketplaceUrl, publisher: target.publisher, name: target.extensionName, version: target.version });
     report.galleryAfterError = observed;
     const status = galleryReadbackStatus(observed?.versionPresent);
-    return finishReport(status, [safeError(publishOutcome.error).message, ...(observed?.versionPresent ? ['Public version visibility does not verify the uploaded artifact digest.'] : [])]);
+    return finishReport(status, ['Marketplace OIDC exchange or VSIX publication failed.', ...(observed?.versionPresent ? ['Public version visibility does not verify the uploaded artifact digest.'] : [])]);
   }
   report.writeReturned = true;
   const readback = await postPublishReadback(report, { ...options, marketplaceUrl });
   return finishReport(readback.status, readback.issues);
 }
 
+async function assertExternalPath(path, label) {
+  try {
+    return await assertOutsideTree(root, path, label);
+  } catch {
+    throw new Error(`${label} must be accessible outside the product checkout and cannot pass through a symbolic-link or junction ancestor`);
+  }
+}
+
 export async function assertReportOutput(outputPath, inputPaths = []) {
-  const path = await assertOutsideTree(root, resolve(outputPath), 'report');
+  const path = await assertExternalPath(resolve(outputPath), 'report');
   for (const inputPath of inputPaths) {
     assertPathsDoNotOverlap(path, resolve(inputPath), 'Report output cannot overlap VSIX, provenance, or preflight input');
   }
@@ -269,14 +281,14 @@ export async function reservePublishReport(outputPath, inputPaths, report) {
   }
 }
 
-export async function publishWithReservation(archivePath, pat, outputPath, inputPaths, report, publish = publishVSIX) {
+export async function publishWithReservation(archivePath, outputPath, inputPaths, report, publish = publishVSIX) {
   const reportHandle = await reservePublishReport(outputPath, inputPaths, report);
   report.writeAttempted = true;
   try {
-    await publish(archivePath, { pat, skipDuplicate: false });
-    return { reportHandle };
-  } catch (error) {
-    return { reportHandle, error };
+    await publish(archivePath, { oidc: true, skipDuplicate: false });
+    return { reportHandle, failed: false };
+  } catch {
+    return { reportHandle, failed: true };
   }
 }
 
@@ -296,8 +308,8 @@ export async function finish(report, status, issues, outputPath, inputPaths = []
         await assertReportOutput(path, inputPaths);
         await writeFile(path, `${JSON.stringify(result, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
       }
-    } catch (error) {
-      result.reportWriteError = safeError(error);
+    } catch {
+      result.reportWriteError = { name: 'Error', message: 'Cannot save the external report' };
       result.ok = false;
       result.issues = [...result.issues, 'Report could not be saved; retain this terminal output and do not retry a write.'];
     }
@@ -327,17 +339,17 @@ async function safeQuery(input) {
   }
 }
 
-async function readJson(path) {
+async function readJson(path, label) {
   try {
     return JSON.parse(await readFile(resolve(path), 'utf8'));
-  } catch (error) {
-    throw new Error(`Cannot read JSON evidence ${basename(path)}: ${errorMessage(error)}`);
+  } catch {
+    throw new Error(`Cannot read ${label} JSON evidence`);
   }
 }
 
 function nextValue(args, index, option) {
   const value = args[index];
-  if (value === undefined || value === '--' || value.startsWith('--')) throw new Error(`${option} requires a value`);
+  if (value === undefined || value.startsWith('-')) throw new Error(`${option} requires a value`);
   return value;
 }
 

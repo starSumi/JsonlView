@@ -146,10 +146,11 @@ manifests and candidates belong outside the product checkout.
    candidate to GitHub, publish the exact npm tarball
    (`npm publish <candidate.tgz> --registry=https://registry.npmjs.org --access public`)
    rather than repacking its directory, and publish each exact VSIX only to its
-   bound registry. For the current Marketplace lane, hand the exact
-   `Sumi-Sophia.jsonlview-data-studio-<version>.vsix` and SHA-256 to the
-   publisher owner for manual upload. Never hand off the Open VSX VSIX. The
-   optional API adapter remains disabled unless separately authorized. Record
+   bound registry. The protected Marketplace job requires verified Marketplace
+   trusted publishing configuration and uses OIDC only. For a separately
+   authorized manual handoff, give the publisher owner only the exact
+   `Sumi-Sophia.jsonlview-data-studio-<version>.vsix` and SHA-256. Never hand
+   off the Open VSX VSIX or treat an OIDC failure as manual authorization. Record
    each target as `pending`, `published`, `readback`, or `failed`; never collapse
    them into one success. Read back the exact version on every registry and
    compare the registry artifact's SHA-256 with the bytes of that target's

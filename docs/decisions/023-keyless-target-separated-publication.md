@@ -25,12 +25,9 @@ outside the target for which it was reviewed.
 - A publication job may run only for a reviewed commit on main.
 - One native rebuild and one production bundle produce all candidates for a
   release. The pair report and public preflight bind those candidates together.
-- npm and Open VSX use OIDC trusted publishing. No npm token or Open VSX token
-  is stored in GitHub Actions secrets.
-- Marketplace publication remains isolated behind VSCE_PAT until its
-  publisher API supports the same trusted-publisher contract. The secret is
-  read only from the protected environment and is never accepted on a command
-  line.
+- npm, Open VSX, and Marketplace automated publication use OIDC trusted
+  publishing. No npm or Open VSX token is stored in GitHub Actions secrets.
+  Marketplace does not inject, read, or fall back to a PAT.
 - A successful write is not a successful release until the exact public version
   and artifact are read back.
 
@@ -45,7 +42,8 @@ Use two manual, target-separated workflows:
 - .github/workflows/extension-publish.yml owns VSIX candidate creation and
   independent Open VSX and Marketplace jobs. Open VSX uses
   npx ovsx@1.2.0 publish <exact.vsix> --trusted-publishing; Marketplace uses
-  the existing release adapter and VSCE_PAT.
+  the existing release adapter with explicit `--publish --oidc` and the exact
+  approved VSIX. The adapter passes `oidc: true` to pinned `@vscode/vsce`.
 
 Both workflows are restricted to refs/heads/main, use contents: read, and run
 under protected environments named npm-publish and extension-publish. The npm
@@ -81,7 +79,7 @@ general bypass around the release gate.
 | --- | --- | --- | --- |
 | npm | npm-publish.yml and prepare-npm-package.mjs | npm Trusted Publisher: GitHub Actions, starSumi/JsonlView, npm-publish.yml, environment npm-publish | OIDC; npm publish and npm dist-tag permissions are independent |
 | Open VSX | extension-publish.yml and package-vsix-candidate.mjs | Open VSX trusted publisher: GitHub Actions, starSumi/JsonlView, extension-publish.yml, environment extension-publish | OIDC; no OVSX_PAT |
-| Marketplace | extension-publish.yml and marketplace-publish.mjs | Protected GitHub environment secret VSCE_PAT | Secret is environment-scoped and process-only |
+| Marketplace | extension-publish.yml and marketplace-publish.mjs | Marketplace Trusted Publishing: publisher Sumi-Sophia, repository starSumi/JsonlView, Workflow `extension-publish.yml` (filename only), Environment `extension-publish`; separately protect the matching GitHub environment | GitHub OIDC exchanged by VSCE for a short-lived Marketplace credential; no PAT fallback |
 
 Branch protection, required reviewers, environment reviewers, and the trusted
 publisher registrations are external GitHub/registry state. This change does
@@ -97,8 +95,8 @@ provenance, and preflight checks. Publication jobs upload non-secret evidence
 and read back the target registry. A failed or ambiguous write is terminal
 until the public registry is inspected; automatic retries are not allowed.
 
-Rollback is target-specific: disable the affected workflow or trusted
-publisher, revoke the Marketplace secret if exposed, and stop future tags.
+Rollback is target-specific: stop writes on the affected lane or disable its
+trusted publishing policy. Do not restore Marketplace PAT authentication.
 Existing immutable npm/VSIX versions are not overwritten. A later reviewed
 version is the normal forward correction; npm dist-tag promotion may move a
 tag only when its evidence remains bound to the reviewed commit.
@@ -110,9 +108,10 @@ tag only when its evidence remains bound to the reviewed commit.
 - npm publish: https://docs.npmjs.com/cli/v11/commands/npm-publish
 - Open VSX trusted publishing: https://github.com/eclipse-openvsx/openvsx/wiki/Publishing-Extensions
 - GitHub Actions OIDC: https://docs.github.com/en/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-cloud-providers
+- Marketplace trusted publishing: https://github.com/microsoft/vscode-vsce/blob/v4.1.0/README.md#trusted-publishing
 
 ## Revisit trigger
 
-Revisit when Marketplace offers an equivalent trusted publisher, when a
-registry changes its OIDC audience or workflow matching rules, or when GitHub
-branch/environment readback confirms a different required-review topology.
+Revisit when a registry changes its OIDC audience or workflow matching rules,
+or when GitHub branch/environment readback confirms a different required-review
+topology.
