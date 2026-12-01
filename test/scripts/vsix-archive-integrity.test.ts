@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
@@ -6,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
 import { inspectVsixArchive, VSIX_CONTENT_TYPES_ENTRY, VSIX_MANIFEST_ENTRY } from '../../scripts/vsix-archive-integrity.mjs';
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
-import { VSIX_PUBLIC_ASSETS, VSIX_REQUIRED_FILES } from '../../scripts/vsix-package-policy.mjs';
+import { projectArtifactReadme, VSIX_PUBLIC_ASSETS, VSIX_REQUIRED_FILES } from '../../scripts/vsix-package-policy.mjs';
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
 import { stagePublicShowcaseAssets } from '../../scripts/package-vsix-candidate.mjs';
 
@@ -30,6 +31,27 @@ describe('VSIX archive integrity', () => {
         expect.objectContaining({ path: 'extension/docs/format-and-profile-boundaries.md' }),
       ]),
     });
+  });
+
+  it('checks the exact projected README bytes inside the finished archive without network access', async () => {
+    const asset = 'docs/assets/codex-timeline-exec.png';
+    const source = `![Timeline](${asset})\r\n`;
+    const commitSha = 'a'.repeat(40);
+    const projected = projectArtifactReadme(source, {
+      registryVsix: true, repositoryUrl: 'https://github.com/starSumi/JsonlView.git', commitSha, allowedPaths: [asset],
+    });
+    const expectedReadmeSha256 = createHash('sha256').update(projected, 'utf8').digest('hex');
+    const writeWithReadme = (label: string, readme: string) => writeArchive(label, completeEntries()
+      .map((entry) => entry.name === 'extension/README.md'
+        ? { name: 'extension/readme.md', contents: Buffer.from(readme) } : entry));
+    const accepted = await writeWithReadme('projected-readme', projected);
+    const relative = await writeWithReadme('relative-readme', source);
+    const wrongRef = await writeWithReadme('wrong-ref-readme', projected.replace(commitSha, 'main'));
+
+    await expect(inspectVsixArchive(accepted, { expectedReadmeSha256 })).resolves.toBeDefined();
+    await expect(inspectVsixArchive(relative, { expectedReadmeSha256 })).rejects.toThrow(/README differs/);
+    await expect(inspectVsixArchive(wrongRef, { expectedReadmeSha256 })).rejects.toThrow(/README differs/);
+    await expect(inspectVsixArchive(relative)).resolves.toBeDefined();
   });
 
   it('stages only the approved showcase assets when the README references one', async () => {
