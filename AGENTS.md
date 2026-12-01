@@ -407,6 +407,11 @@ Use narrower gates when appropriate:
   registry before preparing it for promotion; do not retry with altered bytes
   under an existing version.
 
+The protected `publish-marketplace` job in `extension-publish.yml` must
+explicitly select OIDC for Marketplace publication. If OIDC fails, stop without
+a PAT or any other credential fallback. Publish the exact approved Marketplace
+VSIX unchanged and verify that the registry serves the same bytes.
+
 ## Change Contract
 
 Before editing, classify the highest applicable change class:
