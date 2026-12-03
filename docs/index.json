@@ -437,8 +437,8 @@
       "revisit": "when registry publication contracts change",
       "rollback": "stop publication and use separate target gates",
       "summary": "ADR-023: Keyless and Target-Separated Publication",
-      "bytes": 6323,
-      "sha256": "f73cdf389ac25c34c6b1128d18762f805d4017783d9e6470f5f37af5ced95f0e"
+      "bytes": 6844,
+      "sha256": "602aeccefb3a67fc97e448efb7391fcd46e69c013e6ef129e4a42434d92ec9ed"
     },
     {
       "id": "023-native-build-reproducibility",

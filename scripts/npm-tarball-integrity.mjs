@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { Parser } from 'tar';
+import { entries } from 'tar';
 
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
@@ -29,81 +29,44 @@ export async function inspectNpmTarball(tarballPath) {
   const files = [];
   const seen = new Set();
   const seenFolded = new Set();
-  const entryPromises = [];
+  let entryCount = 0;
   let expandedBytes = 0;
   let packageJsonBytes;
-  let fatal;
 
-  const parser = new Parser({
-    strict: true,
-    noResume: true,
-    onReadEntry(entry) {
-      if (fatal !== undefined) {
-        entry.resume();
-        return;
-      }
-      try {
-        if (seen.size >= MAX_ENTRIES) throw new Error('npm tarball contains too many entries');
-        const path = normalizeTarPath(entry.path, entry.type === 'Directory');
-        if (path === undefined) {
-          entry.resume();
-          return;
-        }
-        const folded = path.toLowerCase();
-        if (seen.has(path) || seenFolded.has(folded)) throw new Error(`npm tarball contains an ambiguous duplicate path: ${path}`);
-        seen.add(path);
-        seenFolded.add(folded);
-        if (entry.type === 'Directory') {
-          entry.resume();
-          return;
-        }
-        if (entry.type !== 'File' && entry.type !== 'OldFile') throw new Error(`npm tarball contains unsupported entry type ${entry.type}: ${path}`);
-        if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_ENTRY_BYTES) {
-          throw new Error(`npm tarball entry size is outside the release boundary: ${path}`);
-        }
-        expandedBytes += entry.size;
-        if (expandedBytes > MAX_EXPANDED_BYTES) throw new Error('npm tarball expanded size exceeds the release boundary');
+  for await (const entry of entries(archive, { strict: true, platform: 'linux' })) {
+    entryCount += 1;
+    if (entryCount > MAX_ENTRIES) throw new Error('npm tarball contains too many entries');
+    const directory = entry.type === 'Directory';
+    const path = normalizeTarPath(entry.path, directory);
+    if (directory && entry.size !== 0) throw new Error('npm tarball directory must have an empty body');
+    if (path === undefined) continue;
+    const folded = path.toLowerCase();
+    if (seen.has(path) || seenFolded.has(folded)) throw new Error(`npm tarball contains an ambiguous duplicate path: ${path}`);
+    seen.add(path);
+    seenFolded.add(folded);
+    if (directory) continue;
+    if (entry.type !== 'File' && entry.type !== 'OldFile') throw new Error(`npm tarball contains unsupported entry type ${entry.type}: ${path}`);
+    if (!Number.isSafeInteger(entry.size) || entry.size < 0 || entry.size > MAX_ENTRY_BYTES) {
+      throw new Error(`npm tarball entry size is outside the release boundary: ${path}`);
+    }
+    const isPackageJson = path === 'package.json';
+    if (isPackageJson && entry.size > MAX_PACKAGE_JSON_BYTES) throw new Error('npm package.json exceeds the release boundary');
+    expandedBytes += entry.size;
+    if (expandedBytes > MAX_EXPANDED_BYTES) throw new Error('npm tarball expanded size exceeds the release boundary');
 
-        const chunks = [];
-        const digest = createHash('sha256');
-        let bytes = 0;
-        const done = new Promise((resolveEntry, rejectEntry) => {
-          entry.on('data', (chunk) => {
-            bytes += chunk.length;
-            if (bytes > entry.size || bytes > MAX_ENTRY_BYTES) {
-              entry.destroy(new Error(`npm tarball entry exceeded its declared size: ${path}`));
-              return;
-            }
-            digest.update(chunk);
-            if (path === 'package.json') chunks.push(Buffer.from(chunk));
-          });
-          entry.on('error', rejectEntry);
-          entry.on('end', () => {
-            if (bytes !== entry.size) return rejectEntry(new Error(`npm tarball entry byte count differs from its header: ${path}`));
-            if (path === 'package.json') {
-              if (bytes > MAX_PACKAGE_JSON_BYTES) return rejectEntry(new Error('npm package.json exceeds the release boundary'));
-              packageJsonBytes = Buffer.concat(chunks, bytes);
-            }
-            files.push({ path, bytes, sha256: digest.digest('hex') });
-            resolveEntry();
-          });
-        });
-        entryPromises.push(done);
-        entry.resume();
-      } catch (error) {
-        fatal = error;
-        entry.resume();
-      }
-    },
-  });
-
-  await new Promise((resolveParser, rejectParser) => {
-    parser.on('error', rejectParser);
-    parser.on('end', resolveParser);
-    parser.end(archive);
-  });
-  await Promise.all(entryPromises);
-  if (fatal !== undefined) throw fatal;
+    const chunks = [];
+    const digest = createHash('sha256');
+    let bytes = 0;
+    for await (const chunk of entry.body) {
+      bytes += chunk.length;
+      if (bytes > entry.size) throw new Error(`npm tarball entry exceeded its declared size: ${path}`);
+      digest.update(chunk);
+      if (isPackageJson) chunks.push(Buffer.from(chunk));
+    }
+    if (bytes !== entry.size) throw new Error(`npm tarball entry byte count differs from its header: ${path}`);
+    if (isPackageJson) packageJsonBytes = Buffer.concat(chunks, bytes);
+    files.push({ path, bytes, sha256: digest.digest('hex') });
+  }
   if (packageJsonBytes === undefined) throw new Error('npm tarball is missing package/package.json');
 
   let packageJson;

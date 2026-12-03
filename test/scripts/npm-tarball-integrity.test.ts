@@ -1,7 +1,7 @@
 // @ts-expect-error JavaScript release helper intentionally does not emit declarations.
 import { inspectNpmTarball } from '../../scripts/npm-tarball-integrity.mjs';
 
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { create } from 'tar';
@@ -49,6 +49,25 @@ describe('npm tarball integrity', () => {
     await create({ cwd: directory, file: tarball, gzip: true, portable: true }, ['outside.txt']);
 
     await expect(inspectNpmTarball(tarball)).rejects.toThrow(/outside package/i);
+  });
+
+  it('rejects a truncated file body', async () => {
+    const directory = await fixtureDirectory();
+    const tarball = join(directory, 'truncated.tar');
+    await create({ cwd: directory, file: tarball, portable: true }, ['package/package.json']);
+    const archive = await readFile(tarball);
+    await writeFile(tarball, archive.subarray(0, 513));
+
+    await expect(inspectNpmTarball(tarball)).rejects.toThrow(/truncat|byte count/i);
+  });
+
+  it('rejects oversized package metadata before reading its body', async () => {
+    const directory = await fixtureDirectory();
+    const tarball = join(directory, 'oversized.tgz');
+    await writeFile(join(directory, 'package', 'package.json'), Buffer.alloc(1024 * 1024 + 1, 32));
+    await create({ cwd: directory, file: tarball, gzip: true, portable: true }, ['package/package.json']);
+
+    await expect(inspectNpmTarball(tarball)).rejects.toThrow(/package.json exceeds the release boundary/i);
   });
 });
 
