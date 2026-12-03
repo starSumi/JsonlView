@@ -4,6 +4,8 @@
 
 - Fix broken showcase images in the Open VSX listing. Extension packages now
   point to images from the same GitHub commit as the build.
+- Update the development MCP SDK's Windows process-launch dependency to address
+  GHSA-ghv9-86vm-4v8m.
 
 ## 0.2.12
 

@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.6.4/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
   "files": {
     "includes": ["src/**/*.ts", "src/**/*.tsx", "scripts/**/*.mjs", "test/**/*.ts", "test/**/*.tsx", "config/biome-fixtures/**/*.ts", "packages/*/src/**", "packages/*/test/**", "packages/mcp-server/scripts/stage-native.mjs", "test/fixtures/acp-mcp-dataflow-agent.mjs", "!packages/**/dist", "!packages/**/generated", "!packages/**/__generated__", "!!packages/**/node_modules"]
   },
