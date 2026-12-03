@@ -322,6 +322,10 @@ clipboard path, and never changes activation safety or includes source data.
 - Dependency maintenance keeps the Biome schema aligned with its pinned CLI,
   pairs CodeQL init/analyze revisions, and reviews locked Rust license notices
   before promotion. A dependency-only PR still updates this build contract.
+  Biome uses CLI 2.6.8 with the matching 2.6.8 configuration schema.
+  The CodeQL workflow pins both init and analyze to the commit behind v4.39.5.
+  The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
+  npm artifact inspection uses tar 8.0.2 with strict, streaming entry validation.
 - PowerShell release workflows parse package.json with -AsHashtable to preserve
   case-distinct compatibility setting keys. Validate decision headings with the
   CI --base/--head form of check:docs-index before source promotion.
@@ -383,6 +387,10 @@ Use narrower gates when appropriate:
   gate, including full coverage. The Windows package job preserves checkout
   line endings and runs its native checks, type checks, and paired VSIX
   preflights before retaining release artifacts.
+- Windows PR coverage and npm release checks preserve checkout line endings,
+  require Git history for revision checks, and resolve the runner temporary
+  directory to its native filesystem path. The PR job verifies coverage
+  without uploading release artifacts or publishing packages.
 - Keep showcase image paths relative in the source README. During registry
   VSIX packaging, project allowlisted images to public GitHub Raw URLs pinned
   to the candidate commit, and verify the final archived README against the
