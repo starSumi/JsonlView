@@ -61,17 +61,26 @@ upload screen alone does not prove the public listing has updated.
 ## Protected workflow publication
 
 The `publish-marketplace` job in `extension-publish.yml` runs on `main` in
-the protected `extension-publish` environment and requires separate Marketplace
+the protected `marketplace-publish` environment and requires separate Marketplace
 authorization for the exact approved archive. Before enabling this lane, the
 publisher owner must configure and verify the **Marketplace Trusted Publishing**
 policy for publisher `Sumi-Sophia` and repository `starSumi/JsonlView`:
 
 - **Workflow:** `extension-publish.yml` (filename only, without `.github/workflows/`).
-- **Environment:** `extension-publish`.
+- **Environment:** `marketplace-publish` (required; do not leave it unrestricted).
 
 The Marketplace policy's **Environment** must match the protected GitHub Actions
 environment, but it is a separate setting on the Marketplace. Repository code
-does not establish either external setting. See
+does not establish either external setting. Open VSX keeps `extension-publish`
+and its existing trusted publisher registration. Remove any overlapping Marketplace
+policy that matches `extension-publish` or omits the environment restriction.
+
+After independently verifying both external settings, set the non-secret GitHub
+environment variable `MARKETPLACE_PUBLISH_READY` to `true` only in
+`marketplace-publish`. Do not define it at repository or organization scope.
+The job stops before checkout and publication if the value is missing or wrong.
+This is an operator readiness signal, not proof that protection rules or the
+Marketplace policy are configured or still in force. See
 [Promotion Runbook, step 7](promotion-runbook.md#sequence).
 
 The job grants `id-token: write` and invokes the adapter with `--publish --oidc`.

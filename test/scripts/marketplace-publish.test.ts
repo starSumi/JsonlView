@@ -74,12 +74,22 @@ describe('Marketplace publication adapter', () => {
   it('scopes Marketplace OIDC to the protected job without passing a PAT', async () => {
     const workflow = await readFile(new URL('../../.github/workflows/extension-publish.yml', import.meta.url), 'utf8');
     const job = workflow.split(/^ {2}publish-marketplace:\s*$/m)[1]?.split(/^ {2}[\w-]+:\s*$/m)[0] ?? '';
+    const openVsx = workflow.split(/^ {2}publish-open-vsx:\s*$/m)[1]?.split(/^ {2}[\w-]+:\s*$/m)[0] ?? '';
     expect(job).toContain("if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'");
-    expect(job).toContain('environment: extension-publish');
+    expect(job).toMatch(/^ {4}environment: marketplace-publish$/m);
+    expect(openVsx).toMatch(/^ {4}environment: extension-publish$/m);
+    expect(openVsx).toMatch(/^ {6}id-token: write$/m);
+    expect(workflow.match(/^ {4}environment: marketplace-publish$/gm)).toHaveLength(1);
     expect(job).toMatch(/^ {6}id-token: write$/m);
     expect(job).toContain('pnpm marketplace:publish -- --publish --oidc --vsix');
     expect(job).not.toMatch(/\bVSCE_PAT\b|\bsecrets\b|--pat\b/);
     expect(workflow).not.toMatch(/^ {2,4}id-token: write$/m);
+    const steps = job.split(/^ {6}- name: /m);
+    expect(steps[1]).toContain('Require Marketplace environment readiness');
+    expect(steps[1]).toContain('MARKETPLACE_PUBLISH_READY: ${{ vars.MARKETPLACE_PUBLISH_READY }}');
+    expect(steps[1]).toContain('if [[ "$MARKETPLACE_PUBLISH_READY" != \'true\' ]]; then');
+    expect(steps[1]).toMatch(/^ {12}exit 1$/m);
+    expect(steps[1]).not.toMatch(/continue-on-error|^ {8}if:/m);
   });
 
   it('defaults to a read-only plan and rejects command-line PATs', () => {

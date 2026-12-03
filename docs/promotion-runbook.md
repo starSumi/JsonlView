@@ -177,12 +177,19 @@ manifests and candidates belong outside the product checkout.
    not approver identity or protected-environment authorization.
 
    Before commissioning or dispatching protected publication or promotion jobs,
-   independently verify that the repository has both `extension-publish` and
-   `npm-publish` environments configured. Read back the deployment branch or tag
-   restrictions and the required approval protections for each environment.
-   Record the verification with the release evidence. Stop if either environment
-   is missing or the intended protections cannot be verified. Branch rules on
-   `main` do not establish the deployment environment configuration.
+   independently verify the target's GitHub environment: `extension-publish`
+   for Open VSX, `marketplace-publish` for Marketplace, or `npm-publish` for npm.
+   Read back deployment restrictions and required approvals; stop if the
+   environment is missing or its intended protections cannot be verified. For
+   Marketplace, pre-create `marketplace-publish` with only the `main` deployment
+   branch (no tags), required reviewers, self-review disabled, and administrator
+   bypass disabled. Verify the Marketplace policy matches `starSumi/JsonlView`,
+   `extension-publish.yml`, and `marketplace-publish`, and that no broader
+   Marketplace policy also matches Open VSX. Only then set
+   `MARKETPLACE_PUBLISH_READY=true` in the Marketplace GitHub environment, never
+   at repository or organization scope. Record these readbacks with the release
+   evidence. Branch rules on `main` and the readiness variable do not establish
+   the deployment protections. Do not change the Open VSX registration.
 
    Dispatch **Publish extensions** with `commission` and those two inputs at
    the same `main` SHA. It downloads the exact named artifact and checks both

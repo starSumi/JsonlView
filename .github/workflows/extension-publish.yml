@@ -347,12 +347,21 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: extension-publish
+    environment: marketplace-publish
     permissions:
       contents: read
       actions: read
       id-token: write
     steps:
+      - name: Require Marketplace environment readiness
+        shell: bash
+        env:
+          MARKETPLACE_PUBLISH_READY: ${{ vars.MARKETPLACE_PUBLISH_READY }}
+        run: |
+          if [[ "$MARKETPLACE_PUBLISH_READY" != 'true' ]]; then
+            echo 'Marketplace publication readiness is not enabled for marketplace-publish.' >&2
+            exit 1
+          fi
       - name: Check out the reviewed source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -416,9 +416,13 @@ Use narrower gates when appropriate:
   under an existing version.
 
 The protected `publish-marketplace` job in `extension-publish.yml` must
-explicitly select OIDC for Marketplace publication. If OIDC fails, stop without
-a PAT or any other credential fallback. Publish the exact approved Marketplace
-VSIX unchanged and verify that the registry serves the same bytes.
+use the dedicated `marketplace-publish` environment and explicitly select OIDC.
+Open VSX keeps `extension-publish`; do not share Marketplace federation with it.
+Before dispatch, independently verify the environment's protection rules and
+exact Marketplace policy; the readiness variable does not verify either. If
+OIDC fails, stop without a PAT or any other credential fallback. Publish the
+exact approved Marketplace VSIX unchanged and verify the registry serves the
+same bytes.
 
 ## Change Contract
 
