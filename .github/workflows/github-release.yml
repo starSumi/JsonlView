@@ -1,0 +1,122 @@
+name: Deliver GitHub Release
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/github-release.yml'
+      - 'scripts/github-release-delivery.mjs'
+      - 'scripts/release-delivery-proof.mjs'
+      - 'test/scripts/github-release-delivery.test.mjs'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing exact v-prefixed candidate tag
+        required: true
+        type: string
+      revision:
+        description: Full reviewed candidate commit SHA (must equal dispatch SHA)
+        required: true
+        type: string
+      release_approval:
+        description: Same reviewed compact JSON envelope used for commissioning
+        required: true
+        type: string
+      release_approval_sha256:
+        description: Reviewed SHA-256 of the exact approval envelope
+        required: true
+        type: string
+      commission_run_id:
+        description: Successful commission for this exact approval and revision
+        required: true
+        type: string
+      registry_review:
+        description: Same-repository issue or PR comment recording registry outcomes
+        required: true
+        type: string
+      registry_review_sha256:
+        description: SHA-256 of the exact reviewed comment body
+        required: true
+        type: string
+      release_notes:
+        description: Reviewed public Markdown notes, not registry evidence or receipts
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  test:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+      - run: node --test test/scripts/github-release-delivery.test.mjs
+
+  preflight:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+      - name: Verify protection, candidate, commission and tag without write permission
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REVISION: ${{ inputs.revision }}
+          RELEASE_APPROVAL: ${{ inputs.release_approval }}
+          RELEASE_APPROVAL_SHA: ${{ inputs.release_approval_sha256 }}
+          COMMISSION_RUN_ID: ${{ inputs.commission_run_id }}
+          REGISTRY_REVIEW: ${{ inputs.registry_review }}
+          REGISTRY_REVIEW_SHA: ${{ inputs.registry_review_sha256 }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: node scripts/github-release-delivery.mjs preflight
+
+  release:
+    needs: preflight
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    concurrency:
+      group: github-release-delivery
+      cancel-in-progress: false
+    environment: github-release
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version: 24.15.0
+      - name: Stage and verify draft, publish, then read back public assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_REVISION: ${{ inputs.revision }}
+          RELEASE_APPROVAL: ${{ inputs.release_approval }}
+          RELEASE_APPROVAL_SHA: ${{ inputs.release_approval_sha256 }}
+          COMMISSION_RUN_ID: ${{ inputs.commission_run_id }}
+          REGISTRY_REVIEW: ${{ inputs.registry_review }}
+          REGISTRY_REVIEW_SHA: ${{ inputs.registry_review_sha256 }}
+          RELEASE_NOTES: ${{ inputs.release_notes }}
+        run: node scripts/github-release-delivery.mjs deliver

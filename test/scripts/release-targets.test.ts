@@ -16,7 +16,9 @@ const sharedFiles = [
   { path: 'extension.vsixmanifest', bytes: 13, sha256: '4'.repeat(64) },
 ];
 const candidateRevision = 'a'.repeat(40);
-const candidateReadme = `![Timeline](https://raw.githubusercontent.com/starSumi/JsonlView/${candidateRevision}/docs/assets/codex-timeline-exec.png)`;
+const formatDoc = 'docs/format-and-profile-boundaries.md';
+const formatUrl = `https://github.com/starSumi/JsonlView/blob/${candidateRevision}/${formatDoc}`;
+const candidateReadme = `![Timeline](https://raw.githubusercontent.com/starSumi/JsonlView/${candidateRevision}/docs/assets/codex-timeline-exec.png)\n\n[Supported formats](${formatUrl})`;
 
 function archive(
   name: string,
@@ -137,6 +139,23 @@ describe('release target contract', () => {
     });
     expect(result.ok).toBe(false);
     expect(result.failures).toEqual(['Registry VSIX README image must use an allowlisted public asset pinned to the candidate commit.']);
+  });
+
+  it.each([formatDoc, formatUrl.replace(candidateRevision, 'main'), formatUrl.replace(candidateRevision, 'b'.repeat(40)), ''])('rejects an identical target pair with an unpinned or missing format link (%s)', async (href) => {
+    const contract = await loadReleaseTargets();
+    const readme = candidateReadme.replace(formatUrl, href);
+    const openVsx = archive('jsonl-view', 'JsonlView');
+    const marketplace = archive('jsonlview-data-studio', 'JsonlView Data Studio');
+    const result = verifyVsixTargetEvidence({
+      openVsx: { ...openVsx, metadata: { ...openVsx.metadata, readme } },
+      marketplace: { ...marketplace, metadata: { ...marketplace.metadata, readme } },
+    }, {
+      openVsxTarget: { key: 'open-vsx', ...contract.extensions['open-vsx'] },
+      marketplaceTarget: { key: 'marketplace', ...contract.extensions.marketplace },
+      expectedRevision: candidateRevision,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures).toEqual(['Registry VSIX README format document must link to the candidate commit.']);
   });
 
   it('rejects shared payload drift and incorrect target identity', async () => {

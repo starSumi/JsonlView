@@ -1619,8 +1619,8 @@
       "revisit": "when public documentation, README assets, or package identity changes",
       "rollback": "restore the prior package file sets and remove artifact README projection together",
       "summary": "ADR-081: Public Artifact Documentation Allowlists",
-      "bytes": 4511,
-      "sha256": "a04171171abe2713fa50b97e16d4b458f429024c8c9936dc777de32245902ec0"
+      "bytes": 4955,
+      "sha256": "92ace6386df878775204b58c4f9dba84d85a6eccc9b066319f396a5e0d1b9a34"
     },
     {
       "id": "082-collection-archive-visibility",
@@ -2592,8 +2592,8 @@
       "revisit": "when a public distribution target changes",
       "rollback": "revert the runbook change and retain the old gate",
       "summary": "Promotion Runbook",
-      "bytes": 14972,
-      "sha256": "ba8809d0273344aa219cfdded67b78ad588dc6bf86c31d6a94c22d6c45bf2515"
+      "bytes": 21477,
+      "sha256": "b142755be16c0ba3c2294ffc5edb9489dfe395569d92e0df233aae97c2f61268"
     },
     {
       "id": "query-studio-and-navigator",

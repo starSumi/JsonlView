@@ -215,9 +215,9 @@ manifests and candidates belong outside the product checkout.
    authorization block the operation. A readback
    failure after a registry write is not rollback: inspect the registry before
    retrying or applying the target-specific rollback below.
-8. Read back the Git tag and release assets, confirm GitHub's `/releases/latest`
-   points to the new version, and verify the repository sidebar after an
-   anonymous hard refresh. Retain each sanitized `*-artifact-readback.json`
+8. Deliver the GitHub Release using the lane below, then verify the repository
+   sidebar after an anonymous hard refresh for a new stable release. Retain each
+   sanitized `*-artifact-readback.json`
    with the corresponding candidate manifests, frozen artifacts, and run
    identity in the release evidence archive. The workflow artifacts retain this
    evidence for 30 days; export it to the harness release-evidence archive
@@ -230,6 +230,105 @@ The two extension IDs share commands, settings, and `jsonlView.editor`; they are
 not supported as a co-install. When changing registry source, disable or
 uninstall the old ID before installing the other. A co-install test is a failure
 mode check, not a supported configuration.
+
+## GitHub Release delivery
+
+**Deliver GitHub Release** is a manual, same-revision `main` dispatch. It does
+not run on tag pushes or registry events. It reuses the original commissioned
+Marketplace and Open VSX VSIXs, under their existing distinct GitHub asset names;
+it never rebuilds or attaches plans, receipts, npm tarballs, or other internal
+artifacts. This lane does not publish to or promote any registry.
+
+1. Before the first dispatch, have a repository administrator separately
+   provision `github-release` with required reviewers, prevent self-review,
+   disable administrator bypass, and allow exactly the `main` deployment branch
+   (no tags). The read-only job checks the live environment and branch policy
+   before the protected job can start; do not rely on automatic environment
+   creation. Confirm that approval is actually requested before allowing the
+   first production run. Protect version tags against updates/deletion and
+   coordinate a single release writer, including maintainers outside Actions.
+2. After the candidate freeze, audit, independent review and commission,
+   obtain separate authorization to provision the **new** `v<VERSION>` tag at
+   the exact approved 40-character commit SHA. Check the remote exact ref and
+   the local tag name first. If absent on both, an authorized maintainer can
+   run `git tag -a v<VERSION> <APPROVED_SHA> -m "JsonlView v<VERSION>"`, then
+   `git push origin refs/tags/v<VERSION>:refs/tags/v<VERSION>`. Never force,
+   delete, or overwrite either same-name tag. Use `git ls-remote origin
+   'refs/tags/v<VERSION>' 'refs/tags/v<VERSION>^{}'` to verify the remote
+   dereferenced commit (direct ref for lightweight tags). If the tag already
+   exists remotely, proceed only if it peels to the reviewed commit. A tag
+   alone neither authorizes nor creates a release.
+3. Close out npm, Open VSX, and Marketplace **before** dispatching GitHub
+   delivery. Record each exact version/outcome and its registry-specific public
+   readback or explicit deferral. A maintainer posts a sanitized same-repo PR
+   or issue comment containing these five lines, with the text after each dash
+   replaced by observed evidence or the deferral owner, reason, and follow-up:
+
+   ```text
+   tag: v<VERSION>
+   revision: <APPROVED_SHA>
+   npm: verified - <version, dist-tag and readback>
+   open-vsx: verified - <extension ID, version and readback>
+   marketplace: deferred - <owner, reason and follow-up>
+   ```
+
+   Use `verified` or `deferred` independently for each lane. A partial failure
+   is not a pass: reconcile it or have the protected reviewer explicitly accept
+   the recorded deferral. This is a reviewer attestation, not automatic registry
+   verification. Registry-native readback is authoritative for each registry;
+   do not assert byte equivalence with a registry that has not proved it. For a
+   deferral, the workflow appends the affected registry names to the public
+   notes without copying attestation text. Do not include private evidence or
+   imply that the GitHub Latest badge means all registries
+   have shipped. Update the promotion record as deferred lanes settle.
+4. Dispatch at the reviewed `main` SHA with `tag`, `revision`, the same
+   `release_approval` and `release_approval_sha256`, and `commission_run_id`.
+   Supply the comment permalink as `registry_review`, the SHA-256 of its exact
+   UTF-8 API `body` (without adding a newline) as `registry_review_sha256`, and
+   the independently reviewed public Markdown as `release_notes`. The environment reviewer checks
+   the exact inputs, original approval/commission, audit and registry record,
+   then approves GitHub delivery separately. If `main` advanced before dispatch,
+   stop rather than retargeting the tag or reusing approval at a different SHA.
+5. Delivery stages a draft, reads back both staged VSIXs, verifies the tag again,
+   and publishes only after the exact asset set matches. A new stable SemVer
+   must advance past all published stable versions and is marked Latest;
+   prereleases are never Latest. On success, the run logs the release ID,
+   revision, latest result, and both public asset sizes and SHA-256 digests
+   from verification against anonymous downloads. Keep this run reference
+   with the promotion record; a public asset check is not a browser sidebar
+   check. An older tag with no release is not a backfill queue (including
+   `v0.2.9`); historical recovery needs a separate reviewed decision.
+
+If a request or readback fails, treat the remote outcome as unknown. Inspect the
+tag, release and assets before retrying the same reviewed run and inputs. A
+retry still needs the live original exact candidate artifact and commission
+receipt (30-day retention), including their successful run attempts. Missing,
+expired, or superseded evidence blocks even a read-only published-release
+retry. Do not rerun preparation or commission as a way to repair old proof.
+
+With valid evidence, a matching draft resumes with only missing assets; an
+already published match is read back without edits, even after a newer stable
+release supersedes it. Conflicting metadata, extra assets, or an incomplete
+upload (including a `starter` asset left by an HTTP 502) are stop conditions,
+not repairable by routine retry. This lane never deletes or clobbers assets,
+unpublishes, or moves tags. Expired proof and asset conflicts require separately
+authorized recovery. Registry writes already completed are not rolled back.
+The Actions concurrency group serializes only this workflow's writer;
+GitHub does not atomically compare tag, draft contents and Latest on publication,
+so tag protections and the no-concurrent-writer requirement are operational
+prerequisites. Disable the workflow to stop future deliveries; that does not
+undo any public release or registry change.
+
+If GitHub rejects `GITHUB_TOKEN` for a target that changes workflow files
+relative to the default branch, stop and review the repository state. Do not
+fall back to a broader token or repoint the tag.
+
+GitHub contracts: [environment protection](https://docs.github.com/en/actions/reference/workflows-and-actions/deployments-and-environments),
+[Release REST API](https://docs.github.com/en/rest/releases/releases),
+[asset REST API](https://docs.github.com/en/rest/releases/assets), and
+[`gh release create`](https://cli.github.com/manual/gh_release_create). Without
+`--verify-tag`, the CLI can create a missing tag; the workflow instead checks
+the exact remote ref and supplies the reviewed SHA as the REST target.
 
 ## Restore an archived VSIX locally
 
