@@ -391,11 +391,13 @@ Use narrower gates when appropriate:
   require Git history for revision checks, and resolve the runner temporary
   directory to its native filesystem path. The PR job verifies coverage
   without uploading release artifacts or publishing packages.
-- Keep showcase image paths relative in the source README. During registry
-  VSIX packaging, project allowlisted images to public GitHub Raw URLs pinned
-  to the candidate commit, and verify the final archived README against the
-  staged bytes. Both hosted VSIXs carry the same README. Publish the approved
-  packages unchanged; upload flags do not rewrite a prebuilt VSIX.
+- Keep showcase image and format-document paths relative in the source README
+  and package-local artifacts. Both registry VSIXs share one README projection:
+  allowlisted images use GitHub Raw URLs and the retained format document uses
+  a GitHub blob URL, all pinned to the candidate commit. Verify the archived
+  README against the staged bytes and check the pinned links on the pair.
+  Publish the approved packages unchanged; upload flags do not rewrite a
+  prebuilt VSIX.
 - Protected extension delivery requires local installation and reload evidence
   for each hosted VSIX. An isolated reload receipt is verified again against
   that target's hosted preflight and manifest; it cannot replace installation

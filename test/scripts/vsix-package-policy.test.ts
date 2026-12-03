@@ -54,7 +54,7 @@ describe('VSIX package policy', () => {
       + `${'b'.repeat(40)}/docs/decisions/001.md) and [format](docs/format-and-profile-boundaries.md)`);
   });
 
-  it('projects every source showcase image for both registry VSIXs and leaves local and npm images relative', async () => {
+  it('pins source showcase images and the retained format document only for registry VSIXs', async () => {
     const readme = await readFile(resolve(import.meta.dirname, '../../README.md'), 'utf8');
     const assets: string[] = extractReferencedAssets(readme);
     expect(assets.length).toBeGreaterThan(0);
@@ -67,8 +67,14 @@ describe('VSIX package policy', () => {
     const defaultProjection = projectArtifactReadme(readme, options);
     const registryProjection = projectArtifactReadme(readme, { ...options, registryVsix: true });
     const rawBase = `https://raw.githubusercontent.com/starSumi/JsonlView/${commitSha}/`;
-    const expected = assets.reduce((text, asset) => text.replaceAll(`](${asset})`, `](${rawBase}${asset})`), defaultProjection);
+    const formatDoc = 'docs/format-and-profile-boundaries.md';
+    const formatUrl = `https://github.com/starSumi/JsonlView/blob/${commitSha}/${formatDoc}`;
+    const expected = assets.reduce((text, asset) => text.replaceAll(`](${asset})`, `](${rawBase}${asset})`),
+      defaultProjection.replaceAll(`](${formatDoc})`, `](${formatUrl})`));
 
+    expect(readme).toContain(`[Supported formats](${formatDoc})`);
+    expect(defaultProjection).toContain(`[Supported formats](${formatDoc})`);
+    expect(registryProjection).toContain(`[Supported formats](${formatUrl})`);
     expect(registryProjection).toBe(expected);
     expect(extractReferencedAssets(registryProjection)).toEqual([]);
     expect(extractReferencedAssets(defaultProjection)).toEqual(assets);
