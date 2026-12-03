@@ -95,6 +95,14 @@ provenance, and preflight checks. Publication jobs upload non-secret evidence
 and read back the target registry. A failed or ambiguous write is terminal
 until the public registry is inspected; automatic retries are not allowed.
 
+The npm verifier validates the complete gzip stream under an output and ratio
+limit before passing decoded bytes to the tar reader's strict pull API. The
+artifact digest still describes the original archive. The reader hashes file
+bodies without extracting them and rejects invalid paths, duplicate names, and
+oversized or truncated entries. Re-run the inventory tests and both dependency
+audits before changing the reader; if a change regresses verification, stop
+npm promotion rather than returning to an audited-vulnerable reader.
+
 Rollback is target-specific: stop writes on the affected lane or disable its
 trusted publishing policy. Do not restore Marketplace PAT authentication.
 Existing immutable npm/VSIX versions are not overwritten. A later reviewed
@@ -106,6 +114,7 @@ tag only when its evidence remains bound to the reviewed commit.
 - npm Trusted Publishers: https://docs.npmjs.com/trusted-publishers
 - npm dist-tag: https://docs.npmjs.com/cli/v11/commands/npm-dist-tag
 - npm publish: https://docs.npmjs.com/cli/v11/commands/npm-publish
+- tar reader API: https://github.com/isaacs/node-tar/blob/v8.0.2/src/entries.ts
 - Open VSX trusted publishing: https://github.com/eclipse-openvsx/openvsx/wiki/Publishing-Extensions
 - GitHub Actions OIDC: https://docs.github.com/en/actions/deployment/security-hardening-your-deployments/configuring-openid-connect-in-cloud-providers
 - Marketplace trusted publishing: https://github.com/microsoft/vscode-vsce/blob/v4.1.0/README.md#trusted-publishing
