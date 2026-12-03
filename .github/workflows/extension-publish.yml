@@ -347,13 +347,23 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: extension-publish
+    environment: marketplace-publish
     permissions:
       contents: read
       actions: read
+      id-token: write
     steps:
+      - name: Require Marketplace environment readiness
+        shell: bash
+        env:
+          MARKETPLACE_PUBLISH_READY: ${{ vars.MARKETPLACE_PUBLISH_READY }}
+        run: |
+          if [[ "$MARKETPLACE_PUBLISH_READY" != 'true' ]]; then
+            echo 'Marketplace publication readiness is not enabled for marketplace-publish.' >&2
+            exit 1
+          fi
       - name: Check out the reviewed source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v4.2.2
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ github.sha }}
           fetch-depth: 0
@@ -381,12 +391,10 @@ jobs:
           set -euo pipefail
           proof="$(node scripts/release-delivery-proof.mjs download-commissioned "$MARKETPLACE_CANDIDATE_DIR")"
           printf '%s\n' "$proof" > "$MARKETPLACE_CANDIDATE_DIR/delivery-proof.json"
-      - name: Publish through the Marketplace adapter
+      - name: Publish through the Marketplace adapter with OIDC
         id: marketplace_publish
         continue-on-error: true
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: pnpm marketplace:publish -- --publish --vsix "$MARKETPLACE_CANDIDATE_DIR/marketplace.vsix" --provenance "$MARKETPLACE_CANDIDATE_DIR/marketplace-manifest.json" --preflight "$MARKETPLACE_CANDIDATE_DIR/preflight-marketplace.json" --confirm-target "Sumi-Sophia/jsonlview-data-studio@$(cat "$MARKETPLACE_CANDIDATE_DIR/version.txt")" --out "$MARKETPLACE_CANDIDATE_DIR/marketplace-publish.json"
+        run: pnpm marketplace:publish -- --publish --oidc --vsix "$MARKETPLACE_CANDIDATE_DIR/marketplace.vsix" --provenance "$MARKETPLACE_CANDIDATE_DIR/marketplace-manifest.json" --preflight "$MARKETPLACE_CANDIDATE_DIR/preflight-marketplace.json" --confirm-target "Sumi-Sophia/jsonlview-data-studio@$(cat "$MARKETPLACE_CANDIDATE_DIR/version.txt")" --out "$MARKETPLACE_CANDIDATE_DIR/marketplace-publish.json"
       - name: Verify Marketplace artifact bytes after publication
         run: |
           set -euo pipefail

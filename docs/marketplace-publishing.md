@@ -42,7 +42,7 @@ The report path must be outside the product tree, cannot pass through a link
 or junction, cannot overlap any input, and must not already exist. A report
 write failure prints its result to the terminal without replacing evidence.
 
-## Manual Marketplace handoff (current ownership)
+## Separately authorized manual handoff
 
 Before handing off the VSIX, verify the frozen release evidence and record
 explicit Marketplace authorization against the approval record's digest. See
@@ -58,26 +58,39 @@ ID (`Sumi-Sophia.jsonl-view`) and must not be uploaded here. After the
 upload, the operator reads back the exact Marketplace version; a successful
 upload screen alone does not prove the public listing has updated.
 
-## Optional API write
+## Protected workflow publication
 
-Before invoking `--publish`, verify the frozen release evidence and record
-fresh explicit Marketplace authorization against the approval record's digest.
-See [Promotion Runbook, step 7](promotion-runbook.md#sequence).
+The `publish-marketplace` job in `extension-publish.yml` runs on `main` in
+the protected `marketplace-publish` environment and requires separate Marketplace
+authorization for the exact approved archive. Before enabling this lane, the
+publisher owner must configure and verify the **Marketplace Trusted Publishing**
+policy for publisher `Sumi-Sophia` and repository `starSumi/JsonlView`:
 
-```powershell
-$env:VSCE_PAT = '<short-lived-secret-in-process-environment>'
-pnpm marketplace:publish -- `
-  --publish `
-  --vsix <external>\Sumi-Sophia.jsonlview-data-studio-<version>.vsix `
-  --provenance <external>\vsix.provenance.json `
-  --preflight <external>\preflight-marketplace.json `
-  --confirm-target 'Sumi-Sophia/jsonlview-data-studio@<version>' `
-  --out <external>\marketplace-publish.json
-Remove-Item Env:VSCE_PAT
-```
+- **Workflow:** `extension-publish.yml` (filename only, without `.github/workflows/`).
+- **Environment:** `marketplace-publish` (required; do not leave it unrestricted).
 
-The PAT is read only from `VSCE_PAT`; it is rejected on the command line and
-never written to a report. The adapter refuses a missing or stale preflight,
+The Marketplace policy's **Environment** must match the protected GitHub Actions
+environment, but it is a separate setting on the Marketplace. Repository code
+does not establish either external setting. Open VSX keeps `extension-publish`
+and its existing trusted publisher registration. Remove any overlapping Marketplace
+policy that matches `extension-publish` or omits the environment restriction.
+
+After independently verifying both external settings, set the non-secret GitHub
+environment variable `MARKETPLACE_PUBLISH_READY` to `true` only in
+`marketplace-publish`. Do not define it at repository or organization scope.
+The job stops before checkout and publication if the value is missing or wrong.
+This is an operator readiness signal, not proof that protection rules or the
+Marketplace policy are configured or still in force. See
+[Promotion Runbook, step 7](promotion-runbook.md#sequence).
+
+The job grants `id-token: write` and invokes the adapter with `--publish --oidc`.
+The pinned `@vscode/vsce` API uses `publishVSIX` with `oidc: true` to exchange
+a GitHub Actions token for a Marketplace session credential. There is no PAT
+mode or fallback. A failed exchange stops the write; the adapter keeps only a
+generic failure and public readback, not the upstream response. The read-only
+plan and public gallery queries need no publishing credentials.
+
+The adapter refuses a missing or stale preflight,
 identity mismatch, digest mismatch, dirty candidate, or missing confirmation.
 `--out` is required for a write. Before contacting the publisher, the adapter
 exclusively creates the external report and flushes an attempted-write record.
@@ -123,5 +136,6 @@ success on one target is not evidence that another target changed.
 `--publisher`, `--extension-name`, and mismatching identity environment
 overrides are rejected. Changing the public identity requires a separately
 reviewed migration, not a publication-time flag.
-`VSCE_PAT` is a CI secret or short-lived operator secret. Do not put `.env`,
-PATs, generated VSIX files, or evidence reports in this repository.
+The workflow does not inject `VSCE_PAT`, and the adapter does not read it.
+Do not put credentials, generated VSIX files, or evidence reports in this
+repository. An OIDC failure is not authorization for manual upload.

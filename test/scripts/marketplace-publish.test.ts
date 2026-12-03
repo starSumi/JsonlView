@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { isAbsolute, join, relative, resolve } from 'node:path';
@@ -20,15 +21,24 @@ const archive = {
 
 async function withExternalDirectory(check: (root: string) => Promise<void>): Promise<void> {
   const root = await mkdtemp(join(tmpdir(), 'jsonlview-marketplace-output-'));
-  try {
-    await check(root);
-  } finally {
+  const cleanup = async () => {
     const relativeRoot = relative(resolve(tmpdir()), await realpath(root));
     if (!relativeRoot || relativeRoot.startsWith('..') || isAbsolute(relativeRoot)) {
       throw new Error('Refusing to remove an unexpected report test directory');
     }
     await rm(root, { recursive: true });
+  };
+  try {
+    await check(root);
+  } catch (bodyError) {
+    try {
+      await cleanup();
+    } catch (cleanupError) {
+      throw new AggregateError([bodyError, cleanupError], 'Marketplace test and report directory cleanup both failed');
+    }
+    throw bodyError;
   }
+  await cleanup();
 }
 
 async function failedReport(output: string, inputs: string[]) {
@@ -43,9 +53,49 @@ async function failedReport(output: string, inputs: string[]) {
 }
 
 describe('Marketplace publication adapter', () => {
+  it.each([
+    { args: ['-p=sentinel'], message: 'Unknown Marketplace CLI argument' },
+    { args: ['--pat=sentinel'], message: 'PAT authentication is not supported' },
+    { args: ['--pat', 'sentinel'], message: 'PAT authentication is not supported' },
+    { args: ['--timeout-ms', 'sentinel'], message: 'numeric option must be an integer' },
+    { args: ['--marketplace-url', 'sentinel'], message: 'Marketplace URL must be an absolute' },
+    { args: ['--out', '-p=sentinel'], message: '--out requires a value' },
+    { args: ['--out', 'sentinel'], message: 'report must be accessible outside the product checkout' },
+  ])('rejects CLI input without echoing it: $message ($args)', ({ args, message }) => {
+    const script = fileURLToPath(new URL('../../scripts/marketplace-publish.mjs', import.meta.url));
+    const result = spawnSync(process.execPath, [script, '--vsix', 'candidate.vsix', ...args], { encoding: 'utf8' });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain(message);
+    expect(result.stdout).not.toContain('sentinel');
+    expect(result.stderr).not.toContain('sentinel');
+  });
+
+  it('scopes Marketplace OIDC to the protected job without passing a PAT', async () => {
+    const workflow = await readFile(new URL('../../.github/workflows/extension-publish.yml', import.meta.url), 'utf8');
+    const job = workflow.split(/^ {2}publish-marketplace:\s*$/m)[1]?.split(/^ {2}[\w-]+:\s*$/m)[0] ?? '';
+    const openVsx = workflow.split(/^ {2}publish-open-vsx:\s*$/m)[1]?.split(/^ {2}[\w-]+:\s*$/m)[0] ?? '';
+    expect(job).toContain("if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'");
+    expect(job).toMatch(/^ {4}environment: marketplace-publish$/m);
+    expect(openVsx).toMatch(/^ {4}environment: extension-publish$/m);
+    expect(openVsx).toMatch(/^ {6}id-token: write$/m);
+    expect(workflow.match(/^ {4}environment: marketplace-publish$/gm)).toHaveLength(1);
+    expect(job).toMatch(/^ {6}id-token: write$/m);
+    expect(job).toContain('pnpm marketplace:publish -- --publish --oidc --vsix');
+    expect(job).not.toMatch(/\bVSCE_PAT\b|\bsecrets\b|--pat\b/);
+    expect(workflow).not.toMatch(/^ {2,4}id-token: write$/m);
+    const steps = job.split(/^ {6}- name: /m);
+    expect(steps[1]).toContain('Require Marketplace environment readiness');
+    expect(steps[1]).toContain('MARKETPLACE_PUBLISH_READY: ${{ vars.MARKETPLACE_PUBLISH_READY }}');
+    expect(steps[1]).toContain('if [[ "$MARKETPLACE_PUBLISH_READY" != \'true\' ]]; then');
+    expect(steps[1]).toMatch(/^ {12}exit 1$/m);
+    expect(steps[1]).not.toMatch(/continue-on-error|^ {8}if:/m);
+  });
+
   it('defaults to a read-only plan and rejects command-line PATs', () => {
     expect(parseArgs(['--vsix', 'candidate.vsix'])).toMatchObject({ mode: 'plan', vsix: 'candidate.vsix', publisher: 'Sumi-Sophia', extensionName: 'jsonlview-data-studio' });
-    expect(() => parseArgs(['--vsix', 'candidate.vsix', '--pat', 'secret'])).toThrow(/VSCE_PAT/);
+    expect(() => parseArgs(['--vsix', 'candidate.vsix', '--pat', 'secret'])).toThrow(/^Marketplace PAT authentication is not supported$/);
+    expect(() => parseArgs(['--vsix', 'candidate.vsix', '--pat=secret'])).toThrow(/^Marketplace PAT authentication is not supported$/);
     expect(() => parseArgs(['--vsix', 'candidate.vsix', '--extension-name', 'jsonl-view'])).toThrow(/pinned/);
     expect(() => parseArgs(['--vsix', 'candidate.vsix', '--publisher', 'other'])).toThrow(/pinned/);
     expect(validateArchive(archive, buildTarget('Sumi-Sophia', 'jsonl-view', '0.2.2'))).toContain('Marketplace target differs from pinned release identity');
@@ -53,13 +103,15 @@ describe('Marketplace publication adapter', () => {
     expect(() => parseArgs(['--', '--', '--vsix', 'candidate.vsix'])).toThrow(/Unexpected argument separator/);
   });
 
-  it('requires the exact target confirmation and release evidence for writes', () => {
-    expect(parseArgs(['--publish', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json', '--confirm-target', target.confirmation, '--out', 'new-report.json'])).toMatchObject({
+  it('requires explicit OIDC and release evidence for writes', () => {
+    expect(parseArgs(['--publish', '--oidc', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json', '--confirm-target', target.confirmation, '--out', 'new-report.json'])).toMatchObject({
       mode: 'publish',
       confirmTarget: target.confirmation,
     });
-    expect(() => parseArgs(['--publish', '--vsix', 'candidate.vsix'])).toThrow(/provenance and --preflight/);
-    expect(() => parseArgs(['--publish', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json'])).toThrow(/requires --out/);
+    expect(() => parseArgs(['--publish', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json', '--out', 'new-report.json'])).toThrow(/requires --oidc/);
+    expect(() => parseArgs(['--oidc', '--vsix', 'candidate.vsix'])).toThrow(/only valid with --publish/);
+    expect(() => parseArgs(['--publish', '--oidc', '--vsix', 'candidate.vsix'])).toThrow(/provenance and --preflight/);
+    expect(() => parseArgs(['--publish', '--oidc', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json'])).toThrow(/requires --out/);
   });
 
   it('rejects stale Marketplace identity environment overrides', () => {
@@ -72,7 +124,7 @@ describe('Marketplace publication adapter', () => {
   });
 
   it('requires official Gallery readback for writes despite environment overrides', () => {
-    const publishArgs = ['--publish', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json', '--out', 'new-report.json'];
+    const publishArgs = ['--publish', '--oidc', '--vsix', 'candidate.vsix', '--provenance', 'candidate.json', '--preflight', 'preflight.json', '--out', 'new-report.json'];
     expect(() => parseArgs([...publishArgs, '--marketplace-url', 'https://example.invalid'])).toThrow(/official Marketplace URL/);
     expect(parseArgs([...publishArgs, '--marketplace-url', 'https://marketplace.visualstudio.com/'])).toMatchObject({ mode: 'publish' });
     expect(parseArgs(['--vsix', 'candidate.vsix', '--marketplace-url', 'https://example.invalid'])).toMatchObject({ mode: 'plan' });
@@ -133,7 +185,7 @@ describe('Marketplace publication adapter', () => {
       for (const input of inputs) {
         await expect(assertReportOutput(input, inputs)).rejects.toThrow(/cannot overlap/);
         const result = await failedReport(input, inputs);
-        expect(result.reportWriteError?.message).toMatch(/cannot overlap/);
+        expect(result.reportWriteError?.message).toBe('Cannot save the external report');
         expect(await readFile(input, 'utf8')).toBe('original evidence');
       }
       await expect(assertReportOutput(join(root, 'nested', 'report.json'), [root])).rejects.toThrow(/cannot overlap/);
@@ -159,8 +211,10 @@ describe('Marketplace publication adapter', () => {
           status: 'write-outcome-unknown', writeAttempted: true, ok: false,
         });
       });
-      const result = await publishWithReservation('candidate.vsix', 'test-token', output, [], report, publish);
+      const result = await publishWithReservation('candidate.vsix', output, [], report, publish);
       expect(publish).toHaveBeenCalledOnce();
+      expect(publish).toHaveBeenCalledWith('candidate.vsix', { oidc: true, skipDuplicate: false });
+      expect(result.failed).toBe(false);
       expect(report.writeAttempted).toBe(true);
       const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
       const previousExitCode = process.exitCode;
@@ -176,12 +230,30 @@ describe('Marketplace publication adapter', () => {
     });
   });
 
+  it.each([new Error('sensitive upstream response'), undefined])('fails closed without leaking a publisher rejection (%s)', async (rejection) => {
+    await withExternalDirectory(async (root) => {
+      const output = join(root, 'report.json');
+      const publish = vi.fn().mockRejectedValue(rejection);
+      const report = { target, writeAttempted: false };
+      vi.stubEnv('VSCE_PAT', 'sensitive legacy PAT');
+      try {
+        const result = await publishWithReservation('candidate.vsix', output, [], report, publish);
+        await result.reportHandle.close();
+        expect(result).toEqual({ reportHandle: result.reportHandle, failed: true });
+        expect(publish).toHaveBeenCalledExactlyOnceWith('candidate.vsix', { oidc: true, skipDuplicate: false });
+        expect(await readFile(output, 'utf8')).not.toContain('sensitive');
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
+
   it('does not call the publisher when the report cannot be reserved', async () => {
     await withExternalDirectory(async (root) => {
       const output = join(root, 'report.json');
       await writeFile(output, 'previous evidence');
       const publish = vi.fn();
-      await expect(publishWithReservation('candidate.vsix', 'test-token', output, [], { target }, publish)).rejects.toThrow();
+      await expect(publishWithReservation('candidate.vsix', output, [], { target }, publish)).rejects.toThrow();
       expect(publish).not.toHaveBeenCalled();
       expect(await readFile(output, 'utf8')).toBe('previous evidence');
     });
@@ -204,7 +276,7 @@ describe('Marketplace publication adapter', () => {
       const output = join(linkPath, 'blocked-report.json');
       await expect(assertReportOutput(output)).rejects.toThrow(/symbolic-link or junction/);
       const result = await failedReport(output, []);
-      expect(result.reportWriteError?.message).toMatch(/symbolic-link or junction/);
+      expect(result.reportWriteError?.message).toBe('Cannot save the external report');
     });
   });
 
