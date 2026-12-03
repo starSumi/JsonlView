@@ -6,7 +6,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname } from 'node:path';
 import { inspectVsixArchive, VSIX_MANIFEST_ENTRY, VSIX_PACKAGE_ENTRY } from './vsix-archive-integrity.mjs';
 import { resolveExtensionTarget } from './release-targets.mjs';
-import { assertRegistryVsixReadmeImages } from './vsix-package-policy.mjs';
+import { assertRegistryVsixReadme } from './vsix-package-policy.mjs';
 
 const IDENTITY_ENTRIES = new Set([VSIX_MANIFEST_ENTRY, VSIX_PACKAGE_ENTRY]);
 
@@ -44,7 +44,7 @@ export function verifyVsixTargetEvidence({ openVsx, marketplace }, { openVsxTarg
 
   compareTargetMetadata(openVsx, marketplace, failures);
   try {
-    assertRegistryVsixReadmeImages(openVsx?.metadata?.readme, expectedRevision);
+    assertRegistryVsixReadme(openVsx?.metadata?.readme, expectedRevision);
   } catch (error) {
     failures.push(error.message);
   }

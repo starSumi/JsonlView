@@ -35,18 +35,20 @@ describe('VSIX archive integrity', () => {
 
   it('checks the exact projected README bytes inside the finished archive without network access', async () => {
     const asset = 'docs/assets/codex-timeline-exec.png';
-    const source = `![Timeline](${asset})\r\n`;
+    const formatDoc = 'docs/format-and-profile-boundaries.md';
+    const source = `![Timeline](${asset})\r\n\r\n[Supported formats](${formatDoc})\r\n`;
     const commitSha = 'a'.repeat(40);
     const projected = projectArtifactReadme(source, {
-      registryVsix: true, repositoryUrl: 'https://github.com/starSumi/JsonlView.git', commitSha, allowedPaths: [asset],
+      registryVsix: true, repositoryUrl: 'https://github.com/starSumi/JsonlView.git', commitSha, allowedPaths: [asset, formatDoc],
     });
     const expectedReadmeSha256 = createHash('sha256').update(projected, 'utf8').digest('hex');
     const writeWithReadme = (label: string, readme: string) => writeArchive(label, completeEntries()
       .map((entry) => entry.name === 'extension/README.md'
         ? { name: 'extension/readme.md', contents: Buffer.from(readme) } : entry));
     const accepted = await writeWithReadme('projected-readme', projected);
-    const relative = await writeWithReadme('relative-readme', source);
-    const wrongRef = await writeWithReadme('wrong-ref-readme', projected.replace(commitSha, 'main'));
+    const formatUrl = `https://github.com/starSumi/JsonlView/blob/${commitSha}/${formatDoc}`;
+    const relative = await writeWithReadme('relative-readme', projected.replace(formatUrl, formatDoc));
+    const wrongRef = await writeWithReadme('wrong-ref-readme', projected.replace(formatUrl, formatUrl.replace(commitSha, 'main')));
 
     await expect(inspectVsixArchive(accepted, { expectedReadmeSha256 })).resolves.toBeDefined();
     await expect(inspectVsixArchive(relative, { expectedReadmeSha256 })).rejects.toThrow(/README differs/);

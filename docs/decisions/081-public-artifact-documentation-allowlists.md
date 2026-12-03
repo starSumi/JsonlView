@@ -30,7 +30,7 @@ Both public artifact formats use narrow, explicit documentation allowlists:
 
 - Retain `docs/format-and-profile-boundaries.md` as the one user-facing
   documentation page in each artifact.
-- Retain exactly the six image assets referenced by the root README.
+- Retain exactly the allowlisted image assets referenced by the root README.
 - Keep runtime bundles, required native files, project legal notices, and
   third-party license files under their existing owners.
 - Exclude decision records, metadata, indexes, roadmaps, reliability/security
@@ -40,9 +40,13 @@ Both public artifact formats use narrow, explicit documentation allowlists:
   allowlist update and a passing drift test; README references do not silently
   expand package contents.
 
-The source README remains unchanged. Artifact builders preserve relative links
-to retained docs and images and rewrite links to excluded `docs/...` pages to
-the source repository's full commit SHA. Projection requires an HTTPS GitHub
+The source README remains unchanged. npm and package-local VSIX builds preserve
+relative links to retained docs and images. Both registry VSIXs instead use an
+identical README with commit-pinned GitHub Raw image URLs and a GitHub blob URL
+for the retained format document: Open VSX can interpret its relative path as
+another extension route. The document remains bundled in both VSIXs. Artifact
+builders rewrite links to excluded `docs/...` pages to the source repository's
+full commit SHA. Projection requires an HTTPS GitHub
 `owner/repository` URL and a 40-character commit SHA. If either is unavailable,
 staging fails closed rather than emitting broken package-local links or
 including broader documentation. Image links outside the asset allowlist also
@@ -67,9 +71,11 @@ fail closed.
 
 - The root README and source documentation are never rewritten by packaging.
 - Package-local `docs/...` links resolve only to the one retained boundary page
-  or one of the six declared README images.
+  or one of the allowlisted README images.
 - Links to other repository docs include the exact source commit, not a moving
   branch or `HEAD` reference.
+- Registry pair verification rejects a missing, relative or wrongly pinned
+  format link even when the two archived READMEs are byte-identical.
 - Missing or invalid repository identity, incomplete commit SHA, and an
   unallowlisted image stop staging before a candidate can be accepted.
 - ADRs, roadmaps, metadata, indexes, and unreferenced assets remain absent from

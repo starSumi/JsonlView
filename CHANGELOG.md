@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Fix the Supported formats link on Open VSX so it opens the documentation
+  matching the extension build.
 - Fix broken showcase images in the Open VSX listing. Extension packages now
   point to images from the same GitHub commit as the build.
 - Update the development MCP SDK's Windows process-launch dependency to address
