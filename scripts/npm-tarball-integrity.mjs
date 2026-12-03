@@ -1,13 +1,18 @@
 import { createHash } from 'node:crypto';
 import { lstat, readFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
+import { promisify } from 'node:util';
+import { gunzip } from 'node:zlib';
 import { entries } from 'tar';
 
 const MAX_ARCHIVE_BYTES = 128 * 1024 * 1024;
 const MAX_EXPANDED_BYTES = 256 * 1024 * 1024;
+const MAX_TAR_BYTES = MAX_EXPANDED_BYTES + 16 * 1024 * 1024;
+const MAX_COMPRESSION_RATIO = 1_000;
 const MAX_ENTRY_BYTES = 64 * 1024 * 1024;
 const MAX_ENTRIES = 4_096;
 const MAX_PACKAGE_JSON_BYTES = 1024 * 1024;
+const decompressGzip = promisify(gunzip);
 
 /**
  * Inspect one immutable npm tarball snapshot. The archive bytes are read once,
@@ -25,6 +30,10 @@ export async function inspectNpmTarball(tarballPath) {
   if (!sameStat(before, after) || BigInt(archive.byteLength) !== before.size) {
     throw new Error('npm tarball changed while reading');
   }
+  const tarBytes = isGzip(archive)
+    ? await decompressGzip(archive, { maxOutputLength: Math.min(MAX_TAR_BYTES, archive.byteLength * MAX_COMPRESSION_RATIO) })
+    : archive;
+  if (isGzip(tarBytes)) throw new Error('npm tarball must not use nested gzip compression');
 
   const files = [];
   const seen = new Set();
@@ -33,7 +42,7 @@ export async function inspectNpmTarball(tarballPath) {
   let expandedBytes = 0;
   let packageJsonBytes;
 
-  for await (const entry of entries(archive, { strict: true, platform: 'linux' })) {
+  for await (const entry of entries(tarBytes, { strict: true, platform: 'linux' })) {
     entryCount += 1;
     if (entryCount > MAX_ENTRIES) throw new Error('npm tarball contains too many entries');
     const directory = entry.type === 'Directory';
@@ -86,6 +95,10 @@ export async function inspectNpmTarball(tarballPath) {
     files,
     packageJson,
   };
+}
+
+function isGzip(bytes) {
+  return bytes[0] === 0x1f && bytes[1] === 0x8b;
 }
 
 /** Compare complete npm package inventories, not just selected release files. */

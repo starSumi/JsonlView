@@ -61,6 +61,18 @@ describe('npm tarball integrity', () => {
     await expect(inspectNpmTarball(tarball)).rejects.toThrow(/truncat|byte count/i);
   });
 
+  it('rejects a gzip stream with invalid integrity metadata', async () => {
+    const directory = await fixtureDirectory();
+    const tarball = join(directory, 'corrupt.tgz');
+    await create({ cwd: directory, file: tarball, gzip: true, portable: true }, ['package/package.json']);
+    const archive = await readFile(tarball);
+    const checksumOffset = archive.length - 8;
+    archive.writeUInt8(archive.readUInt8(checksumOffset) ^ 1, checksumOffset);
+    await writeFile(tarball, archive);
+
+    await expect(inspectNpmTarball(tarball)).rejects.toMatchObject({ code: 'Z_DATA_ERROR' });
+  });
+
   it('rejects oversized package metadata before reading its body', async () => {
     const directory = await fixtureDirectory();
     const tarball = join(directory, 'oversized.tgz');
