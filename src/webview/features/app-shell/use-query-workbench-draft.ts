@@ -9,10 +9,12 @@ export function useQueryWorkbenchDraft(options: {
   readonly owner: QueryDraftOwner | undefined;
   readonly active: boolean;
   readonly currentOwner: () => QueryDraftOwner | undefined;
-  readonly controller: Pick<RowQueryController, 'query' | 'queryMode' | 'filters' | 'stageQueryDraft'>;
+  readonly controller: Pick<RowQueryController, 'query' | 'queryMode' | 'filters' | 'stageQueryDraft' | 'clearQuery'>;
   readonly requestRows: (query: string) => void;
+  readonly showTable: () => void;
 }) {
   const [history, setHistory] = useState<readonly QueryHistoryEntry[]>([]);
+  const [resetRevision, setResetRevision] = useState(0);
   const staged = useRef<OwnedQueryHistoryDraft | undefined>(undefined);
   const previousOwner = useRef(options.owner);
   const [filterDraft, setFilterDraft] = useState<{ owner: QueryDraftOwner; filters: readonly RowFilter[] }>();
@@ -30,13 +32,21 @@ export function useQueryWorkbenchDraft(options: {
     setHistory(current => addQueryHistory(current, query, filters, queryMode));
   };
   const clearHistory = useCallback((): void => setHistory([]), []);
+  const retire = (): void => {
+    if (sameQueryWorkbenchOwner(staged.current?.owner, options.owner)) staged.current = undefined;
+    setFilterDraft(current => sameQueryWorkbenchOwner(current?.owner, options.owner) ? undefined : current);
+  };
   return {
-    history, clearHistory,
+    history, clearHistory, resetRevision, retire,
     filters: sameQueryWorkbenchOwner(filterDraft?.owner, options.owner) ? filterDraft!.filters : options.controller.filters,
     stageFilters,
-    retire: (): void => {
-      if (sameQueryWorkbenchOwner(staged.current?.owner, options.owner)) staged.current = undefined;
-      setFilterDraft(current => sameQueryWorkbenchOwner(current?.owner, options.owner) ? undefined : current);
+    clear: (): void => {
+      const owner = options.currentOwner();
+      if (!options.active || owner === undefined || !sameQueryWorkbenchOwner(owner, options.owner)
+        || !options.controller.clearQuery()) return;
+      retire();
+      setResetRevision(revision => revision + 1);
+      options.showTable();
     },
     draftChanged: (): void => {
       if (sameQueryWorkbenchOwner(staged.current?.owner, options.owner)) staged.current = undefined;

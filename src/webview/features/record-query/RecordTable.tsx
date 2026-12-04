@@ -130,6 +130,7 @@ export function RecordTable({
   const headerRef = useRef<HTMLDivElement>(null);
   const resizersRef = useRef(new Map<string, HTMLButtonElement>());
   const pointerFocusRef = useRef(false);
+  const clickedCellRef = useRef<string | undefined>(undefined);
   const anchorRef = useRef<ViewportAnchor | undefined>(undefined);
   const geometryRef = useRef({ displayMode, rows, heights, headerHeight });
   if ((geometryRef.current.displayMode !== displayMode || geometryRef.current.headerHeight !== headerHeight)
@@ -524,9 +525,16 @@ export function RecordTable({
     pointerInteractionRef.current = false;
   };
 
-  const activateRow = (row: RowProjection, columnId = columns[0]?.id): void => {
+  const activateRow = (row: RowProjection, columnId = columns[0]?.id, clicked = false): void => {
     if (loading) return;
     pauseForInteraction();
+    clickedCellRef.current = clicked && columnId !== undefined
+      ? gridCellId(sessionId, row.ref.generation, row.ref.ordinal, columnId) : undefined;
+    if (clicked) {
+      const ref = row.ref;
+      preservedSelectionRef.current = [sessionId, ref.generation, ref.ordinal, ref.byteStart, ref.byteEndExclusive,
+        ref.contentByteLength, ref.delimiterByteLength].join(':');
+    }
     if (columnId !== undefined) {
       focus.setActiveCell({ kind: 'data', sessionId, generation: row.ref.generation,
         ordinal: row.ref.ordinal, columnId });
@@ -542,6 +550,7 @@ export function RecordTable({
       armManualScroll();
     }
     if (['ArrowDown', 'ArrowUp', 'ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) {
+      clickedCellRef.current = undefined;
       pauseForInteraction();
       event.preventDefault();
       revealCell(focus.move(event.key, event.ctrlKey));
@@ -567,6 +576,9 @@ export function RecordTable({
       ? gridCellId(sessionId, activeCell.generation, activeCell.ordinal, activeCell.columnId) : undefined;
 
   useLayoutEffect(() => {
+    const clickedCell = clickedCellRef.current;
+    clickedCellRef.current = undefined;
+    if (clickedCell !== undefined && clickedCell === activeDescendant) return;
     const grid = scrollRef.current;
     const cell = activeDescendant ? document.getElementById(activeDescendant) : null;
     if (!hasPositiveGeometry(grid) || !cell || !grid.contains(cell)) return;
@@ -796,7 +808,7 @@ export function RecordTable({
                 // Cell clicks own their active-cell semantics; the row handler
                 // covers the virtual row background/gutter only.
                 if (event.target !== event.currentTarget) return;
-                activateRow(row);
+                activateRow(row, undefined, true);
               }}
               style={{ gridTemplateColumns: template, height: item.size, transform: `translateY(${item.start - headerHeight}px)` }}
             >
@@ -820,7 +832,7 @@ export function RecordTable({
                     tabIndex={-1}
                     key={column.id}
                     title={text}
-                    onClick={() => { activateRow(row, column.id); }}
+                    onClick={() => { activateRow(row, column.id, true); }}
                     onKeyDown={(event) => {
                       if (loading || (event.key !== 'Enter' && event.key !== ' ')) return;
                       event.preventDefault();
@@ -831,7 +843,7 @@ export function RecordTable({
                       ? <span className="parse-dot" data-state={row.ref.parseState} role="img" aria-label={row.ref.parseState} />
                       : null}
                     {column.id === '__conversation' ? <ConversationRow row={row} />
-                      : <span className="cell-text" data-json-kind={scalarKind}>{text || (column.id === '__ordinal' ? row.ref.ordinal : '')}</span>}
+                      : <span className="cell-text" data-json-kind={scalarKind}>{text}</span>}
                   </div>
                 );
               })}

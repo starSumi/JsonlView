@@ -1,4 +1,4 @@
-export { DetailDrawer, type NavigatorBridgeState } from './detail-drawer';
+export { DetailDrawer, shouldShowPreviousDetail, type NavigatorBridgeState } from './detail-drawer';
 export { AgentEventPresentation, type AgentEventPresentationProps } from './AgentEventPresentation';
 export { copyText } from './copy-button';
 export { DETAIL_DRAWER_ID, useDetailDrawerInteractions } from './use-detail-drawer-interactions';

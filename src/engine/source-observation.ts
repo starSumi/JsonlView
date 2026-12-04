@@ -1,7 +1,7 @@
 import { stat, type FileHandle } from 'node:fs/promises';
 import { JsonlEngineError } from './errors';
 import type { GetRowsOptions } from './jsonl-engine-types';
-import type { ReadWaitObserver } from './snapshot-fingerprint';
+import { fingerprintWholeRange, type FullSourceFingerprint, type ReadWaitObserver } from './snapshot-fingerprint';
 
 interface ObservedSource {
   filePath: string;
@@ -27,6 +27,22 @@ export async function validateSourceObservation(source: ObservedSource, guard: (
       && state.dev === source.device && state.ino === source.inode
       && state.size === source.size && state.mtimeNs === source.mtimeNs && state.ctimeNs === source.ctimeNs);
   } catch { return false; }
+}
+
+export async function preservesObservedPrefix(
+  current: ObservedSource, previous: ObservedSource,
+  readPreviousFingerprint: () => Promise<FullSourceFingerprint | undefined>, guard: () => void,
+): Promise<boolean> {
+  if (current.device === 0n || current.inode === 0n
+    || current.device !== previous.device || current.inode !== previous.inode
+    || current.size < previous.size) return false;
+  if (current.size === previous.size && current.mtimeNs === previous.mtimeNs
+    && current.ctimeNs === previous.ctimeNs) return validateSourceObservation(current, guard);
+  const original = await readPreviousFingerprint();
+  if (original === undefined) return false;
+  const prefix = await fingerprintWholeRange(current.handle, previous.size, undefined, guard);
+  return prefix.hash === original.hash && prefix.length === original.length
+    && await validateSourceObservation(current, guard);
 }
 
 /** Restrict this opt-in path to physical forward pages with a caller-owned deadline. */

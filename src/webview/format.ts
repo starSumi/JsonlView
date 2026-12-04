@@ -77,9 +77,13 @@ export function formatCell(cell: CellProjection | undefined): string {
   return cell.value === undefined ? '' : String(cell.value);
 }
 
+export function formatRecordNumber(ordinal: string): string {
+  return (BigInt(ordinal) + 1n).toString();
+}
+
 export function getColumnText(row: RowProjection, columnId: string): string {
   if (columnId === '__ordinal') {
-    return row.ref.ordinal;
+    return formatRecordNumber(row.ref.ordinal);
   }
   return formatCell(row.cells.find((cell) => cell.columnId === columnId));
 }

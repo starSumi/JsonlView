@@ -449,7 +449,7 @@ describe('workspace reducer', () => {
     state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('DETAIL', oldDetail) });
     state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-1' } });
 
-    const nextSummary = { ...summary, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
+    const nextSummary = { ...summary, refreshContinuityFrom: summary.snapshot.generation, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2, requestId: 'rebuild-1' },
@@ -494,7 +494,7 @@ describe('workspace reducer', () => {
     const oldDetail: RecordDetail = { ref: rows[1]!.ref, rawPreview: '{"event":"old"}', rawComplete: true, problems: [] };
     state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('DETAIL', oldDetail) });
     state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-before-rows' } });
-    const nextSummary = { ...summary, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
+    const nextSummary = { ...summary, refreshContinuityFrom: summary.snapshot.generation, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2, requestId: 'rebuild-before-rows' },
@@ -544,7 +544,7 @@ describe('workspace reducer', () => {
     state = workspaceReducer(state, { type: 'SELECT_ROW', ordinal: '2' });
     state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-closed' } });
     expect(state.rebuildDetail).toBeUndefined();
-    const nextSummary = { ...summary, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
+    const nextSummary = { ...summary, refreshContinuityFrom: summary.snapshot.generation, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2, requestId: 'rebuild-closed' },
@@ -559,6 +559,57 @@ describe('workspace reducer', () => {
     expect(state.selectedOrdinal).toBe('2');
     expect(state.detail).toBeUndefined();
   });
+
+  it.each(['append', 'no-notice', 'replace', 'unproven', 'other-document', 'unrelated-open'])(
+    'retains the previous page during a matching safe refresh (%s)',
+    (transition) => {
+      const columns = [{ id: 'summary', label: 'Summary', source: 'profile' as const }];
+      const page = { rows, columns, anchorOrdinal: '1', hasBefore: false, hasAfter: false, indexedRecords: '2' };
+      let state = workspaceReducer(createInitialState(), { type: 'MESSAGE_RECEIVED', message: envelope('OPENED', summary) });
+      state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('ROWS', page) });
+      const acceptedIdentity = state.acceptedRowsIdentity;
+      if (transition !== 'no-notice' && transition !== 'unproven') {
+        state = workspaceReducer(state, {
+          type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'append' }),
+        });
+      }
+      state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-append' } });
+      if (transition === 'replace') {
+        state = workspaceReducer(state, {
+          type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'replace' }),
+        });
+      }
+      const documentId = transition === 'other-document' ? 'other-document' : summary.snapshot.documentId;
+      const nextSummary = {
+        ...summary,
+        ...(transition === 'unproven' ? {} : { refreshContinuityFrom: summary.snapshot.generation }),
+        snapshot: { ...summary.snapshot, documentId, generation: 'g2', epoch: 2 },
+      };
+      state = workspaceReducer(state, {
+        type: 'MESSAGE_RECEIVED',
+        message: { ...envelope('OPENED', nextSummary), documentId, generation: 'g2', epoch: 2,
+          requestId: transition === 'unrelated-open' ? 'unrelated-request' : 'rebuild-append' },
+      });
+
+      if (transition !== 'append' && transition !== 'no-notice') {
+        expect(state.rows).toEqual([]);
+        expect(state.page).toBeUndefined();
+        return;
+      }
+      expect(state.rows).toEqual(rows);
+      expect(state.columns).toEqual(columns);
+      expect(state.page?.anchorOrdinal).toBe('1');
+      expect(state.acceptedRowsIdentity).toBe(acceptedIdentity);
+
+      const refreshedRows = rows.map((row) => ({ ...row, ref: { ...row.ref, generation: 'g2' } }));
+      state = workspaceReducer(state, {
+        type: 'MESSAGE_RECEIVED',
+        message: { ...envelope('ROWS', { ...page, rows: refreshedRows }), generation: 'g2', epoch: 2 },
+      });
+      expect(state.rows).toEqual(refreshedRows);
+      expect(state.acceptedRowsIdentity?.generation).toBe('g2');
+    },
+  );
 
   it('keeps the prior follow viewport visible until the new tail page swaps in', () => {
     let state = createInitialState({ followMode: true });
@@ -972,7 +1023,7 @@ describe('workspace reducer', () => {
       }),
     });
     expect(state.selectedOrdinal).toBe('2');
-    expect(state.detail).toBeUndefined();
+    expect(state.detail?.rawPreview).toBe('{"event":"one"}');
 
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',

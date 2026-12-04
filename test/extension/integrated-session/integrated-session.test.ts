@@ -161,6 +161,26 @@ const codexHistoryRecords = [
 ];
 
 describe('IntegratedJsonlSession', () => {
+  it.each(['unchanged', 'append', 'truncate', 'rewrite', 'replace'])(
+    'attests manual refresh continuity only when the previous bytes are preserved (%s)',
+    async (change) => {
+      const { path, session } = await openFixture([{ message: 'preserved' }]);
+      const before = session.getSummary().snapshot;
+      if (change === 'append') await appendFile(path, '\n{"message":"appended"}\n');
+      if (change === 'truncate') await writeFile(path, '{}');
+      if (change === 'rewrite') await writeFile(path, '{"message":"rewritten"}\n');
+      if (change === 'replace') {
+        await rename(path, `${path}.old`);
+        await writeFile(path, '{"message":"preserved"}\n');
+      }
+
+      const rebuilt = await session.rebuild(new AbortController().signal);
+      expect(rebuilt.snapshot.generation).not.toBe(before.generation);
+      expect(rebuilt.refreshContinuityFrom).toBe(
+        change === 'unchanged' || change === 'append' ? before.generation : undefined,
+      );
+    },
+  );
   it('forwards read diagnostics through the application timing callback without adding row-page fields', async () => {
     const { session } = await openFixture([{ id: 1 }], { autoDetectProfiles: false });
     let observed: RecordPageExecutionTiming | undefined;

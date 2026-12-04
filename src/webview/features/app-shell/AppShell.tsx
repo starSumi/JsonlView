@@ -61,11 +61,13 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
   const previousNavigation = useRef<number | undefined>(undefined);
   const [sessionsMounted, setSessionsMounted] = useState(activeDrawer === 'sessions');
   const showSessions = activeDrawer === 'sessions';
-  const leftOpen = workspace ? activeDrawer !== 'none' : isAppLeftPaneOpen(activeDrawer, queryOpen, queryDocked);
+  const dockedQueryVisible = queryOpen && queryDocked;
+  const leftOpen = isAppLeftPaneOpen(activeDrawer, queryOpen, queryDocked);
   const layout = useLeftPaneResize({ open: leftOpen, initialWidth: initialLeftPaneWidth, onWidthChange: onLeftPaneWidthChange,
     widthRevision: leftPaneWidthRevision,
-    rightSelector: '.studio-reader:not([hidden]) .workspace[data-detail-layout="docked"] .detail-drawer', lifetimeKey: activeDrawer });
-  const paneVisible = leftOpen;
+    rightSelector: '.studio-reader:not([hidden]) .workspace[data-detail-layout="docked"] .detail-drawer',
+    lifetimeKey: dockedQueryVisible ? 'query' : activeDrawer });
+  const paneVisible = activeDrawer !== 'none' && !dockedQueryVisible;
 
   useLayoutEffect(() => {
     const previous = previousDrawerRef.current;
@@ -134,7 +136,7 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
   return (
     <div className="studio-shell" ref={element => { shellRef.current = element; layout.containerRef.current = element; }} data-active-drawer={activeDrawer}
       style={layout.style} data-left-overlay={layout.bounds.overlay} data-left-preferred-width={layout.preferred}
-      data-drawer-open={paneVisible} data-workspace-tabs={workspace !== undefined} onFocusCapture={onFocusCapture}>
+      data-drawer-open={leftOpen} data-workspace-tabs={workspace !== undefined} onFocusCapture={onFocusCapture}>
       {workspace ? <StudioWorkspaceTabs routes={workspace.routes} active={workspace.active}
         pinned={workspace.tabState.pinned} canReopen={workspace.tabState.closed.length > 0} onAction={workspace.dispatchTab}
         onActivate={route => { if (route === 'query') onOpenQuery(); else workspace.activate(route); }} /> : null}
@@ -163,11 +165,12 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
           ? <div className="studio-drawer-content jv-scroll-hover" key="drawer" data-session-tree-viewport={showSessions ? true : undefined}>{workspace && activeDrawer !== 'sessions'
             ? <StudioWorkspaceContext workspace={{ ...workspace, active: activeDrawer }} context={workspaceContexts?.[activeDrawer]} /> : drawerContent}</div> : null}
       </aside>
-      {workspace ? <StudioWorkspacePanels workspace={workspace} pages={workspacePages ?? {}} sessions={sessionsOverview} query={queryContent} queryCanvasRef={queryCanvasRef} />
+      {workspace ? <StudioWorkspacePanels workspace={workspace} pages={workspacePages ?? {}} sessions={sessionsOverview}
+        query={queryContent} queryDocked={queryDocked} queryCanvasRef={queryCanvasRef} />
         : <div className="studio-query-slot" data-docked={queryDocked} hidden={!queryOpen}>{queryContent}</div>}
       <div className="studio-reader" {...(workspace ? workspacePanelProps('document') : {})}
         hidden={workspace?.documentVisible === false} inert={workspace?.documentVisible === false}>{children}</div>
-      {paneVisible ? <LeftPaneSeparator layout={layout} controls={!workspace && queryOpen && queryDocked ? 'query-studio' : 'studio-drawer'} /> : null}
+      {leftOpen ? <LeftPaneSeparator layout={layout} controls={dockedQueryVisible ? 'query-studio' : 'studio-drawer'} /> : null}
       {dropFeedback}
     </div>
   );

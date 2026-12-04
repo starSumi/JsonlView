@@ -164,7 +164,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   );
   const [pageInput, setPageInputState] = React.useState('1');
   const [previewStatus, setPreviewStatus] = React.useState<TemporaryPreviewStatus>();
-  const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset);
+  const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset, readerRuntime === undefined);
   const readerActive = readerDataEnabled && (readerRuntime !== undefined || studioWorkspace.active !== 'operations');
   readerActiveRef.current = readerActive;
   const detailActive = readerActive && (studioInspector?.recordVisible ?? true);
@@ -384,6 +384,10 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   }, [finishCancelled, lineageController]);
 
   const queryControllerRef = useRef<RowQueryController | undefined>(undefined);
+  const queryResultRequestRef = useRef<string | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!queryOwnerActive) queryResultRequestRef.current = undefined;
+  }, [queryOwnerActive]);
   const pageActionOwnerRef = useRef<object>({});
   const { revealController, revealTarget, queuedReveal, queueReveal, prepareRevealProjection,
     invalidateReveal, onRowsRequestStarted, onRevealRendered } = usePhysicalReveal({
@@ -410,6 +414,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       cancelReadRequests,
       onPageInputChange: setPageInputState,
       onRowsRequestStarted: () => {
+        queryResultRequestRef.current = undefined;
         pageActionOwnerRef.current = {};
         onRowsRequestStarted();
         failedRowsRequestOptionsRef.current = undefined;
@@ -431,8 +436,11 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     embedded: readerRuntime !== undefined, dataEnabled: readerDataEnabled, route: studioWorkspace.active, tools: studioTools,
     readable: () => canReadSnapshot(invalidationRef.current), openDrawer: setActiveAppDrawer });
   const queryWorkbench = useQueryWorkbenchDraft({ owner: queryDraftOwner, active: queryOwnerActive, controller: queryController,
-    currentOwner: () => readQueryDraftOwnerRef.current(), requestRows: query => requestRows({ query }) });
-
+    currentOwner: () => readQueryDraftOwnerRef.current(), showTable: () => dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' }), requestRows: query => {
+      const request = queryController.requestRows({ query });
+      if (readerRuntime) queryResultRequestRef.current = request?.id;
+      else if (request) dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
+    } });
   useLayoutEffect(() => {
     const measureWorkspace = (): void => {
       const width = workspaceRef.current?.clientWidth;
@@ -567,7 +575,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     if (!current.pending.detail && !sameRecordRef(current.detail?.ref, current.selectedRef)) requestDetail(current.selectedRef, false, false);
   }, closeDetail);
   const detailRails = useDetailDrawerInteractions(state, detailToggleOpenRef, requestDetail, closeDetail,
-    studioWorkspace.documentVisible && detailActive, !studioInspector);
+    studioWorkspace.documentVisible && detailActive);
 
   const setColumnWidth = useCallback((columnId: string, width: number | undefined): void => {
     dispatch({ type: 'SET_COLUMN_WIDTH', columnId, width });
@@ -696,14 +704,15 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       if (transition === undefined) return;
       const { firstOpenedSession, openedGenerationChanged, openedProjectionChanged } = transition;
       let projectionHandoff = false;
-      if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
-        pageActionOwnerRef.current = {};
-        queryDraftScopeRef.current = undefined;
-        queryWorkbench.retire();
-      }
       if (message.type === 'SOURCE_INVALIDATED') {
         invalidationRef.current = nextInvalidationReason(invalidationRef.current, message.payload.reason);
       } else if (openedGenerationChanged) invalidationRef.current = undefined;
+      if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
+        pageActionOwnerRef.current = {};
+        if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidationRef.current)) queryResultRequestRef.current = undefined;
+        queryDraftScopeRef.current = undefined;
+        queryWorkbench.retire();
+      }
       if (openedGenerationChanged || message.type === 'DETAIL') {
         detailIntentRef.current = undefined;
       }
@@ -751,6 +760,12 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         setSchemaLoadFailed(true);
       }
       dispatch({ type: 'MESSAGE_RECEIVED', message });
+      if ((message.type === 'ROWS' || message.type === 'ERROR') && queryResultRequestRef.current !== undefined
+        && message.requestId === queryResultRequestRef.current) {
+        queryResultRequestRef.current = undefined;
+        if (message.type === 'ROWS' && queryOwnerActiveRef.current && canReadSnapshot(invalidationRef.current)
+          && stateRef.current.pending.rows?.id === message.requestId) studioWorkspace.activate('document');
+      }
       if (message.type === 'SOURCE_INVALIDATED') {
         if (invalidationRef.current === 'append') {
           for (const kind of ['profile', 'follow'] as const) finishCancelled(kind, clientRef.current.cancel(kind));
@@ -1259,6 +1274,10 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     queryStudioOpen, queryStudioPlacement, setActiveAppDrawer, setQueryStudioMaximized, setQueryStudioPlacement, workspaceMode: true,
     pauseFollowing });
   const sessionsContent = effectiveStudio.drawers?.sessions;
+  const dockedWorkspaceQuery = !readerRuntime && studioWorkspace.active === 'query' && queryStudioOpen && queryStudioPlacement === 'docked';
+  const navigatorProps = dockedWorkspaceQuery ? {
+    ...queryShell.sessionsHeaderProps, sessionsVisible: false, onToggleSessions: () => studioWorkspace.showDocument(true),
+  } : queryShell.sessionsHeaderProps;
   const sourceFeedback = <StudioReaderSourceFeedback invalidationReason={state.invalidationReason} error={state.error}
     summaryAvailable={summary !== undefined} status={diagnosticActionStatus} onDiagnose={diagnoseError}
     onReload={rebuild} reloadBusy={Boolean(state.pending.rebuild)}
@@ -1291,7 +1310,9 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         pinned={queryStudioPinned} size={queryStudioSize} maximized={queryStudioMaximized}
         queryControls={studioQueryControlProps} history={queryWorkbench.history} pending={Boolean(state.pending.rows)}
         sourceFeedback={sourceFeedback}
-        disabled={!summary || !canReadSnapshot(state.invalidationReason) || !queryOwnerActive}
+        disabled={!summary || !canReadSnapshot(state.invalidationReason) || !queryOwnerActive || Boolean(state.pending.rebuild)}
+        resetRevision={queryWorkbench.resetRevision} onClearQuery={queryWorkbench.clear}
+        onRefresh={rebuild} refreshDisabled={!summary || !readerActive || Boolean(state.pending.rebuild)}
         onToggle={toggleQueryWorkspace}
         onTogglePin={() => setQueryStudioPinned((current) => !current)} onSizeChange={resizeQueryStudio}
         onToggleMaximize={() => setQueryStudioMaximized((current) => !current)} onClose={closeQueryWorkspace}
@@ -1308,10 +1329,9 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         summary={summary}
         phase={state.invalidationReason === 'append' ? 'snapshot' : state.phase}
         appendPending={state.invalidationReason === 'append'}
-        rebuildAvailable={summary !== undefined && (state.invalidationReason !== undefined
-          || (!state.followMode && state.error?.code === 'SOURCE_UPDATING'))}
+        rebuildAvailable={summary !== undefined && readerActive}
         rebuildBusy={Boolean(state.pending.rebuild)}
-        headerStatus={{ ...queryShell.sessionsHeaderProps, ...detailRails.headerProps, ...readerRuntime?.navigation, shellLayoutControls: !studioInspector }}
+        headerStatus={{ ...navigatorProps, ...detailRails.headerProps, ...readerRuntime?.navigation, shellLayoutControls: !studioInspector }}
         tabs={
           <nav {...workspaceTabs.tabListProps} className="workspace-tabs jv-scroll-hover" aria-label="Workspace views">
             {tabs.map(({ id, label, icon: Icon }) => {

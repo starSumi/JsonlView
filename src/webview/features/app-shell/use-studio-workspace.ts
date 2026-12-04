@@ -25,7 +25,7 @@ export interface StudioWorkspaceController {
 
 /** One view's presentation lifetime; Host navigation/authorization stay product-owned. */
 export function useStudioWorkspace(restored: PersistedWorkspaceState, navigation?: StudioNavigationBootstrap,
-  dataset?: Readonly<Record<string, string | undefined>>) {
+  dataset?: Readonly<Record<string, string | undefined>>, queryAlongsideDocument = false) {
   const saved = restored as PersistedWorkspaceState & { studioWorkspaceRoute?: unknown; studioWorkspaceTabs?: unknown; studioWorkspaceTabState?: unknown };
   const seed = React.useMemo(() => nativeDocumentActivationSeed(dataset), [dataset]);
   const [nativeActivation, setNativeActivation] = React.useState(() => {
@@ -74,7 +74,8 @@ export function useStudioWorkspace(restored: PersistedWorkspaceState, navigation
     activate('document');
     setDrawer('none');
   }, [seed?.viewId, activate]);
-  const workspace: StudioWorkspaceController = { active, routes, tabState, dispatchTab, documentVisible: active === 'document', activate, showDocument, showSessions,
+  const workspace: StudioWorkspaceController = { active, routes, tabState, dispatchTab,
+    documentVisible: active === 'document' || (queryAlongsideDocument && active === 'query'), activate, showDocument, showSessions,
     nativeActivation, receiveNativeActivation };
   return { workspace, activeAppDrawer, preferredAppDrawer: drawer, operationsDrawerOpen, setActiveAppDrawer };
 }

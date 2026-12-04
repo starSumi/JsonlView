@@ -162,8 +162,7 @@
 
 @container workspace (max-width: 720px) {
   .workspace-header-primary .follow-toggle span,
-  .workspace-header-primary .toolbar-action-label,
-  .workspace-header-primary .rebuild-action-label {
+  .workspace-header-primary .toolbar-action-label {
     display: none;
   }
 
@@ -242,10 +241,6 @@
   .follow-toggle span,
   .status-phase[data-complete='true'],
   .status-problems[data-empty='true'] {
-    display: none;
-  }
-
-  .rebuild-action-label {
     display: none;
   }
 

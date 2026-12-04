@@ -7,7 +7,7 @@ import type { NavigatorBridgeResultV1 } from '@shared/protocol/navigator-bridge'
 import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { legacyRowProjectionPlan, rowProjectionPlanCovers } from '@shared/row-projection';
 import { summarizeVisibleDatasetRows } from '@webview/dataset-page-analysis';
-import { visibleColumns } from '@webview/format';
+import { formatRecordNumber, visibleColumns } from '@webview/format';
 import type { WorkspaceState, WorkspaceTab } from '@webview/state';
 import { configuredRecordColumns, recordColumnOptions } from '../record-query/model';
 
@@ -160,7 +160,7 @@ export function workspacePartialBannerIdentity(page: WorkspaceState['page']): st
 
 export function workspacePageRange(rows: readonly RowProjection[]): string {
   return rows.length > 0
-    ? 'Rows #' + rows[0]?.ref.ordinal + '-#' + rows.at(-1)?.ref.ordinal
+    ? 'Rows #' + formatRecordNumber(rows[0]!.ref.ordinal) + '-#' + formatRecordNumber(rows.at(-1)!.ref.ordinal)
     : rows.length + ' rows';
 }
 

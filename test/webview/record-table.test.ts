@@ -279,7 +279,7 @@ describe('record table selection visibility', () => {
     ];
     const markup = renderToStaticMarkup(render({ rows, columns }).element);
 
-    expect(markup).toContain('<span class="cell-text">0</span>');
+    expect(markup).toContain('<span class="cell-text">1</span>');
     for (const kind of ['string', 'integer', 'number', 'boolean', 'null']) {
       expect(markup).toContain(`data-json-kind="${kind}"`);
     }

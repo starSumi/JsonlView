@@ -371,15 +371,15 @@ describe('workspace header status', () => {
     expect(markup).toContain('Update pending');
     expect(markup).toContain('The current snapshot remains readable; rebuild to include appended records.');
     expect(markup).toContain('2 problem records observed during hydration; not a complete-file total');
-    expect(markup).toContain('aria-label="Rebuild index to include appended records"');
+    expect(markup).toContain('aria-label="Refresh"');
     expect(markup).toContain('title="Rebuild index to include appended records"');
-    expect(markup.match(/>Rebuild<\/span>/g)).toHaveLength(1);
+    expect(markup.match(/aria-label="Refresh"/g)).toHaveLength(1);
   });
 
   it('keeps Rebuild available for non-append invalidation without relabeling it as an update', () => {
     const markup = render({ children: null, rebuildAvailable: true, appendPending: false });
 
-    expect(markup).toContain('aria-label="Rebuild index"');
+    expect(markup).toContain('aria-label="Refresh"');
     expect(markup).not.toContain('Update pending');
   });
 
@@ -393,7 +393,7 @@ describe('workspace header status', () => {
       phase: 'indexing',
     });
 
-    expect(markup).toMatch(/<button type="button" class="rebuild-action rebuild-action-prominent"[^>]*disabled="">[\s\S]*<span class="rebuild-action-label">Rebuild<\/span><\/button>/);
+    expect(markup).toMatch(/<button type="button" class="icon-button"[^>]*aria-label="Refresh"[^>]*aria-busy="true"[^>]*disabled="">/);
     expect(markup).toContain('data-complete="false"');
     expect(markup).toContain('indexing');
   });

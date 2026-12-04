@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- Keep the current rows visible while rebuilding an appended JSONL file, until
+  the refreshed rows are ready.
+- Keep the table viewport in place when opening, switching, or closing record
+  details.
+- Show record numbers starting at 1 in the table, page range, and detail pane.
+- Keep record details open during row selection and swap in the new content
+  when its read completes.
+- Run and clear queries from the left Query Studio while the reader shows the
+  results. Refresh the source from either the reader toolbar or Query Studio.
 - Fix the Supported formats link on Open VSX so it opens the documentation
   matching the extension build.
 - Fix broken showcase images in the Open VSX listing. Extension packages now

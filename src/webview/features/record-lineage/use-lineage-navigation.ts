@@ -3,6 +3,7 @@ import type { ExtensionMessage, RecordRef } from '@shared/types';
 import { sameGraphRecordRef } from '@shared/document-graph';
 import { snapshotIdentityChanged } from '@webview/snapshot-identity';
 import { canReadSnapshot, type WorkspaceState } from '@webview/state';
+import { formatRecordNumber } from '@webview/format';
 import type { GridFocusBridge } from '@features/record-query/RecordTable';
 
 export interface LineageNavigation {
@@ -46,7 +47,8 @@ export function useLineageNavigation(ports: Ports): LineageNavigation {
         pageNavigation.current = !local;
         const requestId = local ? undefined : p.revealOrdinal(ref.ordinal);
         target.current = { ref, ...(requestId === undefined ? {} : { requestId }) };
-        setNotice(local ? `Focusing record #${ref.ordinal}…` : `Looking for #${ref.ordinal} in the current query · physical ascending order…`);
+        const recordNumber = formatRecordNumber(ref.ordinal);
+        setNotice(local ? `Focusing record #${recordNumber}…` : `Looking for #${recordNumber} in the current query · physical ascending order…`);
       } else p.showTree();
       p.requestDetail(ref, false, true);
     } finally { navigating.current = false; }
@@ -65,9 +67,9 @@ export function useLineageNavigation(ports: Ports): LineageNavigation {
       const focused = column !== undefined && ports.gridFocusBridgeRef.current?.restore({ kind: 'data', sessionId: ports.getDocumentId(),
         generation: row.ref.generation, ordinal: row.ref.ordinal, columnId: column.id });
       if (!focused) return;
-      target.current = undefined; setNotice(`Table focused on record #${pending.ref.ordinal}.`);
+      target.current = undefined; setNotice(`Table focused on record #${formatRecordNumber(pending.ref.ordinal)}.`);
     } else if (pending.requestId === undefined) {
-      target.current = undefined; setNotice(`Record #${pending.ref.ordinal} was not observed in this table page. The current filters were kept.`);
+      target.current = undefined; setNotice(`Record #${formatRecordNumber(pending.ref.ordinal)} was not observed in this table page. The current filters were kept.`);
     }
   }, [ports]);
   const receive = (message: ExtensionMessage): void => {

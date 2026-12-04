@@ -167,12 +167,12 @@ function draftHook() {
     return true;
   });
   const controller = { get query() { return query; }, get queryMode() { return queryMode; },
-    get filters() { return filters; }, stageQueryDraft: stage };
+    get filters() { return filters; }, stageQueryDraft: stage, clearQuery: vi.fn(() => undefined) };
   const requestRows = vi.fn<(query: string) => void>();
   const render = () => {
     hookHost.cursor = 0;
     return useQueryWorkbenchDraft({ owner: currentOwner, active, currentOwner: () => currentOwner,
-      controller, requestRows });
+      controller, requestRows, showTable: () => undefined });
   };
   return { render, stage, requestRows, controller,
     replace: (owner: QueryDraftOwner | undefined) => { currentOwner = owner; return render(); },

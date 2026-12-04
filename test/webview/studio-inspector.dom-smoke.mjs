@@ -117,13 +117,13 @@ try {
   await check('presentation does not replay source or query', 'window.receipt.requests.filter(r=>r.type==="GET_ROWS").length===window.originalRows');
   await evaluate('window.recordPointerEvents=[];window.recordPointerListener=e=>{window.recordPointerEvents.push({type:e.type,trusted:e.isTrusted,ordinal:e.target.closest?.("[data-row-ordinal]")?.dataset.rowOrdinal??null});};["pointerdown","pointerup","click"].forEach(type=>document.addEventListener(type,window.recordPointerListener,{capture:true,passive:true}));window.rowActivationStart=window.receipt.requests.length');
   await click('.studio-attached-reader [data-row-ordinal="1"] [role="gridcell"] .cell-text');
-  await until(()=>evaluate('document.querySelector("#record-detail .detail-title")?.textContent==="Record #1"'));
+  await until(()=>evaluate('document.querySelector("#record-detail .detail-title")?.textContent==="Record #2"'));
   await check('one trusted cell descendant click replaces A detail exactly once while Inspector stays open', '(()=>{const sent=window.receipt.requests.slice(window.rowActivationStart),details=sent.filter(r=>r.type==="GET_DETAIL");return !document.querySelector("#sessions-workbench-detail").hidden&&details.length===1&&details[0].documentId==="doc"&&details[0].generation==="g1"&&details[0].payload.ref.generation==="g1"&&details[0].payload.ref.ordinal==="1"&&!sent.some(r=>r.type==="GET_ROWS")&&window.recordPointerEvents.length===3&&window.recordPointerEvents.every(e=>e.trusted&&e.ordinal==="1");})()');
   await evaluate('window.fixture.replace()');await paint();
   await until(()=>evaluate('document.querySelector(".studio-attached-reader [data-row-generation=g2]")&&document.querySelector(".studio-attached-reader [role=grid]")?.getAttribute("aria-busy")==="false"'));
   await evaluate('window.rowActivationStart=window.receipt.requests.length;window.recordPointerEvents=[]');
   await click('.studio-attached-reader [data-row-ordinal="0"] [role="gridcell"]');
-  await until(()=>evaluate('document.querySelector("#record-detail .detail-title")?.textContent==="Record #0"'));
+  await until(()=>evaluate('document.querySelector("#record-detail .detail-title")?.textContent==="Record #1"'));
   await check('one trusted B click survives open Inspector replacement and reads only its exact current record', '(()=>{const sent=window.receipt.requests.slice(window.rowActivationStart),details=sent.filter(r=>r.type==="GET_DETAIL");return !document.querySelector("#sessions-workbench-detail").hidden&&details.length===1&&details[0].documentId==="doc-b"&&details[0].generation==="g2"&&details[0].payload.ref.generation==="g2"&&details[0].payload.ref.ordinal==="0"&&!sent.some(r=>r.type==="GET_ROWS")&&window.recordPointerEvents.length===3&&window.recordPointerEvents.every(e=>e.trusted&&e.ordinal==="0");})()');
   await evaluate('["pointerdown","pointerup","click"].forEach(type=>document.removeEventListener(type,window.recordPointerListener,true))');
   await evaluate('window.fixture.retire()');await paint();

@@ -8,25 +8,25 @@ const sourceHashes: Record<(typeof modules)[number], string> = {
   tokens: '6719b2b4c380052cef9c9be098848cc5bddd149ac68e7b209fb0f168992eaa4d',
   scrollbars: 'a4e379fcb093c628b0d4f1546e74f222682d466f2719706cda8d2bcc66cb4873',
   base: 'a13a976e32f7451279e752feab48ad138304d1c830c02b16acc3136a4497ca53',
-  layout: 'ffe7bb2c99dd15349304757c2663dec68156604d38f9c222efe9a327de95e5fd',
+  layout: '3d599129bd287fd2640595a3739dd974ed17c494cf35fbc3a64dac74dcfbee22',
   // Shared compact tree, row-end action states and container-aware left splitter belong to app-shell (ADR-092).
   'app-shell': '352202489ea9c63866a8f388b328850d3e10ea851161b8a86c341b47f9bcc1cf',
   // Native overlays start at their body grid row without a second tab inset; cascade and theme tokens stay owned here.
-  'studio-workspaces': '2fabb85019c45012a23b1136975d4cb8672bea263f3938efe52c1691af4d6e2a',
+  'studio-workspaces': 'e7fd839a3e98e0d2bad4945aef9db473f74acbeeaaef915ca2251de18ca91e70',
   'collection-rows': '88ead7d59c2a5d030d9ab9e9a01da6773bae0987c17712240b0a41d3ff0daa9c',
   'workspace-header': 'e29d4b00d949dd45b31f05a27486173977438a1f3346308f949f2ce45f19fe77',
   'record-query': '9bbd028632df8e647318d82ef0e72061ef580046bddc280565415ddc3eaaf251',
   // Controlled SVG presentation and Table focus marks have separate, explicit owners.
   'page-waterfall': 'efc13e28fd23d390b383eb26d19c83b91f685e5c0303fcbae04d4102cebe4d51',
   'waterfall-table': '8de3700cfcbd8cf994c4296ad1bab090b81ece328edb7c980e2668c661fc1a5f',
-  'query-studio': 'ae234efde592d965cb913cf0967563425b4a0cc28b21787ce8b52fb9ee6f3fcf',
-  views: '4cc543121a032188d579ba97accf281c050ff040510230996c6e53277bc22a81',
+  'query-studio': 'a4a9fa94f1abc2aa9cf7d41adde2f0f6c81b38ce62e872928d1f2f235f88d9e9',
+  views: '2436508443325cb7f23af5903bd8ee909ae2da1fcf074a5366c7c0d9eaeccbb0',
   'record-lineage': '3cabc17b454cf0d956daf4d4d8a177f76b10fc5428244b3284232f602a89fae7',
   'document-graph': 'e9ef9949f5bbb6cd9952a95d7e26eb0d4de48d4acf9eb07fe890745f6ee1900e',
   'insights-transition': '0758789e148eb68169a1ff74e169a707e017251d8ee75770358f70a5fa64d8fc',
   'source-intake': 'e78c9a13a3d01b00885f5c907e5f5f5363b92f7dd7e003687dd28400dc4276b8',
   'operations-console': '9c1760c4892b2f4f122a8d30f2ebdceb079e08bb09f1524108324821fe20d652',
-  accessibility: '3313d70af55ac1fcaf04106e8f3119e8635330b95a6c4e1052ccdde6b5634828',
+  accessibility: 'f7e30f2314980bcaab48238ddd3a44ac2570c5ec7b0e8ed946a8993afafa293f',
 };
 
 function parseTopLevelBlocks(source: string): string[] {

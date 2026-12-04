@@ -11,7 +11,6 @@ export function useDetailDrawerInteractions(
   onRequestDetail: (ref: RecordRef, full?: boolean, select?: boolean) => void,
   onClose: () => void,
   visible = true,
-  outsideDismiss = true,
 ) {
   const { detailOpen, rows, selectedRef } = state;
   openIntentRef.current = detailOpen;
@@ -38,32 +37,6 @@ export function useDetailDrawerInteractions(
     }
     if (selectedRef !== undefined) onRequestDetail(selectedRef, false, false);
   }, [onClose, onRequestDetail, openIntentRef, selectedRef]);
-
-  useEffect(() => {
-    if (!detailOpen || !visible || !outsideDismiss) return;
-    const closeOutsideDetail = (event: PointerEvent): void => {
-      const target = event.target;
-      if (!(target instanceof Node)) return;
-      const detail = document.getElementById(DETAIL_DRAWER_ID);
-      if (detail?.contains(target)
-        || document.querySelector('[data-detail-toggle]')?.contains(target)) return;
-      const element = target instanceof Element ? target : target.parentElement;
-      const splitter = element?.closest('.detail-splitter[role="separator"]');
-      // The drawer's sibling resize control receives this capture before its target handler.
-      if (detail?.parentElement && splitter?.parentElement === detail.parentElement
-        && splitter.getAttribute('aria-controls') === DETAIL_DRAWER_ID) return;
-      const leftSplitter = element?.closest('.studio-left-splitter[role="separator"]');
-      const studioShell = leftSplitter?.closest('.studio-shell');
-      if (studioShell && leftSplitter?.parentElement === studioShell
-        && leftSplitter.getAttribute('aria-controls') === 'studio-drawer' && studioShell.contains(detail)) return;
-      // Studio commands keep their own pane/query state; reader clicks still dismiss detail.
-      if (element?.closest('.studio-rail, .studio-workspace-tabs, .studio-workspace-page, #studio-drawer, .studio-query-slot, [data-query-studio], '
-        + '[data-query-studio-toggle], .workspace-header, .table-query-toolbar')) return;
-      onClose();
-    };
-    document.addEventListener('pointerdown', closeOutsideDetail, true);
-    return () => document.removeEventListener('pointerdown', closeOutsideDetail, true);
-  }, [detailOpen, onClose, visible, outsideDismiss]);
 
   useEffect(() => {
     if (!detailOpen || !visible) return;

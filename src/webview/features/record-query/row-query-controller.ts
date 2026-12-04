@@ -6,7 +6,7 @@ import {
 } from '@webview/paging';
 import type { PendingRequest, ProtocolSession, VsCodeMessageClient } from '@webview/protocol-client';
 import {
-  captureRebuild, operationScanBudget, planEmptyRestore, planOpened, queryWindowForPage,
+  captureRebuild, copyOptions, operationScanBudget, planEmptyRestore, planOpened, queryWindowForPage,
   type AcceptedSnapshotFlags, type PageNavigation, type PendingViewportIntent, type QueryViewport, type RebuildViewportIntent,
   type RecoveryRowsOptions, type RestoreViewportIntent, type RestoreViewportPhase,
 } from './row-query-recovery-policy';
@@ -211,18 +211,12 @@ export class RowQueryController {
 
   /** Explicitly return to the physical tail; filtered results cannot prove it visible. */
   public returnToLatest(): void {
-    this.#query = '';
-    this.#queryMode = 'text';
-    this.#filters = [];
-    this.#rowTypes = undefined;
+    this.#resetQuery();
     this.#sort = this.#sortDirection === 'desc' && this.#ports.getContext().indexingComplete
       ? { columnId: '__ordinal', direction: 'desc' } : undefined;
     this.#resetPaging();
     this.#pageInputDirty = false;
     this.#pageInputFocused = false;
-    this.#ports.dispatch({ type: 'SET_QUERY', query: '', queryMode: 'text' });
-    this.#ports.dispatch({ type: 'SET_FILTER', filter: undefined });
-    this.#ports.dispatch({ type: 'SET_ROW_TYPES', rowTypes: undefined });
     this.#ports.dispatch({ type: 'SET_SORT', sort: this.#sort });
     this.#viewportMode = 'following';
     this.#ports.dispatch({ type: 'SET_VIEWPORT_MODE', mode: 'following' });
@@ -271,19 +265,12 @@ export class RowQueryController {
     if (pending !== undefined && pending.preserveOnRebuild && pending.query === this.#query
       && (pending.queryMode ?? 'text') === this.#queryMode
       && !snapshotIdentityChanged(pending, this.#ports.getContext().session)) {
-      return { ...pending.options,
-        ...(pending.options.sort === undefined ? {} : { sort: { ...pending.options.sort } }),
-        ...(pending.options.scanWindow === undefined ? {} : { scanWindow: { ...pending.options.scanWindow } }),
-        ...(pending.options.scanBudget === undefined ? {} : { scanBudget: { ...pending.options.scanBudget } }) };
+      return copyOptions(pending.options);
     }
     const queryWindow = this.#viewport?.query === this.#query
       && (this.#viewport.queryMode ?? 'text') === this.#queryMode ? this.#viewport.queryWindow : undefined;
     if (queryWindow !== undefined && queryWindow.limit === this.#pageSize) {
-      const options = queryWindow.options;
-      return { ...options,
-        ...(options.sort === undefined ? {} : { sort: { ...options.sort } }),
-        ...(options.scanWindow === undefined ? {} : { scanWindow: { ...options.scanWindow } }),
-        ...(options.scanBudget === undefined ? {} : { scanBudget: { ...options.scanBudget } }) };
+      return copyOptions(queryWindow.options);
     }
     if (this.#sort !== undefined) return { navigation: 'logical', sortOffset: this.#sortOffset };
     return rowsOptionsAfterRebuild(
@@ -297,13 +284,7 @@ export class RowQueryController {
   public retryOptionsFor(requestId: string): RowsRequestOptions | undefined {
     const pending = this.#pendingViewport;
     if (pending?.requestId !== requestId) return undefined;
-    return {
-      ...pending.options,
-      query: pending.query,
-      ...(pending.options.sort === undefined ? {} : { sort: { ...pending.options.sort } }),
-      ...(pending.options.scanWindow === undefined ? {} : { scanWindow: { ...pending.options.scanWindow } }),
-      ...(pending.options.scanBudget === undefined ? {} : { scanBudget: { ...pending.options.scanBudget } }),
-    };
+    return { ...copyOptions(pending.options), query: pending.query };
   }
 
   /** Stage a validated explicit draft without sending, cancelling, or changing results. */
@@ -434,6 +415,26 @@ export class RowQueryController {
     const request = this.#ports.client.send('REBUILD_INDEX', {});
     this.#rebuildViewport = { ...captured, requestId: request.id };
     this.#ports.dispatch({ type: 'REQUEST_SENT', request });
+  }
+
+  public clearQuery(): PendingRequest | undefined {
+    const context = this.#ports.getContext();
+    if (!context.workspace.summary || !canReadSnapshot(context.invalidationReason)
+      || this.#ports.client.hasPending('rebuild')) return undefined;
+    this.pauseFollowing(undefined, { replacePage: false });
+    this.#resetQuery();
+    this.#resetPaging();
+    return this.requestRows({ sortOffset: '0' }, { navigation: 'logical' });
+  }
+
+  #resetQuery(): void {
+    this.#query = '';
+    this.#queryMode = 'text';
+    this.#filters = [];
+    this.#rowTypes = undefined;
+    this.#ports.dispatch({ type: 'SET_QUERY', query: '', queryMode: 'text' });
+    this.#ports.dispatch({ type: 'SET_FILTERS', filters: this.#filters });
+    this.#ports.dispatch({ type: 'SET_ROW_TYPES', rowTypes: undefined });
   }
 
   public editQuery(query: string): void {
