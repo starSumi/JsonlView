@@ -14,7 +14,6 @@ import type {
   ColumnSpec,
   DocumentSummary,
   FieldStats,
-  JsonScalar,
   ParseState,
   Predicate,
   ProblemRef,
@@ -33,7 +32,7 @@ import { resolveRowProjectionPlan } from '@shared/row-projection';
 import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
 import { JsonlEngineError, isAbortError } from './errors';
-import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, validateSourceObservation } from './source-observation';
+import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
 import { createNewlineScanner } from './newline-scanner';
 import { evaluatePredicate, jsonKindOf, resolveFieldPath } from './predicate';
@@ -1399,28 +1398,20 @@ export class JsonlFileEngine {
    * No queue mutation is involved, so callers may use it inside an engine task.
    */
   async validateObservedSource(context: JsonlOperationContext = {}): Promise<boolean> {
-    return validateSourceObservation({
+    return validateSourceObservation(this.sourceObservation(), this.makeGuard(context));
+  }
+
+  private sourceObservation() {
+    return {
       filePath: this.filePath, handle: this.handle, isInvalidated: () => this.invalidated,
       device: this.sourceDevice, inode: this.sourceInode, size: this.fileSize,
       mtimeNs: this.sourceMtimeNs, ctimeNs: this.sourceCtimeNs,
-    }, this.makeGuard(context));
+    };
   }
 
-  async preservesSnapshotPrefix(previous: JsonlFileEngine, signal: AbortSignal): Promise<boolean> {
-    if (this.sourceDevice === 0n || this.sourceInode === 0n
-      || this.sourceDevice !== previous.sourceDevice || this.sourceInode !== previous.sourceInode
-      || this.fileSize < previous.fileSize) return false;
-    if (this.fileSize === previous.fileSize && this.sourceMtimeNs === previous.sourceMtimeNs
-      && this.sourceCtimeNs === previous.sourceCtimeNs) {
-      return this.validateObservedSource({ signal });
-    }
-    if (!previous.canValidateOriginalSnapshot) return false;
-    const original = await previous.getFullFingerprint();
-    if (original === undefined) return false;
-    const guard = this.makeGuard({ signal });
-    const prefix = await fingerprintWholeRange(this.handle, previous.fileSize, undefined, guard);
-    return prefix.hash === original.hash && prefix.length === original.length
-      && await this.validateObservedSource({ signal });
+  preservesSnapshotPrefix(previous: JsonlFileEngine, signal: AbortSignal): Promise<boolean> {
+    return preservesObservedPrefix(this.sourceObservation(), previous.sourceObservation(),
+      async () => previous.canValidateOriginalSnapshot ? previous.getFullFingerprint() : undefined, this.makeGuard({ signal }));
   }
 
   classifyRefresh(context: JsonlOperationContext = {}): Promise<SourceRefreshResult> {
