@@ -704,15 +704,15 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       if (transition === undefined) return;
       const { firstOpenedSession, openedGenerationChanged, openedProjectionChanged } = transition;
       let projectionHandoff = false;
-      if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
-        pageActionOwnerRef.current = {};
-        queryResultRequestRef.current = undefined;
-        queryDraftScopeRef.current = undefined;
-        queryWorkbench.retire();
-      }
       if (message.type === 'SOURCE_INVALIDATED') {
         invalidationRef.current = nextInvalidationReason(invalidationRef.current, message.payload.reason);
       } else if (openedGenerationChanged) invalidationRef.current = undefined;
+      if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
+        pageActionOwnerRef.current = {};
+        if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidationRef.current)) queryResultRequestRef.current = undefined;
+        queryDraftScopeRef.current = undefined;
+        queryWorkbench.retire();
+      }
       if (openedGenerationChanged || message.type === 'DETAIL') {
         detailIntentRef.current = undefined;
       }

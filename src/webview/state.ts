@@ -320,9 +320,9 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         && state.rebuildDetail !== undefined;
       const preserveRecoveryViewport = preserveFollowViewport || preserveTransientViewport || preserveOngoingRecovery;
       const resetViewport = snapshotChanged && !preserveRecoveryViewport;
-      const keepAppendPage = sameDocument && state.invalidationReason === 'append'
+      const keepRefreshPage = sameDocument && safeRecovery
         && state.pending.rebuild !== undefined && state.pending.rebuild.id === message.requestId;
-      const resetPage = resetViewport && !keepAppendPage;
+      const resetPage = resetViewport && !keepRefreshPage;
       // Follow adoption changes the generation but keeps the same physical
       // file. Seed the existing rebuild intents so the viewport and drawer
       // remain mounted while the new page is queried, then let App's existing

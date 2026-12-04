@@ -159,9 +159,9 @@ describe('detail drawer unavailable record states', () => {
     expect(markup).toContain('Only this page and explicit lookup results are covered.');
     expect(markup).toContain('>Partial</span>');
     expect(markup).toContain('its same-context record was not observed.');
-    expect(markup).toContain('aria-label="Preview record #7"');
-    expect(markup).toContain('#7 → #8 · Source parent');
     expect(markup).toContain('aria-label="Preview record #8"');
+    expect(markup).toContain('#8 → #9 · Source parent');
+    expect(markup).toContain('aria-label="Preview record #9"');
     expect(markup).toContain('Child record');
   });
 

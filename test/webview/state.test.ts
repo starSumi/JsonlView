@@ -560,17 +560,19 @@ describe('workspace reducer', () => {
     expect(state.detail).toBeUndefined();
   });
 
-  it.each(['append', 'replace', 'other-document', 'unrelated-open'])(
-    'retains the previous page only during a matching append rebuild (%s)',
+  it.each(['append', 'no-notice', 'replace', 'other-document', 'unrelated-open'])(
+    'retains the previous page during a matching safe refresh (%s)',
     (transition) => {
       const columns = [{ id: 'summary', label: 'Summary', source: 'profile' as const }];
       const page = { rows, columns, anchorOrdinal: '1', hasBefore: false, hasAfter: false, indexedRecords: '2' };
       let state = workspaceReducer(createInitialState(), { type: 'MESSAGE_RECEIVED', message: envelope('OPENED', summary) });
       state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('ROWS', page) });
       const acceptedIdentity = state.acceptedRowsIdentity;
-      state = workspaceReducer(state, {
-        type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'append' }),
-      });
+      if (transition !== 'no-notice') {
+        state = workspaceReducer(state, {
+          type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'append' }),
+        });
+      }
       state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-append' } });
       if (transition === 'replace') {
         state = workspaceReducer(state, {
@@ -585,7 +587,7 @@ describe('workspace reducer', () => {
           requestId: transition === 'unrelated-open' ? 'unrelated-request' : 'rebuild-append' },
       });
 
-      if (transition !== 'append') {
+      if (transition !== 'append' && transition !== 'no-notice') {
         expect(state.rows).toEqual([]);
         expect(state.page).toBeUndefined();
         return;

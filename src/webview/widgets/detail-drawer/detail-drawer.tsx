@@ -261,7 +261,7 @@ export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, 
       </header>
       {lineageNotice ? <div className="lineage-drawer-notice" role="status">{lineageNotice}</div> : null}
       {activeTab !== 'lineage' && lineageControls?.returnRef !== undefined ? <button type="button" className="lineage-return" onClick={lineageControls.onBack}>
-        Back to record #{lineageControls.returnRef.ordinal}</button> : null}
+        Back to record #{formatRecordNumber(lineageControls.returnRef.ordinal)}</button> : null}
       {visibleDetail && readBlocked ? (
         <div className="detail-stale" role="status">
           Source changed. Showing cached detail from generation {visibleDetail.ref.generation}, not the current file. Copy uses this old snapshot; select Rebuild to refresh.
