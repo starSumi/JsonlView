@@ -224,6 +224,7 @@ export function isLineageLookupReply(value: unknown, generation: string): value 
 function isDocumentSummary(value: unknown): value is DocumentSummary {
   if (!isObject(value)) return false;
   return isSnapshot(value.snapshot)
+    && (value.refreshContinuityFrom === undefined || isString(value.refreshContinuityFrom))
     && isString(value.profileId)
     && (value.profileVersion === undefined || isString(value.profileVersion))
     && (value.profileEpoch === undefined || isSafeNonNegativeInteger(value.profileEpoch))

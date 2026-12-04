@@ -584,6 +584,8 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
           throw new FollowRecoveryTransientError(`Candidate source is still moving (${refresh.kind}).`);
         }
       }
+      const preservePreviousPage = options.expected === undefined
+        && await next.preservesSnapshotPrefix(previous, signal);
       throwIfAborted(signal);
       if (options.isAuthorized?.() === false) throw new JsonlEngineError('ABORTED', 'Snapshot rebuild is no longer authorized.');
       if (options.expected !== undefined && (!sameExpectedSnapshot(this.engine.getSummary().snapshot, options.expected)
@@ -600,7 +602,8 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       adopted = true;
       this.startBackgroundIndexing();
       void previous.dispose().catch(() => undefined);
-      return this.getSummary();
+      const summary = this.getSummary();
+      return preservePreviousPage ? { ...summary, refreshContinuityFrom: previous.snapshot.generation } : summary;
     } catch (error) {
       if (!adopted) await next.dispose();
       throw options.requireStable === true ? normalizeStableRebuildError(error) : error;

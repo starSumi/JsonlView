@@ -1406,6 +1406,23 @@ export class JsonlFileEngine {
     }, this.makeGuard(context));
   }
 
+  async preservesSnapshotPrefix(previous: JsonlFileEngine, signal: AbortSignal): Promise<boolean> {
+    if (this.sourceDevice === 0n || this.sourceInode === 0n
+      || this.sourceDevice !== previous.sourceDevice || this.sourceInode !== previous.sourceInode
+      || this.fileSize < previous.fileSize) return false;
+    if (this.fileSize === previous.fileSize && this.sourceMtimeNs === previous.sourceMtimeNs
+      && this.sourceCtimeNs === previous.sourceCtimeNs) {
+      return this.validateObservedSource({ signal });
+    }
+    if (!previous.canValidateOriginalSnapshot) return false;
+    const original = await previous.getFullFingerprint();
+    if (original === undefined) return false;
+    const guard = this.makeGuard({ signal });
+    const prefix = await fingerprintWholeRange(this.handle, previous.fileSize, undefined, guard);
+    return prefix.hash === original.hash && prefix.length === original.length
+      && await this.validateObservedSource({ signal });
+  }
+
   classifyRefresh(context: JsonlOperationContext = {}): Promise<SourceRefreshResult> {
     return this.enqueue('classify_refresh', async () => {
       const guard = this.makeGuard(context);

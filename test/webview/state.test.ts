@@ -449,7 +449,7 @@ describe('workspace reducer', () => {
     state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('DETAIL', oldDetail) });
     state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-1' } });
 
-    const nextSummary = { ...summary, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
+    const nextSummary = { ...summary, refreshContinuityFrom: summary.snapshot.generation, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2, requestId: 'rebuild-1' },
@@ -494,7 +494,7 @@ describe('workspace reducer', () => {
     const oldDetail: RecordDetail = { ref: rows[1]!.ref, rawPreview: '{"event":"old"}', rawComplete: true, problems: [] };
     state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('DETAIL', oldDetail) });
     state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-before-rows' } });
-    const nextSummary = { ...summary, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
+    const nextSummary = { ...summary, refreshContinuityFrom: summary.snapshot.generation, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2, requestId: 'rebuild-before-rows' },
@@ -544,7 +544,7 @@ describe('workspace reducer', () => {
     state = workspaceReducer(state, { type: 'SELECT_ROW', ordinal: '2' });
     state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-closed' } });
     expect(state.rebuildDetail).toBeUndefined();
-    const nextSummary = { ...summary, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
+    const nextSummary = { ...summary, refreshContinuityFrom: summary.snapshot.generation, snapshot: { ...summary.snapshot, generation: 'g2', epoch: 2 } };
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',
       message: { ...envelope('OPENED', nextSummary), generation: 'g2', epoch: 2, requestId: 'rebuild-closed' },
@@ -560,7 +560,7 @@ describe('workspace reducer', () => {
     expect(state.detail).toBeUndefined();
   });
 
-  it.each(['append', 'no-notice', 'replace', 'other-document', 'unrelated-open'])(
+  it.each(['append', 'no-notice', 'replace', 'unproven', 'other-document', 'unrelated-open'])(
     'retains the previous page during a matching safe refresh (%s)',
     (transition) => {
       const columns = [{ id: 'summary', label: 'Summary', source: 'profile' as const }];
@@ -568,7 +568,7 @@ describe('workspace reducer', () => {
       let state = workspaceReducer(createInitialState(), { type: 'MESSAGE_RECEIVED', message: envelope('OPENED', summary) });
       state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('ROWS', page) });
       const acceptedIdentity = state.acceptedRowsIdentity;
-      if (transition !== 'no-notice') {
+      if (transition !== 'no-notice' && transition !== 'unproven') {
         state = workspaceReducer(state, {
           type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'append' }),
         });
@@ -580,7 +580,11 @@ describe('workspace reducer', () => {
         });
       }
       const documentId = transition === 'other-document' ? 'other-document' : summary.snapshot.documentId;
-      const nextSummary = { ...summary, snapshot: { ...summary.snapshot, documentId, generation: 'g2', epoch: 2 } };
+      const nextSummary = {
+        ...summary,
+        ...(transition === 'unproven' ? {} : { refreshContinuityFrom: summary.snapshot.generation }),
+        snapshot: { ...summary.snapshot, documentId, generation: 'g2', epoch: 2 },
+      };
       state = workspaceReducer(state, {
         type: 'MESSAGE_RECEIVED',
         message: { ...envelope('OPENED', nextSummary), documentId, generation: 'g2', epoch: 2,

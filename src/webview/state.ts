@@ -306,7 +306,9 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
       // Repeated OPENED broadcasts must not hide destructive invalidation.
       if (state.invalidationReason !== undefined && !snapshotChanged) return { ...state, pending };
       const sameDocument = state.summary?.snapshot.documentId === message.payload.snapshot.documentId;
-      const safeRecovery = canReadSnapshot(state.invalidationReason);
+      const refreshReply = state.pending.rebuild !== undefined && state.pending.rebuild.id === message.requestId;
+      const safeRecovery = canReadSnapshot(state.invalidationReason)
+        && (!refreshReply || message.payload.refreshContinuityFrom === state.summary?.snapshot.generation);
       const preserveFollowViewport = snapshotChanged && safeRecovery && state.followMode && state.rows.length > 0
         && sameDocument;
       const preserveTransientViewport = snapshotChanged && !preserveFollowViewport
@@ -320,8 +322,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         && state.rebuildDetail !== undefined;
       const preserveRecoveryViewport = preserveFollowViewport || preserveTransientViewport || preserveOngoingRecovery;
       const resetViewport = snapshotChanged && !preserveRecoveryViewport;
-      const keepRefreshPage = sameDocument && safeRecovery
-        && state.pending.rebuild !== undefined && state.pending.rebuild.id === message.requestId;
+      const keepRefreshPage = sameDocument && safeRecovery && refreshReply;
       const resetPage = resetViewport && !keepRefreshPage;
       // Follow adoption changes the generation but keeps the same physical
       // file. Seed the existing rebuild intents so the viewport and drawer
@@ -354,6 +355,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         ? recoverySelection
         : undefined;
       const preserveRebuildDetail = resetViewport
+        && safeRecovery
         && state.rebuildDetail !== undefined
         && state.pending.rebuild !== undefined
         && state.rebuildDetail.documentId === message.payload.snapshot.documentId;
@@ -373,7 +375,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         selectedRef = recoverySelection?.ref;
       } else if (resetViewport) {
         selectedRef = undefined;
-        selectedOrdinal = state.rebuildSelection?.documentId === message.payload.snapshot.documentId
+        selectedOrdinal = safeRecovery && state.rebuildSelection?.documentId === message.payload.snapshot.documentId
           ? state.rebuildSelection.ref.ordinal : undefined;
       }
       const keepActivity = sameDocument && safeRecovery;
@@ -407,7 +409,7 @@ function receiveMessage(state: WorkspaceState, message: ExtensionMessage): Works
         pending: snapshotChanged ? {} : pending,
         invalidationReason: undefined,
         blockedDetailOrdinal: undefined,
-        rebuildSelection: !snapshotChanged ? state.rebuildSelection : preserveRebuildDetail || (resetViewport
+        rebuildSelection: !snapshotChanged ? state.rebuildSelection : preserveRebuildDetail || (resetViewport && safeRecovery
           && state.rebuildSelection?.documentId === message.payload.snapshot.documentId)
           ? state.rebuildSelection : recoverySelection,
         rebuildDetail: !snapshotChanged ? state.rebuildDetail : reboundRebuildDetail ?? recoveryDetail,

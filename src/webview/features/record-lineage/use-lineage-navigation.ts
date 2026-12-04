@@ -69,7 +69,7 @@ export function useLineageNavigation(ports: Ports): LineageNavigation {
       if (!focused) return;
       target.current = undefined; setNotice(`Table focused on record #${formatRecordNumber(pending.ref.ordinal)}.`);
     } else if (pending.requestId === undefined) {
-      target.current = undefined; setNotice(`Record #${pending.ref.ordinal} was not observed in this table page. The current filters were kept.`);
+      target.current = undefined; setNotice(`Record #${formatRecordNumber(pending.ref.ordinal)} was not observed in this table page. The current filters were kept.`);
     }
   }, [ports]);
   const receive = (message: ExtensionMessage): void => {

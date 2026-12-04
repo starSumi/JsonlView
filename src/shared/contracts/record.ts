@@ -230,6 +230,7 @@ export type DatasetRuntimeProvenanceV1 =
 
 export interface DocumentSummary {
   snapshot: SnapshotIdentity;
+  refreshContinuityFrom?: string;
   profileId: string;
   profileVersion?: string | undefined;
   profileEpoch?: number | undefined;
