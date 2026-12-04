@@ -39,7 +39,7 @@ export function useDetailHydration(state: WorkspaceState, detailActive: boolean,
 
   useEffect(() => {
     const detail = state.detail;
-    if (!detailActive || detail === undefined || state.selectedOrdinal !== detail.ref.ordinal) {
+    if (!detailActive || detail === undefined || !sameRecordRef(state.selectedRef, detail.ref)) {
       return;
     }
     if (state.detailStale) return;
@@ -60,5 +60,5 @@ export function useDetailHydration(state: WorkspaceState, detailActive: boolean,
     if (automaticFullDetailKeyRef.current === key) return;
     automaticFullDetailKeyRef.current = key;
     requestDetail(detail.ref, true, false);
-  }, [automaticFullDetailKeyRef, invalidationRef, detailActive, state.detailOpen, requestDetail, state.detail, state.detailStale, state.invalidationReason, state.pending.detail, state.selectedOrdinal]);
+  }, [automaticFullDetailKeyRef, invalidationRef, detailActive, state.detailOpen, requestDetail, state.detail, state.detailStale, state.invalidationReason, state.pending.detail, state.selectedOrdinal, state.selectedRef]);
 }

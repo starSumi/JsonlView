@@ -205,7 +205,7 @@ describe('detail drawer unavailable record states', () => {
       onClose: () => undefined,
     }));
 
-    expect(markup).toContain('Record #302 unavailable');
+    expect(markup).toContain('Record #303 unavailable');
     expect(markup).toContain('Select Rebuild');
     expect(markup).not.toContain('Loading record');
     expect(markup).not.toContain('aria-label="Detail views"');
@@ -320,10 +320,26 @@ describe('detail drawer unavailable record states', () => {
       onClose: () => undefined,
     }));
 
-    expect(markup).toContain('Record #8');
-    expect(markup).toContain('Loading record');
+    expect(markup).toContain('Record #9');
+    expect(markup).toContain('Record details unavailable');
     expect(markup).not.toContain('old-detail');
     expect(markup).not.toContain('role="tree"');
+  });
+
+  it('keeps the previous record under its own heading while the next record is loading', () => {
+    const previous = detail('valid', true);
+    previous.value = { event: 'previous-record' };
+    const selectedRef = { ...previous.ref, ordinal: '8', byteStart: '24', byteEndExclusive: '48' };
+    const markup = renderToStaticMarkup(React.createElement(DetailDrawer, {
+      detail: previous, selectedRef, loading: true, activeTab: 'tree',
+      onTabChange: () => undefined, onRequestFull: () => undefined, onClose: () => undefined,
+    }));
+
+    expect(markup).toContain('>Record #8</div>');
+    expect(markup).toContain('Loading record #9');
+    expect(markup).toContain('previous-record');
+    expect(markup).toContain('aria-busy="true" inert=""');
+    expect(markup).not.toContain('class="detail-loading"');
   });
 
   it('keeps the same physical cached record visible while its generation is rebased', () => {
@@ -385,8 +401,8 @@ describe('detail drawer unavailable record states', () => {
       onClose: () => undefined,
     }));
 
-    expect(markup).toContain('Record #7');
-    expect(markup).toContain('Loading record');
+    expect(markup).toContain('Record #8');
+    expect(markup).toContain('Record details unavailable');
     expect(markup).not.toContain('old-generation');
     expect(markup).not.toContain('incomplete');
   });

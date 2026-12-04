@@ -21,6 +21,23 @@
   grid-template-columns: minmax(280px, 1fr) 5px minmax(320px, var(--detail-pane-width, 560px));
 }
 
+.workspace[data-preserve-table='true'][data-detail-layout='docked'].has-drawer {
+  --table-inspector-width: max(320px, var(--detail-pane-width, 560px));
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.workspace[data-preserve-table='true'][data-detail-layout='docked'].has-drawer > .detail-drawer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: var(--table-inspector-width);
+  box-shadow: -5px 0 16px var(--vscode-widget-shadow);
+}
+
+.workspace[data-preserve-table='true'][data-detail-layout='docked'].has-drawer > .detail-splitter {
+  position: absolute;
+  inset: 0 var(--table-inspector-width) 0 auto;
+}
+
 .detail-splitter {
   position: relative;
   z-index: 7;

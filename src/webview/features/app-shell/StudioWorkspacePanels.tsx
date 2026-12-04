@@ -7,11 +7,12 @@ import { StudioWorkspaceEmpty } from './StudioWorkspaceEmpty';
 const resourceRoutes: readonly StudioResourceRoute[] = ['collections', 'previews', 'history', 'import', 'operations', 'mcp', 'diagnostics'];
 
 /** Stable panel DOM owns each scroll position; hidden content cannot receive focus. */
-export function StudioWorkspacePanels({ workspace, pages, sessions, query, queryCanvasRef }: {
+export function StudioWorkspacePanels({ workspace, pages, sessions, query, queryDocked, queryCanvasRef }: {
   readonly workspace: StudioWorkspaceController;
   readonly pages: Partial<Record<StudioResourceRoute, React.ReactNode>>;
   readonly sessions: React.ReactNode;
   readonly query: React.ReactNode;
+  readonly queryDocked: boolean;
   readonly queryCanvasRef?: React.RefObject<HTMLElement | null> | undefined;
 }): React.JSX.Element {
   const [visited, setVisited] = React.useState<ReadonlySet<string>>(() => new Set(workspace.active === null ? [] : [workspace.active]));
@@ -29,7 +30,7 @@ export function StudioWorkspacePanels({ workspace, pages, sessions, query, query
     </section>)}
     <section className="studio-workspace-page jv-scroll-pane" {...workspacePanelProps('sessions')}
       hidden={workspace.active !== 'sessions'} inert={workspace.active !== 'sessions'}>{sessions}</section>
-    <section ref={queryCanvasRef} className="studio-workspace-page studio-workspace-query jv-scroll-pane" {...workspacePanelProps('query')}
+    <section ref={queryCanvasRef} className="studio-workspace-page studio-workspace-query jv-scroll-pane" data-docked={queryDocked} {...workspacePanelProps('query')}
       hidden={workspace.active !== 'query'} inert={workspace.active !== 'query'}>{query}</section>
     {workspace.active === null ? <div className="studio-workspace-page jv-scroll-pane"><StudioWorkspaceEmpty
       canReopen={workspace.tabState.closed.length > 0} onReopen={() => workspace.dispatchTab({ type: 'reopen' })} /></div> : null}

@@ -560,6 +560,51 @@ describe('workspace reducer', () => {
     expect(state.detail).toBeUndefined();
   });
 
+  it.each(['append', 'replace', 'other-document', 'unrelated-open'])(
+    'retains the previous page only during a matching append rebuild (%s)',
+    (transition) => {
+      const columns = [{ id: 'summary', label: 'Summary', source: 'profile' as const }];
+      const page = { rows, columns, anchorOrdinal: '1', hasBefore: false, hasAfter: false, indexedRecords: '2' };
+      let state = workspaceReducer(createInitialState(), { type: 'MESSAGE_RECEIVED', message: envelope('OPENED', summary) });
+      state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('ROWS', page) });
+      const acceptedIdentity = state.acceptedRowsIdentity;
+      state = workspaceReducer(state, {
+        type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'append' }),
+      });
+      state = workspaceReducer(state, { type: 'REQUEST_SENT', request: { kind: 'rebuild', id: 'rebuild-append' } });
+      if (transition === 'replace') {
+        state = workspaceReducer(state, {
+          type: 'MESSAGE_RECEIVED', message: envelope('SOURCE_INVALIDATED', { reason: 'replace' }),
+        });
+      }
+      const documentId = transition === 'other-document' ? 'other-document' : summary.snapshot.documentId;
+      const nextSummary = { ...summary, snapshot: { ...summary.snapshot, documentId, generation: 'g2', epoch: 2 } };
+      state = workspaceReducer(state, {
+        type: 'MESSAGE_RECEIVED',
+        message: { ...envelope('OPENED', nextSummary), documentId, generation: 'g2', epoch: 2,
+          requestId: transition === 'unrelated-open' ? 'unrelated-request' : 'rebuild-append' },
+      });
+
+      if (transition !== 'append') {
+        expect(state.rows).toEqual([]);
+        expect(state.page).toBeUndefined();
+        return;
+      }
+      expect(state.rows).toEqual(rows);
+      expect(state.columns).toEqual(columns);
+      expect(state.page?.anchorOrdinal).toBe('1');
+      expect(state.acceptedRowsIdentity).toBe(acceptedIdentity);
+
+      const refreshedRows = rows.map((row) => ({ ...row, ref: { ...row.ref, generation: 'g2' } }));
+      state = workspaceReducer(state, {
+        type: 'MESSAGE_RECEIVED',
+        message: { ...envelope('ROWS', { ...page, rows: refreshedRows }), generation: 'g2', epoch: 2 },
+      });
+      expect(state.rows).toEqual(refreshedRows);
+      expect(state.acceptedRowsIdentity?.generation).toBe('g2');
+    },
+  );
+
   it('keeps the prior follow viewport visible until the new tail page swaps in', () => {
     let state = createInitialState({ followMode: true });
     state = workspaceReducer(state, { type: 'MESSAGE_RECEIVED', message: envelope('OPENED', summary) });
@@ -972,7 +1017,7 @@ describe('workspace reducer', () => {
       }),
     });
     expect(state.selectedOrdinal).toBe('2');
-    expect(state.detail).toBeUndefined();
+    expect(state.detail?.rawPreview).toBe('{"event":"one"}');
 
     state = workspaceReducer(state, {
       type: 'MESSAGE_RECEIVED',

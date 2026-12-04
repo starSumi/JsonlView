@@ -13,7 +13,7 @@ import type {
   RowProjection,
 } from '@shared/types';
 import { DatasetColumnOverview, InsightsPanel, type DatasetColumnOverviewProps } from '@widgets/insights-panel';
-import { DetailDrawer } from '@widgets/detail-drawer';
+import { DetailDrawer, shouldShowPreviousDetail } from '@widgets/detail-drawer';
 import {
   RecordQueryBanner,
   RecordTable,
@@ -217,14 +217,19 @@ export function WorkspaceSurface({
                 : state.rows.some((row) => row.profile !== undefined && row.profile.profileId !== state.summary?.profileId)
                   ? 'The result page was produced under a different profile.'
                 : state.selectedRef === undefined ? 'Select a record from the current result page.' : undefined;
-  const lineage = useMemo(() => state.detailTab === 'lineage' && lineageUnavailableReason === undefined && state.selectedRef !== undefined
-    ? projectRecordLineage(lineageRows ?? state.rows, state.selectedRef)
-    : undefined, [lineageUnavailableReason, lineageRows, state.detailTab, state.rows, state.selectedRef]);
+  const loadingDetail = Boolean(state.pending.detail);
+  const detailReadBlocked = state.detailStale || !snapshotReadable;
+  const lineageRef = shouldShowPreviousDetail(state.detail, state.selectedRef, loadingDetail, detailReadBlocked)
+    ? state.detail?.ref : state.selectedRef;
+  const lineage = useMemo(() => state.detailTab === 'lineage' && lineageUnavailableReason === undefined && lineageRef !== undefined
+    ? projectRecordLineage(lineageRows ?? state.rows, lineageRef)
+    : undefined, [lineageUnavailableReason, lineageRows, lineageRef, state.detailTab, state.rows]);
   return (
     <div
       ref={workspaceRef}
       className={`workspace${drawerOpen && !studioInspector ? ' has-drawer' : ''}`}
       data-detail-layout={overlayDetail ? 'overlay' : 'docked'}
+      data-preserve-table={state.activeTab === 'table' || undefined}
       style={workspaceStyle}
     >
       <section className="workspace-primary" ref={queryCanvasRef} aria-label={`${state.activeTab} view`}>
@@ -381,8 +386,8 @@ export function WorkspaceSurface({
             focusScope={detailFocusScope}
             detail={state.detail}
             selectedRef={state.selectedRef}
-            loading={Boolean(state.pending.detail)}
-            readBlocked={state.detailStale || !snapshotReadable}
+            loading={loadingDetail}
+            readBlocked={detailReadBlocked}
             blockedOrdinal={state.blockedDetailOrdinal}
             activeTab={state.detailTab}
             onTabChange={onDetailTabChange}

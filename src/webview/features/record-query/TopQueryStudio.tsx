@@ -1,6 +1,6 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from 'react';
 import type React from 'react';
-import { Braces, Grip, History, Maximize2, Minimize2, PanelLeft, Pin, Play, Search, UnfoldHorizontal, X } from 'lucide-react';
+import { Braces, Grip, History, Maximize2, Minimize2, PanelLeft, Pin, Play, RefreshCw, RotateCcw, Search, UnfoldHorizontal, X } from 'lucide-react';
 import type { RecordQueryControlsProps } from './RecordQueryControls';
 import { RecordQueryControls } from './RecordQueryControls';
 import { RunQueryAction } from './RunQueryAction';
@@ -98,6 +98,10 @@ export interface TopQueryStudioProps {
   readonly draftOwnerActive?: boolean;
   readonly onRun: (query?: string, mode?: QueryMode, owner?: QueryDraftOwner) => void;
   readonly onCancel: () => void;
+  readonly resetRevision?: number;
+  readonly onClearQuery?: () => void;
+  readonly onRefresh?: () => void;
+  readonly refreshDisabled?: boolean;
   readonly onHistoryDraftSelect?: (entry: QueryHistoryEntry, owner: QueryDraftOwner) => void;
   readonly onDraftChanged?: () => void;
   /** Compatibility only. History is staged locally and this callback is never invoked. */
@@ -129,6 +133,10 @@ export function TopQueryStudio({
   draftOwnerActive = true,
   onRun,
   onCancel,
+  resetRevision,
+  onClearQuery,
+  onRefresh,
+  refreshDisabled,
   onHistoryDraftSelect,
   onDraftChanged,
 }: TopQueryStudioProps): React.JSX.Element {
@@ -171,7 +179,7 @@ export function TopQueryStudio({
     setTemplateSourceError(queryMode === 'template' && queryTemplateDraftFromQuery(queryControls.query) === undefined
       ? 'Saved Query DSL cannot be restored. Choose a template or edit a value.' : undefined);
     setSelectedHistoryId(undefined);
-  }, [queryMode, queryControls.query]);
+  }, [queryMode, queryControls.query, resetRevision]);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const templateParse = parseQueryTemplate(templateDraft);
   const textPredicatePreview = textPredicate(textDraft);
@@ -233,6 +241,29 @@ export function TopQueryStudio({
   });
   const { onKeyDown: moveByKeyboard, ...moveByPointer } = useQueryStudioPlacement({ enabled: open && !suspended && placement === 'floating',
     maximized, size, studioRef, canvasRef });
+  const resizeDragRef = useRef<{ pointerId: number; x: number; y: number; width: number; height: number;
+    availableWidth: number; availableHeight: number } | undefined>(undefined);
+  const startResize = (event: React.PointerEvent<HTMLButtonElement>): void => {
+    const panel = studioRef.current;
+    const canvas = canvasRef?.current;
+    if (!event.isPrimary || event.button !== 0 || panel == null || canvas == null) return;
+    const panelRect = panel.getBoundingClientRect();
+    const canvasRect = canvas.getBoundingClientRect();
+    const inset = Math.min(8, Math.max(0, Math.min(canvasRect.width, canvasRect.height) / 2));
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizeDragRef.current = { pointerId: event.pointerId, x: event.clientX, y: event.clientY,
+      width: panelRect.width, height: panelRect.height, availableWidth: canvasRect.right - panelRect.left - inset,
+      availableHeight: canvasRect.bottom - panelRect.top - inset };
+  };
+  const moveResize = (event: React.PointerEvent<HTMLButtonElement>): void => {
+    const drag = resizeDragRef.current;
+    if (drag?.pointerId !== event.pointerId) return;
+    onSizeChange({ width: Math.min(drag.availableWidth, drag.width + event.clientX - drag.x),
+      height: Math.min(drag.availableHeight, drag.height + event.clientY - drag.y) });
+  };
+  const endResize = (event: React.PointerEvent<HTMLButtonElement>): void => {
+    if (resizeDragRef.current?.pointerId === event.pointerId) resizeDragRef.current = undefined;
+  };
   useLayoutEffect(() => {
     const opening = open && !previousOpenRef.current;
     previousOpenRef.current = open;
@@ -456,7 +487,11 @@ export function TopQueryStudio({
           {draftInvalid ? <div className="query-studio-validation" role="alert">{draftError}</div> : null}
           <div className="query-studio-actions">
             <RunQueryAction pending={pending} disabled={runDisabled} onRun={runQuery} onCancel={onCancel} />
-            <span className="query-studio-run-hint">Run applies this draft to the current reader.</span>
+            {onClearQuery && <button type="button" className="query-studio-clear" disabled={disabled} onClick={onClearQuery}>
+              <RotateCcw size={13} aria-hidden />Clear query
+            </button>}
+            {onRefresh && <button type="button" className="icon-button query-studio-refresh" aria-label="Refresh" title="Refresh source"
+              disabled={refreshDisabled} onClick={onRefresh}><RefreshCw size={14} aria-hidden /></button>}
           </div>
           <div className="query-studio-status" role="status" aria-live="polite">
             {pending ? 'Scanning a bounded window…' : draftInvalid ? 'Draft needs attention' : selectedHistoryId ? 'History draft loaded · not run' : 'Ready to run'}
@@ -492,6 +527,10 @@ export function TopQueryStudio({
             </button>
             <output aria-label={`Query Studio size ${sizeOutput}`}>{size.width} × {size.height}</output>
           </fieldset> : null}
+          {placement === 'floating' && !maximized ? <button type="button" tabIndex={-1}
+            className="query-studio-resize-grip" aria-label="Drag to resize Query Studio" title="Drag to resize Query Studio"
+            onPointerDown={startResize} onPointerMove={moveResize} onPointerUp={endResize}
+            onPointerCancel={endResize} onLostPointerCapture={endResize} /> : null}
         </section>
       ) : null}
     </div>

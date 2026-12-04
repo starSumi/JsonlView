@@ -2113,7 +2113,7 @@ describe('App column presentation and projection boundary', () => {
     deliver('ERROR', { code: 'REQUEST_FAILED', message: 'Bounded query failed', recoverable: true }, failed);
     expect(props(TopQueryStudio)).toMatchObject({ open: true, pinned: true, pending: false });
     expect(props(TopQueryStudio).queryControls.query).toBe('keep');
-    expect(props(AppShell).workspace?.documentVisible).toBe(false);
+    expect(props(AppShell).workspace).toMatchObject({ active: 'query', documentVisible: true });
     const failedQueryMarkup = renderToStaticMarkup(props(AppShell).queryContent);
     expect(failedQueryMarkup).toContain('REQUEST_FAILED');
     expect(failedQueryMarkup).toContain('Bounded query failed');
@@ -2136,7 +2136,7 @@ describe('App column presentation and projection boundary', () => {
     const before = rowRequests().length;
     deliverBroadcast('SOURCE_INVALIDATED', { reason: 'replace' });
 
-    expect(props(AppShell).workspace?.documentVisible).toBe(false);
+    expect(props(AppShell).workspace).toMatchObject({ active: 'query', documentVisible: true });
     expect(props(TopQueryStudio)).toMatchObject({ open: true, suspended: false, disabled: true });
     const queryMarkup = renderToStaticMarkup(props(AppShell).queryContent);
     expect(queryMarkup).toContain('Source changed (replace). This view is a stale snapshot.');
@@ -2518,7 +2518,7 @@ describe('App column presentation and projection boundary', () => {
   });
 
   it.each(['owned left separator', 'missing controls', 'other controls', 'foreign shell'] as const)(
-    'keeps detail only for its %s during document capture', kind => {
+    'keeps detail open for %s during document capture', kind => {
       boot();
       const selected = props(RecordTable).rows[0]!.ref;
       props(RecordTable).onSelect(selected); commit();
@@ -2531,16 +2531,14 @@ describe('App column presentation and projection boundary', () => {
       const requestsBefore = [...sent];
       for (const listener of [...(documentListeners.get('pointerdown') ?? [])]) listener({ target } as unknown as PointerEvent);
       commit();
-      expect(props(WorkspaceHeader).detailVisible).toBe(kind === 'owned left separator');
-      if (kind === 'owned left separator') {
-        expect(props(DetailDrawer).selectedRef).toEqual(selected);
-        expect(sent).toEqual(requestsBefore);
-      } else expect(cancels(last('GET_DETAIL').requestId)).toBe(true);
+      expect(props(WorkspaceHeader).detailVisible).toBe(true);
+      expect(props(DetailDrawer).selectedRef).toEqual(selected);
+      expect(sent).toEqual(requestsBefore);
     },
   );
 
   it.each(['ordinary outside', 'unrelated controls', 'other drawer', 'other parent', 'left pane'])(
-    'still dismisses detail from %s controls', kind => {
+    'keeps detail open from %s controls', kind => {
       boot();
       props(RecordTable).onSelect(props(RecordTable).rows[0]!.ref); commit();
       const parent = new StudioElement();
@@ -2558,7 +2556,7 @@ describe('App column presentation and projection boundary', () => {
         listener({ target } as unknown as PointerEvent);
       }
       commit();
-      expect(props(WorkspaceHeader).detailVisible).toBe(false);
+      expect(props(WorkspaceHeader).detailVisible).toBe(true);
     },
   );
 
@@ -2843,7 +2841,7 @@ describe('App column presentation and projection boundary', () => {
     expect(props(DetailDrawer).selectedRef).toEqual(first);
   });
 
-  it('closes detail on outside pointer down but keeps detail and layout triggers inside their own state', () => {
+  it('keeps detail open between row pointer down and selection, then closes via its explicit control', () => {
     boot();
     const rows = props(RecordTable).rows;
     const first = rows[0]!.ref;
@@ -2856,19 +2854,22 @@ describe('App column presentation and projection boundary', () => {
     detailBoundary = { contains: (target) => target === insideNode };
     detailToggleBoundary = { contains: (target) => target === toggleNode };
     props(RecordTable).onSelect(first); commit();
-    const pointerDown = [...(documentListeners.get('pointerdown') ?? [])].at(-1);
-    if (pointerDown === undefined) throw new Error('Detail outside-pointer listener is missing');
+    const pointerDown = ({ target }: { target: StudioElement }): void => {
+      for (const listener of documentListeners.get('pointerdown') ?? []) listener({ target } as unknown as PointerEvent);
+    };
 
-    pointerDown({ target: inside } as unknown as PointerEvent); commit();
+    pointerDown({ target: inside }); commit();
     expect(props(WorkspaceHeader).detailVisible).toBe(true);
-    pointerDown({ target: toggle } as unknown as PointerEvent); commit();
+    pointerDown({ target: toggle }); commit();
     expect(props(WorkspaceHeader).detailVisible).toBe(true);
-    pointerDown({ target: outside } as unknown as PointerEvent); commit();
-    expect(props(WorkspaceHeader).detailVisible).toBe(false);
+    pointerDown({ target: outside }); commit();
+    expect(props(WorkspaceHeader).detailVisible).toBe(true);
 
     props(RecordTable).onSelect(second); commit();
     expect(props(WorkspaceHeader).detailVisible).toBe(true);
     expect(props(DetailDrawer).selectedRef).toEqual(second);
+    props(DetailDrawer).onClose(); commit();
+    expect(props(WorkspaceHeader).detailVisible).toBe(false);
   });
 
   it('keeps detail selection and the query draft through independent command-surface interactions', () => {
@@ -2918,8 +2919,6 @@ describe('App column presentation and projection boundary', () => {
       listener({ target: readerBackground } as unknown as PointerEvent);
     }
     commit();
-    expect(props(WorkspaceHeader).detailVisible).toBe(false);
-    props(WorkspaceHeader).onToggleDetail(); commit();
     expect(props(WorkspaceHeader).detailVisible).toBe(true);
     expect(props(DetailDrawer).selectedRef).toEqual(selected);
     expect(props(TopQueryStudio).queryControls.query).toBe('keep draft');
@@ -2949,16 +2948,18 @@ describe('App column presentation and projection boundary', () => {
     expect(props(AppShell).activeDrawer).toBe('sessions');
   });
 
-  it('keeps Query in its own center tab while the reader left toggle owns Sessions', () => {
+  it('switches the left pane from Query to Sessions while preserving the reader and draft', () => {
     boot(); props(AppShell).onOpenQuery(); commit();
     props(TopQueryStudio).queryControls.onSearchChange('keep pane draft'); commit();
     expect(props(AppShell).activeDrawer).toBe('none');
     expect(props(TopQueryStudio).placement).toBe('docked');
     expect(props(TopQueryStudio).open).toBe(true);
+    expect(props(AppShell).workspace).toMatchObject({ active: 'query', documentVisible: true });
     expect(props(WorkspaceHeader).sessionsVisible).toBe(false);
     expect(props(WorkspaceHeader).leftPaneControls).toBe('studio-drawer');
     props(WorkspaceHeader).onToggleSessions(); commit();
-    expect(props(TopQueryStudio)).toMatchObject({ open: true, suspended: false });
+    expect(props(TopQueryStudio)).toMatchObject({ open: true, suspended: true });
+    expect(props(AppShell).workspace).toMatchObject({ active: 'document', documentVisible: true });
     expect(props(AppShell).activeDrawer).toBe('sessions');
     expect(props(WorkspaceHeader).sessionsVisible).toBe(true);
     props(AppShell).onOpenQuery(); commit();
@@ -3363,13 +3364,13 @@ describe('App column presentation and projection boundary', () => {
     },
   );
 
-  it('shows Rebuild when the displayed snapshot is invalidated', () => {
+  it('enables Refresh after opening a document and keeps it enabled when the snapshot is invalidated', () => {
     commit();
     const rebuildAvailable = (): boolean => Boolean(props(WorkspaceHeader).rebuildAvailable);
     expect(rebuildAvailable()).toBe(false);
 
     deliver('OPENED', summary, last('READY'));
-    expect(rebuildAvailable()).toBe(false);
+    expect(rebuildAvailable()).toBe(true);
 
     deliverBroadcast('SOURCE_INVALIDATED', { reason: 'append' });
     expect(rebuildAvailable()).toBe(true);
@@ -3387,6 +3388,23 @@ describe('App column presentation and projection boundary', () => {
     props(WorkspaceHeader).onRebuild(); commit();
     expect(sent.filter(item => item.type === 'REBUILD_INDEX')).toHaveLength(before + 1);
     expect(props(WorkspaceHeader).rebuildBusy).toBe(true);
+  });
+
+  it('refreshes from Query Studio and reapplies the active predicate to the new snapshot', () => {
+    boot();
+    props(TopQueryStudio).onToggle();
+    commit();
+    props(TopQueryStudio).onRun('synthetic filter', 'text');
+    commit();
+    const queryRequest = last('GET_ROWS');
+    expect(queryRequest.payload.predicate).toBeDefined();
+    deliver('ROWS', page([status, prompt]), queryRequest);
+
+    props(TopQueryStudio).onRefresh?.();
+    deliver('OPENED', { ...summary, snapshot: { ...summary.snapshot, generation: 'g2' } }, last('REBUILD_INDEX'), 'g2');
+    const refreshedRequest = last('GET_ROWS');
+    expect(refreshedRequest.requestId).not.toBe(queryRequest.requestId);
+    expect(refreshedRequest.payload.predicate).toEqual(queryRequest.payload.predicate);
   });
 
   it('shows only current-page dataset observations and hides them during a new page request', () => {
@@ -3615,10 +3633,10 @@ describe('App column presentation and projection boundary', () => {
     commit();
     props(ColumnChooser).onVisibilityChange(prompt, false);
     commit();
-    expect(visibleValues()).toEqual(['0', '$.status 0']);
+    expect(visibleValues()).toEqual(['1', '$.status 0']);
     props(ColumnChooser).onVisibilityChange(prompt, true);
     commit();
-    expect(visibleValues()).toEqual(['0', '$.status 0', '$.prompt 0']);
+    expect(visibleValues()).toEqual(['1', '$.status 0', '$.prompt 0']);
     expect(props(RecordTable).rows).toBe(rows);
     expect(props(RecordTable).selectedOrdinal).toBe('3');
     expect(props(RecordTable).loading).toBe(false);
@@ -3645,7 +3663,7 @@ describe('App column presentation and projection boundary', () => {
     expect(sent.some((request) => request.type === 'CANCEL' && request.payload.targetRequestId === next.requestId)).toBe(false);
     deliver('ROWS', { ...page([status, prompt], 59, true), sort: { columnId: '__ordinal', direction: 'desc' },
       sortOffset: '20' }, next);
-    expect(visibleValues()).toEqual(['59', '$.prompt 59']);
+    expect(visibleValues()).toEqual(['60', '$.prompt 59']);
     expect(props(RecordPager).pageInput).toBe('2');
     props(RecordPager).onPrevious();
     commit();
@@ -3677,7 +3695,7 @@ describe('App column presentation and projection boundary', () => {
     expect(rowRequests()).toHaveLength(before + 1);
     expect(props(RecordPager).pageInput).toBe('2');
     deliver('ROWS', page([status, prompt], 20), refresh);
-    expect(visibleValues()).toEqual(['20', '$.status 20', '$.prompt 20']);
+    expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
     expect(props(RecordPager).pageInput).toBe('2');
     expect(props(RecordTable).loading).toBe(false);
   });
@@ -3708,7 +3726,7 @@ describe('App column presentation and projection boundary', () => {
     expect(refresh.payload.scanBudget?.maxExaminedRecords).toBe(prior.payload.scanBudget?.maxExaminedRecords);
     expect(refresh.payload.columns?.map((column) => column.id)).toEqual([status.id, prompt.id, extra.id]);
     deliver('ROWS', page([status, prompt, extra], 20), refresh);
-    expect(visibleValues()).toEqual(['20', '$.status 20', '$.prompt 20', '$.extra 20']);
+    expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20', '$.extra 20']);
   });
 
   it('refreshes when hiding a projected field promotes a configured overflow field', () => {

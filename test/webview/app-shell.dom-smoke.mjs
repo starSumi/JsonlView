@@ -427,7 +427,8 @@ async function checkDocumentPaneControls() {
     && JSON.stringify(window.realAppReceipt.sent.filter(request=>request.type==='GET_DETAIL').at(-1).payload.ref)===window.documentLayoutRef`)
     &&await iconMatches('left',true)&&await iconMatches('right',true));
   await click('.studio-reader .page-controls .page-cursor');await paint();
-  record('Document native reader outside click still dismisses detail',!await evaluate(`Boolean(document.querySelector('#record-detail'))`)&&await iconMatches('right',false));
+  record('Document native reader outside click keeps detail open',await evaluate(`Boolean(document.querySelector('#record-detail'))`)&&await iconMatches('right',true));
+  await click('#record-detail [aria-label="Close detail"]');await until(()=>evaluate(`!document.querySelector('#record-detail')`));
   await click('.workspace-header .detail-layout-action');await until(()=>evaluate(`Boolean(document.querySelector('#record-detail'))`));
   await click('#record-detail [role="tab"]');
   await client.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});

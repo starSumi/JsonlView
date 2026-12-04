@@ -46,19 +46,17 @@ export function WorkspaceHeader({ children, navigation, secondary, ...status }: 
         {navigation}
         <div className="toolbar workspace-controls">
           {children}
-        {status.rebuildAvailable ? (
           <button
             type="button"
-            className="rebuild-action rebuild-action-prominent"
+            className="icon-button"
             title={rebuildLabel}
-            aria-label={rebuildLabel}
-            disabled={status.rebuildBusy}
+            aria-label="Refresh"
+            aria-busy={status.rebuildBusy}
+            disabled={!status.rebuildAvailable || status.rebuildBusy}
             onClick={status.onRebuild}
           >
             <RefreshCw size={14} className={status.rebuildBusy ? 'spin' : ''} aria-hidden />
-            <span className="rebuild-action-label">Rebuild</span>
           </button>
-        ) : null}
         </div>
         {status.shellLayoutControls !== false ? <button type="button" className="icon-button detail-layout-action" data-detail-toggle="true"
           title={status.detailVisible ? 'Close last opened record detail' : 'Open last opened record detail'}

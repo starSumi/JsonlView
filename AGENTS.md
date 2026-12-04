@@ -793,10 +793,11 @@ and physical reveal keep their existing owners. Same-seed reconstruction restore
 the saved left preference. An unseeded Host keeps existing restoration behavior.
 See docs/designs/studio-workspace-tabs.md for view-local locators, replay,
 64 KiB own-view import-draft restoration and cross-document privacy boundaries.
-The App's Query Studio is a center workspace using the existing editor; other
-callers retain the shared dialog component. Opening or closing does not submit
-a query; search Enter and the Studio Run action retain the existing query
-controller. When the Query workspace closes, its tab owner returns focus to a
+In the native document App, Query Studio docks in the left pane alongside the
+reader. Docking and floating keep the same editor and draft. Run selects the
+Table view when the request starts, and results update in the reader without
+changing workspace focus. Opening and closing leave the submitted query intact.
+When the Query workspace closes, its tab owner returns focus to a
 visible successor tab or the left command rail in an empty layout. Never
 restore focus to a hidden or closed workspace's grid or trigger. Non-workspace
 dialogs retain their existing focus-restoration behavior.
@@ -819,9 +820,8 @@ to the current document/generation. Restore an eligible invoker or current
 workspace fallback only while focus belongs to the closing Inspector; preserve
 focus moved to external controls and discard old-source invokers. Optional
 modal consumers retain their separate containment lifecycle. See ADR-019.
-The Inspector outside-pointer owner recognizes its sibling detail resize
-separator by role, current drawer association and shared parent before target
-handlers run. Unrelated or other-drawer controls retain outside dismissal.
+The Inspector stays open during reader and workspace pointer interactions.
+Explicit close controls and the scoped Escape shortcut dismiss it.
 
 The MCP navigation capability remains disabled by default, while the separate
 Rust query adapter is available only through an explicit command or a client

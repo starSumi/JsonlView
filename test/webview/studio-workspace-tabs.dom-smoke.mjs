@@ -54,7 +54,7 @@ const bundled = await build({
       collections:[{collectionId:'collection-1',displayName:window.collectionName??'Bounded collection',entryCount:0}],entries:[]});
     window.rowsReply = request => window.dispatchEvent(new MessageEvent('message',{data:{protocolVersion:PROTOCOL_VERSION,
       direction:'host-to-webview',delivery:'reply',type:'ROWS',documentId:'tabs-dom',generation:'g1',requestId:request.requestId,
-      payload:{columns,rows,...(request.payload.projection?{projection:request.payload.projection}:{}),
+      payload:{columns,rows:window.queryResultRows??rows,...(request.payload.projection?{projection:request.payload.projection}:{}),
         anchorOrdinal:'19',hasBefore:false,hasAfter:false,indexedRecords:'20',totalRecords:'20'}}}));
     window.hostReply = request => {
       if(['SESSIONS_WORKBENCH_REQUEST','SESSIONS_REQUEST'].includes(request.type)&&request.payload.type===window.holdResourceType) {
@@ -258,11 +258,17 @@ try {
   assert.deepEqual(await evaluate('__JSONLVIEW_EXECUTION_IDENTITY_V1__'),identity);
   record('runtime execution binding equals the source build identity',true);
   await rail('Query Studio');
+  record('Query docks to the left of the visible document',await evaluate(`(() => {
+    const query=document.querySelector('#studio-workspace-panel-query').getBoundingClientRect();
+    const reader=document.querySelector('#studio-workspace-panel-document');
+    return !reader.hidden&&query.width>200&&query.right<=reader.getBoundingClientRect().left+1;
+  })()`));
   await input('#query-studio [aria-label="Search current records"]','synthetic retained query');
-  await act(function () { window.queryNode=document.querySelector('#query-studio [aria-label="Search current records"]');window.holdRows=true; });
+  await act(function () { window.queryNode=document.querySelector('#query-studio [aria-label="Search current records"]');window.readerNode=document.querySelector('#studio-workspace-panel-document');window.holdRows=true; });
   await click('#query-studio [aria-label="Run query"]');
   await until(()=>evaluate('window.heldRows.length===1'),'held query request');
   record('real Query is pending before close',await evaluate(`Boolean(document.querySelector('#query-studio [aria-label="Cancel running query"]'))`));
+  record('pending Query keeps the previous rows and mounted reader visible',await evaluate(`!window.readerNode.hidden&&document.querySelectorAll('[data-row-ordinal]').length===20`));
   await act(function () { window.closeStart=window.trace.sent.length; });await close('Query Studio');
   record('closing active Query focuses its visible Document survivor',await active()==='document'&&await survivorFocus('document'));
   record('closing Query dispatches no CANCEL or second row request',await evaluate(`!window.trace.sent.slice(window.closeStart).some(r=>['CANCEL','GET_ROWS'].includes(r.type))`));
@@ -271,9 +277,30 @@ try {
   await rail('Query Studio');
   record('Query reopens the same mounted editor and draft',await evaluate(`document.querySelector('#query-studio [aria-label="Search current records"]')===window.queryNode&&window.queryNode.value==='synthetic retained query'`));
   await until(()=>evaluate(`Boolean(document.querySelector('#query-studio [aria-label="Run query"]:not([disabled])'))`),'settled query');
-  await act(function () { window.rerunStart=window.trace.sent.length; });await click('#query-studio [aria-label="Run query"]');
+  await act(function () { window.rerunStart=window.trace.sent.length;window.holdRows=true; });await click('#query-studio [aria-label="Run query"]');
   await until(()=>evaluate(`window.trace.sent.slice(window.rerunStart).some(r=>r.type==='GET_ROWS')`),'resubmitted query');await paint();
   record('query submits again after hidden completion without cancellation',await evaluate(`window.trace.sent.slice(window.rerunStart).filter(r=>r.type==='GET_ROWS').length===1&&!window.trace.sent.slice(window.rerunStart).some(r=>r.type==='CANCEL')`));
+  await act(function () {
+    window.holdRows=false;
+    window.queryResultRows=[];
+    window.rowsReply(window.heldRows.at(-1));
+    delete window.queryResultRows;
+  });
+  await until(()=>evaluate(`document.querySelectorAll('[data-row-ordinal]').length===0`),'filtered reader after accepted query');
+  record('accepted query displays the filtered empty page beside the retained draft',
+    await active()==='query'&&await evaluate(`document.querySelector('#studio-workspace-panel-document')===window.readerNode
+      &&!window.readerNode.hidden&&window.queryNode.isConnected&&window.queryNode.value==='synthetic retained query'`));
+  const queryClear = '#query-studio .query-studio-clear';
+  record('Query owns Clear query and both toolbars expose Refresh', await evaluate(`Boolean(
+    document.querySelector('#query-studio [aria-label="Refresh"]')?.getClientRects().length
+    && document.querySelector(${JSON.stringify(queryClear)})?.getClientRects().length
+    && document.querySelector('.workspace-header [aria-label="Refresh"]')?.getClientRects().length
+    && !document.querySelector('.workspace-header [aria-label="Clear query"]'))`));
+  await click(queryClear);
+  await until(()=>evaluate(`document.querySelectorAll('[data-row-ordinal]').length===20&&window.queryNode.value===''`),'cleared query and restored rows');
+  await input('#query-studio [aria-label="Search current records"]','unsubmitted draft');
+  await click(queryClear);
+  await until(()=>evaluate(`window.queryNode.value===''`),'clear also resets an unsubmitted draft');
   record('query lifetime scenarios have no script errors',await evaluate('window.trace.errors.length===0'));
 
   for(const mode of ['native','workbench']) {

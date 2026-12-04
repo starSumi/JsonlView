@@ -160,6 +160,25 @@ try {
   record('placement while pending does not run or cancel', await rowsCount() === initialRows + 1 && await cancelCount() === 0);
 
   const bounds = () => evaluate(`document.querySelector('#query-studio').getBoundingClientRect().toJSON()`);
+  const resize = async (widthDelta, heightDelta) => {
+    const start = await evaluate(`(() => {const grip=document.querySelector('.query-studio-resize-grip').getBoundingClientRect();
+      return {x:grip.x+grip.width/2,y:grip.y+grip.height/2};})()`);
+    const end = { x: start.x + widthDelta, y: start.y + heightDelta };
+    await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...start, button: 'left', clickCount: 1 });
+    assert.equal(await evaluate(`document.querySelector('.query-studio-resize-grip').hasPointerCapture(1)`), true);
+    await client.send('Input.dispatchMouseEvent', { type: 'mouseMoved', ...end, buttons: 1, button: 'left' });
+    await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...end, button: 'left' });
+  };
+  const initialSize = await bounds();
+  await resize(95, 65);
+  await until(async () => (await bounds()).width === initialSize.width + 95);
+  const grown = await bounds();
+  record('corner drag grows both dimensions without moving the origin', grown.height === initialSize.height + 65
+    && grown.x === initialSize.x && grown.y === initialSize.y && await fits());
+  await resize(-95, -65);
+  await until(async () => (await bounds()).width === initialSize.width);
+  record('corner drag shrinks both dimensions and releases capture', (await bounds()).height === initialSize.height
+    && await evaluate(`!document.querySelector('.query-studio-resize-grip').hasPointerCapture(1)`));
   const headingGap = () => evaluate(`(() => {
     const handle=document.querySelector('.query-studio-drag-handle').getBoundingClientRect();
     const actions=document.querySelector('.query-studio-heading-actions').getBoundingClientRect();

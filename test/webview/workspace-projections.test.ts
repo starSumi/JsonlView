@@ -72,7 +72,7 @@ describe('workspace projections', () => {
     expect(workspacePartialScan(page)).toBe(true);
     expect(workspaceHasPartialContinuation(true, undefined, page)).toBe(true);
     expect(workspacePartialBannerIdentity(page)).toBe('1|0|2|2|2|record_limit');
-    expect(workspacePageRange([row('1', ['message']), row('2', ['message'])])).toBe('Rows #1-#2');
+    expect(workspacePageRange([row('1', ['message']), row('2', ['message'])])).toBe('Rows #2-#3');
     expect(workspaceShowsPageControls('table', [], page, true)).toBe(true);
     expect(workspaceShowsPageControls('schema', [], page, true)).toBe(false);
     expect(workspaceDatasetProjectionAvailable({ page, pageProjectionProfileId: 'codex-rollout', summary: undefined })).toBe(false);

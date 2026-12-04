@@ -8,18 +8,18 @@ const sourceHashes: Record<(typeof modules)[number], string> = {
   tokens: '6719b2b4c380052cef9c9be098848cc5bddd149ac68e7b209fb0f168992eaa4d',
   scrollbars: 'a4e379fcb093c628b0d4f1546e74f222682d466f2719706cda8d2bcc66cb4873',
   base: 'a13a976e32f7451279e752feab48ad138304d1c830c02b16acc3136a4497ca53',
-  layout: 'ffe7bb2c99dd15349304757c2663dec68156604d38f9c222efe9a327de95e5fd',
+  layout: '3d599129bd287fd2640595a3739dd974ed17c494cf35fbc3a64dac74dcfbee22',
   // Shared compact tree, row-end action states and container-aware left splitter belong to app-shell (ADR-092).
   'app-shell': '352202489ea9c63866a8f388b328850d3e10ea851161b8a86c341b47f9bcc1cf',
   // Native overlays start at their body grid row without a second tab inset; cascade and theme tokens stay owned here.
-  'studio-workspaces': '2fabb85019c45012a23b1136975d4cb8672bea263f3938efe52c1691af4d6e2a',
+  'studio-workspaces': 'e7fd839a3e98e0d2bad4945aef9db473f74acbeeaaef915ca2251de18ca91e70',
   'collection-rows': '88ead7d59c2a5d030d9ab9e9a01da6773bae0987c17712240b0a41d3ff0daa9c',
   'workspace-header': 'e29d4b00d949dd45b31f05a27486173977438a1f3346308f949f2ce45f19fe77',
   'record-query': '9bbd028632df8e647318d82ef0e72061ef580046bddc280565415ddc3eaaf251',
   // Controlled SVG presentation and Table focus marks have separate, explicit owners.
   'page-waterfall': 'efc13e28fd23d390b383eb26d19c83b91f685e5c0303fcbae04d4102cebe4d51',
   'waterfall-table': '8de3700cfcbd8cf994c4296ad1bab090b81ece328edb7c980e2668c661fc1a5f',
-  'query-studio': 'ae234efde592d965cb913cf0967563425b4a0cc28b21787ce8b52fb9ee6f3fcf',
+  'query-studio': '23ef0aad68066bd2bda82ce5eaed926bfc94fe28623ede5b241125aa88adc4cf',
   views: '4cc543121a032188d579ba97accf281c050ff040510230996c6e53277bc22a81',
   'record-lineage': '3cabc17b454cf0d956daf4d4d8a177f76b10fc5428244b3284232f602a89fae7',
   'document-graph': 'e9ef9949f5bbb6cd9952a95d7e26eb0d4de48d4acf9eb07fe890745f6ee1900e',

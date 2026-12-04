@@ -1,11 +1,11 @@
 import type React from 'react';
-import { Activity, useEffect, useMemo, useRef, useState } from 'react';
+import { Activity, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { StudioInspectorPresentation } from '@features/studio-reader/presentation';
 import { Braces, ChevronLeft, ChevronRight, Code2, Database, FileText, GitBranch, Info, LoaderCircle, X } from 'lucide-react';
 import type { RecordDetail, RecordRef } from '@shared/types';
 import { AUTOMATIC_FULL_RECORD_LIMIT_BYTES } from '@webview/full-record-intent';
-import { formatBytes } from '@webview/format';
+import { formatBytes, formatRecordNumber } from '@webview/format';
 import { CopyButton } from './copy-button';
 import { RawJsonView } from './json-raw';
 import { JsonCode, stringifyJsonBounded } from './json-syntax';
@@ -97,12 +97,23 @@ export function shouldPreserveDetailTabState(detail: RecordDetail | undefined): 
   return BigInt(detail.ref.contentByteLength) <= BigInt(DETAIL_ACTIVITY_RECORD_BUDGET_BYTES);
 }
 
+export function shouldShowPreviousDetail(detail: RecordDetail | undefined, selectedRef: RecordRef | undefined, loading: boolean, readBlocked: boolean): boolean {
+  return loading && !readBlocked && detail !== undefined && selectedRef !== undefined
+    && detail.ref.generation === selectedRef.generation && !sameRecordRef(detail.ref, selectedRef);
+}
+
 export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, detail, selectedRef, loading, readBlocked = false, blockedOrdinal, activeTab, onTabChange, canNavigatePrevious = false, canNavigateNext = false, onNavigatePrevious, onNavigateNext, onRequestFull, onOpenRecordText, lineage, lineageUnavailableReason, onSelectLineageRecord, lineageControls, lineageNotice, onInteraction, onClose, studioInspector }: DetailDrawerProps): React.JSX.Element {
   "use memo";
   const drawerRef = useRef<HTMLElement>(null);
   const titleRef = useRef<HTMLDivElement>(null);
-  const activeRef = selectedRef ?? detail?.ref;
+  const contentRef = useRef<HTMLDivElement>(null);
+  const showingPrevious = shouldShowPreviousDetail(detail, selectedRef, loading, readBlocked);
+  const activeRef = showingPrevious ? detail?.ref : selectedRef ?? detail?.ref;
+  const titleOrdinal = activeRef?.ordinal ?? blockedOrdinal;
   const presentationKey = activeRef ? recordPresentationKey(activeRef) : 'loading';
+  useLayoutEffect(() => {
+    if (contentRef.current) contentRef.current.scrollTop = 0;
+  }, [presentationKey]);
   // Keep tab content lazy until first activation. Activity then preserves the
   // mounted tab's local state while its panel is hidden, without keeping the
   // whole drawer alive after App closes it.
@@ -139,7 +150,7 @@ export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, 
     || detail === undefined
     || sameRecordRef(detail.ref, selectedRef)
     || (readBlocked && sameRecordRef({ ...detail.ref, generation: selectedRef.generation }, selectedRef));
-  const visibleDetail = detailMatchesSelection ? detail : undefined;
+  const visibleDetail = detailMatchesSelection || showingPrevious ? detail : undefined;
   const preserveTabState = shouldPreserveDetailTabState(visibleDetail);
   const derived = visibleDetail?.profile ? stringifyJsonBounded(visibleDetail.profile) : undefined;
   const recordKey = activeRef ? recordRefKey(activeRef) : 'loading';
@@ -220,9 +231,11 @@ export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, 
       onWheelCapture={onInteraction} onKeyDownCapture={onInteraction}>
       <header className="detail-header">
         <div>
-          <div ref={titleRef} id={`${id}-title`} className="detail-title" tabIndex={-1}>{activeRef || blockedOrdinal ? `Record #${activeRef?.ordinal ?? blockedOrdinal}` : 'Select a record'}</div>
+          <div ref={titleRef} id={`${id}-title`} className="detail-title" tabIndex={-1}>{titleOrdinal === undefined ? 'Select a record' : `Record #${formatRecordNumber(titleOrdinal)}`}</div>
           <div className="detail-subtitle">
-            {visibleDetail ? `${formatBytes(visibleDetail.ref.contentByteLength)} · ${visibleDetail.ref.parseState}` : blockedOrdinal ? 'Source changed' : loading ? 'Loading' : 'Select a row to inspect its physical record'}
+            {showingPrevious && selectedRef ? `Loading record #${formatRecordNumber(selectedRef.ordinal)}…`
+              : visibleDetail ? `${formatBytes(visibleDetail.ref.contentByteLength)} · ${visibleDetail.ref.parseState}`
+                : blockedOrdinal ? 'Source changed' : loading ? 'Loading' : 'Select a row to inspect its physical record'}
           </div>
         </div>
         <div className="detail-header-actions">
@@ -237,7 +250,7 @@ export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, 
           {visibleDetail && onOpenRecordText ? <button type="button" className="icon-button"
             title="Open record as read-only text (up to 1 MiB)" aria-label="Open record as read-only text"
             disabled={readBlocked || loading} onClick={onOpenRecordText}><FileText size={16} aria-hidden /></button> : null}
-          {visibleDetail ? <CopyButton text={visibleDetail.rawPreview} label={readBlocked ? 'Copy cached snapshot preview (source changed)' : visibleDetail.rawComplete ? 'Copy record JSON' : 'Copy source preview'} /> : null}
+          {visibleDetail ? <CopyButton text={showingPrevious ? '' : visibleDetail.rawPreview} label={readBlocked ? 'Copy cached snapshot preview (source changed)' : visibleDetail.rawComplete ? 'Copy record JSON' : 'Copy source preview'} /> : null}
           {!studioInspector ? <button type="button" className="icon-button" title="Close detail" aria-label="Close detail" onClick={onClose}>
             <X size={16} aria-hidden />
           </button> : null}
@@ -252,15 +265,19 @@ export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, 
         </div>
       ) : null}
       {!studioInspector && (visibleDetail || !blockedOrdinal) ? tabStrip : null}
-      <div key={presentationKey} className="detail-content jv-scroll-pane" data-record-ref={activeRef ? recordKey : undefined}>
+      <div ref={contentRef} className="detail-content jv-scroll-pane" data-record-ref={activeRef ? recordKey : undefined}
+        aria-busy={loading} inert={showingPrevious}>
         {blockedOrdinal && !visibleDetail ? (
           <div className="detail-unavailable" role="status">
-            <strong>Record #{blockedOrdinal} unavailable</strong>
+            <strong>Record #{formatRecordNumber(blockedOrdinal)} unavailable</strong>
             <span>The source changed, so this record cannot be read from the previous snapshot. Select Rebuild to refresh the view.</span>
           </div>
         ) : null}
-        {(!detailMatchesSelection || loading) && !visibleDetail ? (
+        {loading && !visibleDetail ? (
           <div className="detail-loading"><LoaderCircle size={18} aria-hidden /> Loading record</div>
+        ) : null}
+        {!loading && !visibleDetail && !detailMatchesSelection && !blockedOrdinal ? (
+          <div className="detail-unavailable" role="status">Record details unavailable</div>
         ) : null}
         {visibleDetail || !blockedOrdinal ? detailTabs.map(({ id: tabId }) => (
           <div key={tabId} className="detail-tab-panel" {...tabs.getPanelProps(tabId)}>

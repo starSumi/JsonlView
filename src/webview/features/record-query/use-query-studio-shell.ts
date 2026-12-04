@@ -62,10 +62,10 @@ export function useQueryStudioShell({
     setActiveAppDrawer('none');
   }, [closeQueryStudio, dockedQueryOpen, leftPaneOpen, setActiveAppDrawer, toggleStudioDrawer, workspaceMode]);
   const onPlacementChange = useCallback((placement: QueryStudioPlacement): void => {
-    if (placement === 'docked') setActiveAppDrawer('none');
+    if (placement === 'docked' && !workspaceMode) setActiveAppDrawer('none');
     setQueryStudioMaximized(false);
     setQueryStudioPlacement(placement);
-  }, [setActiveAppDrawer, setQueryStudioMaximized, setQueryStudioPlacement]);
+  }, [setActiveAppDrawer, setQueryStudioMaximized, setQueryStudioPlacement, workspaceMode]);
   const onFocusCapture = useCallback((event: FocusEvent<HTMLDivElement>): void => {
     const target = event.target;
     // Query Studio inputs are drafts, including programmatic focus on open.

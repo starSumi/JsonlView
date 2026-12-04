@@ -148,7 +148,7 @@ export function queryWindowForPage(
     ...(scanWindow === undefined ? {} : { scanWindow }) } };
 }
 
-function copyOptions(options: RecoveryRowsOptions): RecoveryRowsOptions {
+export function copyOptions(options: RecoveryRowsOptions): RecoveryRowsOptions {
   return {
     ...options,
     ...(options.sort === undefined ? {} : { sort: { ...options.sort } }),
