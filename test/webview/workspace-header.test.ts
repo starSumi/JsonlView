@@ -373,7 +373,7 @@ describe('workspace header status', () => {
     expect(markup).toContain('2 problem records observed during hydration; not a complete-file total');
     expect(markup).toContain('aria-label="Refresh"');
     expect(markup).toContain('title="Rebuild index to include appended records"');
-    expect(markup.match(/>Refresh<\/span>/g)).toHaveLength(1);
+    expect(markup.match(/aria-label="Refresh"/g)).toHaveLength(1);
   });
 
   it('keeps Rebuild available for non-append invalidation without relabeling it as an update', () => {

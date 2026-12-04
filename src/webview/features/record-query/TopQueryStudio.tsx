@@ -152,10 +152,11 @@ export function TopQueryStudio({
   const [selectedHistoryId, setSelectedHistoryId] = useState<string>();
   const ownerKey = JSON.stringify(draftOwner === undefined ? null
     : [draftOwner.startupId, draftOwner.documentId, draftOwner.generation, draftOwner.epoch ?? null]);
-  const [editorOwnerKey, setEditorOwnerKey] = useState(ownerKey);
+  const draftKey = JSON.stringify([ownerKey, resetRevision]);
+  const [editorDraftKey, setEditorDraftKey] = useState(draftKey);
   // Reset before this render can commit controls belonging to a replaced owner.
-  if (editorOwnerKey !== ownerKey) {
-    setEditorOwnerKey(ownerKey);
+  if (editorDraftKey !== draftKey) {
+    setEditorDraftKey(draftKey);
     setEditorMode(queryMode);
     setTextDraft(queryControls.query);
     setTemplateDraft(queryMode === 'template'
@@ -179,7 +180,7 @@ export function TopQueryStudio({
     setTemplateSourceError(queryMode === 'template' && queryTemplateDraftFromQuery(queryControls.query) === undefined
       ? 'Saved Query DSL cannot be restored. Choose a template or edit a value.' : undefined);
     setSelectedHistoryId(undefined);
-  }, [queryMode, queryControls.query, resetRevision]);
+  }, [queryMode, queryControls.query]);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const templateParse = parseQueryTemplate(templateDraft);
   const textPredicatePreview = textPredicate(textDraft);

@@ -111,7 +111,10 @@ export function DetailDrawer({ id = 'record-detail', modal = false, focusScope, 
   const activeRef = showingPrevious ? detail?.ref : selectedRef ?? detail?.ref;
   const titleOrdinal = activeRef?.ordinal ?? blockedOrdinal;
   const presentationKey = activeRef ? recordPresentationKey(activeRef) : 'loading';
+  const lastPresentationKey = useRef<string>(undefined);
   useLayoutEffect(() => {
+    if (lastPresentationKey.current === presentationKey) return;
+    lastPresentationKey.current = presentationKey;
     if (contentRef.current) contentRef.current.scrollTop = 0;
   }, [presentationKey]);
   // Keep tab content lazy until first activation. Activity then preserves the

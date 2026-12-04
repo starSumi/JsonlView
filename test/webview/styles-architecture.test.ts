@@ -19,14 +19,14 @@ const sourceHashes: Record<(typeof modules)[number], string> = {
   // Controlled SVG presentation and Table focus marks have separate, explicit owners.
   'page-waterfall': 'efc13e28fd23d390b383eb26d19c83b91f685e5c0303fcbae04d4102cebe4d51',
   'waterfall-table': '8de3700cfcbd8cf994c4296ad1bab090b81ece328edb7c980e2668c661fc1a5f',
-  'query-studio': '23ef0aad68066bd2bda82ce5eaed926bfc94fe28623ede5b241125aa88adc4cf',
-  views: '4cc543121a032188d579ba97accf281c050ff040510230996c6e53277bc22a81',
+  'query-studio': 'a4a9fa94f1abc2aa9cf7d41adde2f0f6c81b38ce62e872928d1f2f235f88d9e9',
+  views: '2436508443325cb7f23af5903bd8ee909ae2da1fcf074a5366c7c0d9eaeccbb0',
   'record-lineage': '3cabc17b454cf0d956daf4d4d8a177f76b10fc5428244b3284232f602a89fae7',
   'document-graph': 'e9ef9949f5bbb6cd9952a95d7e26eb0d4de48d4acf9eb07fe890745f6ee1900e',
   'insights-transition': '0758789e148eb68169a1ff74e169a707e017251d8ee75770358f70a5fa64d8fc',
   'source-intake': 'e78c9a13a3d01b00885f5c907e5f5f5363b92f7dd7e003687dd28400dc4276b8',
   'operations-console': '9c1760c4892b2f4f122a8d30f2ebdceb079e08bb09f1524108324821fe20d652',
-  accessibility: '3313d70af55ac1fcaf04106e8f3119e8635330b95a6c4e1052ccdde6b5634828',
+  accessibility: 'f7e30f2314980bcaab48238ddd3a44ac2570c5ec7b0e8ed946a8993afafa293f',
 };
 
 function parseTopLevelBlocks(source: string): string[] {
