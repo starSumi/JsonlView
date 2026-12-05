@@ -173,6 +173,7 @@ beforeEach(() => {
   document.body.dataset.startupId = 'app-column-projection';
   delete document.body.dataset.sessionNavigation;
   delete document.body.dataset.nativeDocumentActivation;
+  delete document.body.dataset.studioReaderGeneration;
   delete document.body.dataset.waterfallPreference;
   Object.assign(document, { activeElement: undefined, visibilityState: undefined, hidden: false });
 });
@@ -1179,6 +1180,43 @@ describe('App column presentation and projection boundary', () => {
       epoch: undefined, requestId: '', payload: { ...nativeActivation, viewId, revision } } }));
     commit();
   };
+
+  it('reveals the native reader on reselection and ignores delayed attachment receipts', () => {
+    document.body.dataset.nativeDocumentActivation = JSON.stringify(nativeActivation);
+    document.body.dataset.studioReaderGeneration = 'a'.repeat(32);
+    boot();
+    const attached: StudioReaderAttached = { type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
+      generation: document.body.dataset.studioReaderGeneration, attachmentId: '00000000-0000-4000-8000-000000000126',
+      navigationRevision: 1, source: { documentId: 'doc', generation: 'g1', uri: summary.snapshot.uri, pageSize: 20 } };
+    const send = (data: unknown) => { browser.dispatchEvent(new MessageEvent('message', { data })); commit(); };
+    const nativeReader = () => elementByClassName('app-shell')!.props;
+    const retired = { type: 'STUDIO_READER_RETIRED', protocolVersion: 1, generation: attached.generation,
+      attachmentId: attached.attachmentId, navigationRevision: attached.navigationRevision, reason: 'unavailable' };
+
+    send(attached);
+    expect(nativeReader()).toMatchObject({ hidden: true, inert: true });
+    activateNative(1);
+    activateNative(2, 'bd640cbd-7fd7-4d68-83d7-c434572eb772');
+    expect(nativeReader()).toMatchObject({ hidden: true, inert: true });
+
+    activateNative(2);
+    expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
+    expect(props(AppShell)).toMatchObject({ activeDrawer: 'none', workspace: { active: 'document' } });
+    send(attached);
+    expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
+
+    const inFlight = { attachmentId: '00000000-0000-4000-8000-000000000127', navigationRevision: 2 };
+    send({ ...retired, ...inFlight });
+    send({ ...attached, ...inFlight });
+    expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
+
+    send({ ...attached, attachmentId: '00000000-0000-4000-8000-000000000128', navigationRevision: 3 });
+    send(retired);
+    activateNative(2);
+    expect(nativeReader()).toMatchObject({ hidden: true, inert: true });
+    activateNative(3);
+    expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
+  });
 
   it.each(['sessions', 'empty', 'new-view', 'new-revision'] as const)('paints Document with the left pane closed for a fresh native open over restored %s tabs', restored => {
     const seed = { ...nativeActivation, revision: restored === 'new-revision' ? 2 : 1 };
@@ -3074,6 +3112,15 @@ describe('App column presentation and projection boundary', () => {
     const reply = { version: 1, type: 'page', revision: firstPageRequest.payload.revision, enabled: true, sources: [source], rows: [row] } as const;
     deliver('SESSIONS_RESULT', reply, firstPageRequest);
     expect(sessionDrawer()).toMatchObject({ catalogState: 'known', sources: [source], rows: [row] });
+    const selected = { sourceId: row.sourceId, generation: row.generation, nativeId: row.nativeId };
+    sessionDrawer().onAction({ type: 'open', selected }); commit();
+    const openRequest = last('SESSIONS_REQUEST');
+    expect(openRequest.payload).toMatchObject({ type: 'open', selected });
+    expect(sessionDrawer()).toMatchObject({ busy: false, catalogState: 'known', sources: [source], rows: [row] });
+    deliver('SESSIONS_RESULT', { version: 1, type: 'done', revision: reply.revision, outcome: 'accepted' }, openRequest);
+    expect(sessionDrawer()).toMatchObject({ busy: false, catalogState: 'known', sources: [source], rows: [row] });
+    expect(props(AppShell).activeDrawer).toBe('sessions');
+    expect(catalogRequests()).toEqual([firstPageRequest]);
     deliverBroadcast('SESSIONS_CHANGED', { version: 1 });
     expect(sessionDrawer()).toMatchObject({ catalogState: 'loading', sources: [], rows: [] });
     deliver('SESSIONS_RESULT', reply, firstPageRequest);

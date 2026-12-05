@@ -128,6 +128,7 @@ export interface DocumentControllerHooks {
   /** Explicit material actions; Host authorization and admission stay Host-owned. */
   onMaterialRequest?: (request: MaterialWireRequest, signal: AbortSignal, isCurrent: () => boolean) => Promise<MaterialWireReply>;
   onMaterialDelivered?: (reply: MaterialWireReply) => Promise<void> | void;
+  getSessionsOpenActivationRevision?: () => number;
   onSessionsRequest?: (request: StudioSessionsRequest, signal: AbortSignal, isCurrent: () => boolean) => Promise<StudioSessionsReply>;
   onStudioMcpRequest?: (request: StudioMcpRequest, signal: AbortSignal, isCurrent: () => boolean) => Promise<StudioMcpReply>;
   /** Explicit read-only projection, bound to this document and request signal. */
@@ -381,6 +382,8 @@ export class DocumentController {
           this.sessionsRequestIds.add(request.requestId);
           const sessionSignal = signal;
           const current = (): boolean => !this.disposed && !sessionSignal.aborted && this.isCurrentIdentity(acceptedIdentity);
+          const activationRevision = request.payload.type === 'open' ? this.hooks.getSessionsOpenActivationRevision?.() : undefined;
+          const activationCurrent = () => activationRevision === undefined || this.hooks.getSessionsOpenActivationRevision?.() === activationRevision;
           if (request.payload.type === 'open' && this.sessionsAuthorityPending()) {
             await this.flushSessionsAuthority();
             if (!current()) return;
@@ -389,8 +392,14 @@ export class DocumentController {
               return;
             }
           }
-          const reply = await this.hooks.onSessionsRequest?.(request.payload, sessionSignal, current);
+          const reply = activationCurrent()
+            ? await this.hooks.onSessionsRequest?.(request.payload, sessionSignal, () => current() && activationCurrent())
+            : undefined;
           if (!current()) return;
+          if (!activationCurrent()) {
+            await this.postIfCurrent(request, acceptedIdentity, 'SESSIONS_RESULT', { version: 1, revision: request.payload.revision, type: 'done', outcome: 'stale' });
+            return;
+          }
           if (reply === undefined || !isStudioSessionsReply(reply) || reply.revision !== request.payload.revision) {
             await this.postError(request, acceptedIdentity, 'SESSIONS_UNAVAILABLE', 'Sessions are unavailable in this editor.', true);
             return;
@@ -810,6 +819,13 @@ export class DocumentController {
     if (this.disposed || !isCurrent()) return Promise.resolve(false);
     const identity = captureSnapshotIdentity(this.session.getSummary().snapshot);
     return this.postIfCurrent({ requestId: '' }, identity, 'OPEN_NATIVE_DOCUMENT', activation, 'broadcast');
+  }
+
+  public publishStudioDrawer(drawer: 'sessions' | 'mcp', isCurrent: () => boolean): Promise<boolean> {
+    if (this.disposed || !isCurrent()) return Promise.resolve(false);
+    const identity = captureSnapshotIdentity(this.session.getSummary().snapshot);
+    const type = drawer === 'mcp' ? 'OPEN_STUDIO_MCP' : 'OPEN_EMBEDDED_SESSIONS';
+    return this.postIfCurrent({ requestId: '' }, identity, type, { version: 1 }, 'broadcast');
   }
 
   /** Same target panel and document identity as the following physical reveal. */

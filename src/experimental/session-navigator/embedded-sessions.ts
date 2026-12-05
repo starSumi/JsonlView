@@ -85,7 +85,8 @@ export class EmbeddedSessions {
   }
   public async handle(viewId: string, request: StudioSessionsRequest, signal: AbortSignal, isCurrent: () => boolean,
     prepareOpen?: () => EmbeddedSessionsPort['open'],
-    onPageCommitted?: (current: () => boolean) => OnCatalogPageCommitted): Promise<StudioSessionsReply> {
+    onPageCommitted?: (current: () => boolean) => OnCatalogPageCommitted,
+    allowVisiblePanelOpen = false): Promise<StudioSessionsReply> {
     const done = (outcome: Extract<StudioSessionsReply, { type: 'done' }>['outcome']): StudioSessionsReply => ({ version: 1, revision: request.revision, type: 'done', outcome });
     const view = this.#views.get(viewId);
     if (view === undefined || this.port.isDisposed() || signal.aborted || !isCurrent()) return done('cancelled');
@@ -96,8 +97,9 @@ export class EmbeddedSessions {
       this.port.attentionChanged(viewId);
       return done('accepted');
     }
+    const canRunWhileUnfocused = request.type === 'list' || (request.type === 'open' && allowVisiblePanelOpen);
     const current = (): boolean => !this.port.isDisposed() && !signal.aborted && isCurrent()
-      && this.#views.get(viewId) === view && view.active && view.visible && view.declaration?.active === true
+      && this.#views.get(viewId) === view && (view.active || canRunWhileUnfocused) && view.visible && view.declaration?.active === true
       && view.declaration.revision === request.revision && (request.type === 'list'
         ? view.declaration.scope.provider === request.scope.provider && view.declaration.scope.sort === request.scope.sort
         : sameScope(view.declaration.scope, request.scope));

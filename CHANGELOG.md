@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Reload the Agent Sessions list from the Sessions workbench overview.
+- Restore the native document when its editor is selected again, and finish
+  refreshing the Sessions list even when a session is opening.
 - Keep the current rows visible while rebuilding an appended JSONL file, until
   the refreshed rows are ready.
 - Keep the table viewport in place when opening, switching, or closing record
