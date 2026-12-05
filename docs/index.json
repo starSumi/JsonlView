@@ -1943,8 +1943,8 @@
       "revisit": "when Studio ownership, attachment bounds, visibility recovery or explicit operation targets change",
       "rollback": "revert the persistent Studio integration to the preceding C14 native/embedded reader behavior without migrating files, source grants, settings or metadata",
       "summary": "ADR-093: Persistent Studio and Reader Attachments",
-      "bytes": 28009,
-      "sha256": "27d0ddaf7ce769e732f923081d3343329d79b8f02cf7b6501db72fda3772d656"
+      "bytes": 28479,
+      "sha256": "10e5bfc77c298f45f5432e17cf310e03b45be417d3fc3f46b1d29650ec6d25b3"
     },
     {
       "id": "094-bounded-query-and-operations-workbenches",

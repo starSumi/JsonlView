@@ -99,13 +99,13 @@ async function openRealDocument(resource: vscode.Uri, signal: AbortSignal): Prom
   documents.push(document);
   return document;
 }
-function attachedFor(target: SourceTarget): StudioReaderAttached | undefined {
+function attachedFor(target: SourceTarget, afterRevision = 0): StudioReaderAttached | undefined {
   return outputs.find((value): value is StudioReaderAttached => isStudioReaderEnvelope(value)
-    && value.type === 'STUDIO_READER_ATTACHED' && value.source.uri === target.uri.toString());
+    && value.type === 'STUDIO_READER_ATTACHED' && value.navigationRevision > afterRevision && value.source.uri === target.uri.toString());
 }
-async function waitAttached(target: SourceTarget): Promise<StudioReaderAttached> {
-  await vi.waitFor(() => expect(attachedFor(target)).toBeDefined());
-  return attachedFor(target)!;
+async function waitAttached(target: SourceTarget, afterRevision?: number): Promise<StudioReaderAttached> {
+  await vi.waitFor(() => expect(attachedFor(target, afterRevision)).toBeDefined());
+  return attachedFor(target, afterRevision)!;
 }
 function outbound(address: StudioReaderAddress, payload: WebviewRequest) {
   return { generation: address.generation, attachmentId: address.attachmentId, navigationRevision: address.navigationRevision,
@@ -150,8 +150,8 @@ function connect(attached: StudioReaderAttached): Peer {
   peers.set(attached.attachmentId, peer);
   return peer;
 }
-async function readyForRender(target: SourceTarget) {
-  const attached = await waitAttached(target);
+async function readyForRender(target: SourceTarget, afterRevision?: number) {
+  const attached = await waitAttached(target, afterRevision);
   const peer = connect(attached);
   peer.ready();
   await vi.waitFor(() => expect(peer.reveal.target).toBeDefined());
@@ -159,9 +159,9 @@ async function readyForRender(target: SourceTarget) {
   expect(page).toMatchObject({ type: 'ROWS', payload: { rows: [expect.objectContaining({ ref: expect.objectContaining({ ordinal: '0' }) })] } });
   return { attached, peer };
 }
-async function accept(target: SourceTarget) {
+async function accept(target: SourceTarget, afterRevision?: number) {
   const result = coordinator.open(target);
-  const { attached, peer } = await readyForRender(target);
+  const { attached, peer } = await readyForRender(target, afterRevision);
   peer.render();
   await expect(result).resolves.toMatchObject({ kind: 'session-reveal', outcome: 'shown', anchorOrdinal: '0' });
   await peer.drain();
@@ -484,6 +484,27 @@ describe('Studio reader attachment owner', () => {
     expect(documents[0]!.dispose).toHaveBeenCalledTimes(1);
     await expect(coordinator.open(await source('B'))).resolves.toBeUndefined();
     expect(factory).toHaveBeenCalledTimes(1);
+  });
+
+  it('retires an accepted reader and cancels a pending reader on native reselection while allowing another open', async () => {
+    const target = await source('native-reselection');
+    const first = await accept(target);
+    coordinator.returnToNativeDocument();
+    expect(coordinator.captureConfirmedSession()).toBeUndefined();
+    expect(documents[0]!.dispose).toHaveBeenCalledOnce();
+
+    const next = await source('pending-reselection');
+    const opening = coordinator.open(next);
+    const pending = await readyForRender(next);
+    coordinator.returnToNativeDocument();
+    pending.peer.render();
+    await pending.peer.drain();
+    await expect(opening).resolves.toBeUndefined();
+    expect(documents[1]!.dispose).toHaveBeenCalledOnce();
+
+    const reopened = await accept(target, pending.attached.navigationRevision);
+    expect(reopened.attached.navigationRevision).toBeGreaterThan(pending.attached.navigationRevision);
+    expect(reopened.attached.attachmentId).not.toBe(first.attached.attachmentId);
   });
 
   it('suspends accepted work while hidden and reuses the same accepted source after visibility returns', async () => {
