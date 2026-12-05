@@ -1,8 +1,48 @@
 import React from 'react';
-import { sameStudioReaderAddress, type StudioReaderAttached } from '@shared/contracts/studio-reader';
+import { isStudioReaderEnvelope, sameStudioReaderAddress, type StudioReaderAttached } from '@shared/contracts/studio-reader';
 import type { StudioReaderTool, StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import type { StudioWorkspaceRoute } from './studio-workspace-state';
 import { OperationsNavigation, type OperationsTab } from '@features/operations-console';
+
+export function useEmbeddedStudioReader(attachmentGeneration: string | undefined, onShow: () => void) {
+  const [attachedSession, setAttachedSession] = React.useState<StudioReaderAttached>();
+  const attachedAddress = React.useRef<StudioReaderAttached | undefined>(undefined);
+  const attachedRevision = React.useRef(0);
+  const attachedQuery = React.useRef<(() => void) | undefined>(undefined);
+  const openAttachedQuery = React.useCallback(() => {
+    if (attachedAddress.current === undefined) return false;
+    attachedQuery.current?.();
+    return true;
+  }, []);
+  const registerAttachedQuery = React.useCallback((open: () => void) => {
+    attachedQuery.current = open;
+    return () => {
+      if (attachedQuery.current === open) attachedQuery.current = undefined;
+    };
+  }, []);
+  const showAttachedSession = React.useEffectEvent(onShow);
+
+  React.useEffect(() => {
+    if (attachmentGeneration === undefined) return;
+    const receive = ({ data }: MessageEvent<unknown>): void => {
+      if (!isStudioReaderEnvelope(data) || data.generation !== attachmentGeneration) return;
+      if (data.type === 'STUDIO_READER_ATTACHED' && data.navigationRevision > attachedRevision.current) {
+        attachedRevision.current = data.navigationRevision;
+        attachedAddress.current = data;
+        setAttachedSession(data);
+        showAttachedSession();
+      } else if (data.type === 'STUDIO_READER_RETIRED' && attachedAddress.current && sameStudioReaderAddress(attachedAddress.current, data)) {
+        attachedRevision.current = Math.max(attachedRevision.current, data.navigationRevision);
+        attachedAddress.current = undefined;
+        setAttachedSession(undefined);
+      }
+    };
+    window.addEventListener('message', receive);
+    return () => window.removeEventListener('message', receive);
+  }, [attachmentGeneration]);
+
+  return { attachedSession, attachedAddress, openAttachedQuery, registerAttachedQuery };
+}
 
 interface ToolHost { readonly owner: StudioReaderAttached; readonly node: HTMLDivElement }
 

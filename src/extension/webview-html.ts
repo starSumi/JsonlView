@@ -21,6 +21,7 @@ export function getWebviewHtml(
   navigation?: StudioNavigationBootstrap,
   nativeActivation?: import('@shared/contracts/native-document-navigation').NativeDocumentActivation,
   waterfallPreference?: import('@shared/contracts/waterfall-preference').WaterfallPreferenceSnapshot,
+  readerGeneration?: string,
 ): string {
   const nonce = randomBytes(18).toString('base64url');
   const scriptUri = webview.asWebviewUri(extensionUri.with({
@@ -45,6 +46,7 @@ export function getWebviewHtml(
   data-startup-id="${escapeAttribute(startupId)}"
   ${waterfallPreference === undefined ? '' : `data-waterfall-preference="${escapeAttribute(JSON.stringify(waterfallPreference))}"`}
   ${nativeActivation === undefined ? '' : `data-native-document-activation="${escapeAttribute(JSON.stringify(nativeActivation))}"`}
+  ${readerGeneration === undefined ? '' : `data-studio-reader-generation="${escapeAttribute(readerGeneration)}"`}
   data-runtime-identity="${escapeAttribute(JSON.stringify(runtimeIdentity))}"
   ${snapshot.epoch === undefined ? '' : `data-epoch="${String(snapshot.epoch)}"`}
   data-uri="${escapeAttribute(snapshot.uri)}"

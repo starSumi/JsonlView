@@ -193,6 +193,7 @@ export class SessionNavigatorService implements vscode.Disposable {
   #probeTimer: NodeJS.Timeout | undefined;
   #disposed = false;
   #revealSequence = 0;
+  readonly #panelRevealOrder = new Map<string, { arrival: number; accepted: number }>();
   #openArrival = 0;
   #acceptedOpenArrival = 0;
   #opening: Promise<NavigatorBridgeResult> | undefined;
@@ -249,16 +250,28 @@ export class SessionNavigatorService implements vscode.Disposable {
 
   public handleEmbeddedSessions(viewId: string, request: StudioSessionsRequest, signal: AbortSignal, isCurrent: () => boolean,
     openValidatedTarget?: SessionNavigatorValidatedTargetOpener,
-    onPageCommitted?: (current: () => boolean) => OnCatalogPageCommitted): Promise<StudioSessionsReply> {
+    onPageCommitted?: (current: () => boolean) => OnCatalogPageCommitted,
+    openOrder: 'panel' | 'shared' = 'shared'): Promise<StudioSessionsReply> {
     return this.embeddedSessions.handle(viewId, request, signal, isCurrent, () => {
+      if (openOrder === 'panel') {
+        const order = this.#panelRevealOrder.get(viewId) ?? { arrival: 0, accepted: 0 };
+        this.#panelRevealOrder.set(viewId, order);
+        const arrival = ++order.arrival;
+        return async (entity, current, openSignal, presentation) => {
+          if (!current() || arrival < order.accepted) return 'stale';
+          order.accepted = arrival;
+          const isLatest = () => this.#panelRevealOrder.get(viewId) === order && order.accepted === arrival;
+          return (await this.revealSelected({ entity }, current, openSignal, presentation, undefined, openValidatedTarget, isLatest))?.outcome;
+        };
+      }
       const arrival = ++this.#openArrival;
       return async (entity, current, openSignal, presentation) => {
         if (!current() || arrival < this.#acceptedOpenArrival) return 'stale';
         this.#acceptedOpenArrival = arrival;
         const sequence = ++this.#revealSequence;
-        return (await this.revealSelected({ entity }, current, openSignal, presentation, undefined, openValidatedTarget, sequence))?.outcome;
+        return (await this.revealSelected({ entity }, current, openSignal, presentation, undefined, openValidatedTarget, () => sequence === this.#revealSequence))?.outcome;
       };
-    }, onPageCommitted);
+    }, onPageCommitted, openOrder === 'panel' && openValidatedTarget !== undefined);
   }
 
   /** Shared SPA command surface for collection and source/session context actions. */
@@ -727,6 +740,7 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   public detachEmbeddedPanel(viewId: string): void {
+    this.#panelRevealOrder.delete(viewId);
     this.setStudioIntakeOwner(viewId);
     this.embeddedSessions.detach(viewId);
   }
@@ -1238,14 +1252,14 @@ export class SessionNavigatorService implements vscode.Disposable {
     openValidatedTarget?: SessionNavigatorValidatedTargetOpener): Promise<RevealOpenResult | undefined> {
     this.#acceptedOpenArrival = ++this.#openArrival;
     const sequence = ++this.#revealSequence;
-    return this.revealSelected(node, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
+    return this.revealSelected(node, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, () => sequence === this.#revealSequence);
   }
   private async revealSelected(node: EntitySelection, actionCurrent: () => boolean, signal: AbortSignal,
     presentation: StudioNavigationPresentation | undefined, additionalGrant: (() => boolean) | undefined,
-    openValidatedTarget: SessionNavigatorValidatedTargetOpener | undefined, sequence: number): Promise<RevealOpenResult | undefined> {
+    openValidatedTarget: SessionNavigatorValidatedTargetOpener | undefined, isLatest: () => boolean): Promise<RevealOpenResult | undefined> {
     this.#revealRegistry.retireUnauthorized('superseded');
     let dispatched = false;
-    const currentIntent = (): boolean => sequence === this.#revealSequence && !this.#disposed && this.isEnabled() && additionalGrant?.() !== false
+    const currentIntent = (): boolean => isLatest() && !this.#disposed && this.isEnabled() && additionalGrant?.() !== false
       && (dispatched || (!signal.aborted && actionCurrent()));
     if (!currentIntent()) return;
     const store = await this.ensureStore();
@@ -1320,7 +1334,7 @@ export class SessionNavigatorService implements vscode.Disposable {
         if (transferred || !isCurrentAndAuthorized()) return undefined;
         transferred = true;
         let alive = true;
-        return { isCurrentAndAuthorized: () => alive && sequence === this.#revealSequence && isAuthorized() && catalogCurrent(), dispose: () => { alive = false; } };
+        return { isCurrentAndAuthorized: () => alive && isLatest() && isAuthorized() && catalogCurrent(), dispose: () => { alive = false; } };
       };
       if (!isCurrentAndAuthorized()) return;
       try {

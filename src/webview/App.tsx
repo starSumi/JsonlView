@@ -1,15 +1,10 @@
+import { StudioReader } from './features/studio-reader/StudioReader';
+import { useEmbeddedStudioReader, useStudioReaderTools } from './features/app-shell/use-studio-reader-tools';
 import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { useStudioInspectorActions, type StudioInspectorPresentation, type StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import { StudioReaderToolsSurface } from '@features/studio-reader/StudioReaderToolsSurface';
 import { currentQueryWorkbenchOwner, useQueryWorkbenchDraft, useReaderOperations } from '@features/app-shell';
 import { queryDraftOwnerProps, type QueryDraftOwner, type RecordQueryControlsProps } from '@features/record-query';
-import {
-  Activity,
-  BarChart3,
-  Braces,
-  CircleAlert,
-  Table2,
-} from 'lucide-react';
 import type {
   InsightDimension,
   InsightScope,
@@ -86,7 +81,6 @@ import {
   workspaceReducer,
   type PersistedWorkspaceState,
   type RequestKind,
-  type WorkspaceTab,
   type WorkspaceState,
 } from './state';
 
@@ -100,22 +94,10 @@ import {
   MIN_DETAIL_WIDTH,
 } from '@features/detail-splitter';
 import { useDetailSplitter } from '@features/detail-splitter';
-import { WorkspaceSurface } from '@features/workspace/WorkspaceSurface';
+import { WorkspaceSurface, workspaceViewTabs } from '@features/workspace/WorkspaceSurface';
 import { useWorkspaceColumns } from '@features/workspace/use-workspace-columns';
 import { RecordLineageUiController, type LineageLookupState } from '@features/record-lineage/controller';
 import { useLineageNavigation, type LineageNavigation } from '@features/record-lineage/use-lineage-navigation';
-
-const tabs: Array<{
-  id: WorkspaceTab;
-  label: string;
-  icon: React.ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
-}> = [
-  { id: 'table', label: 'Table', icon: Table2 },
-  { id: 'timeline', label: 'Timeline', icon: Activity },
-  { id: 'schema', label: 'Schema', icon: Braces },
-  { id: 'problems', label: 'Problems', icon: CircleAlert },
-  { id: 'insights', label: 'Insights', icon: BarChart3 },
-];
 
 const filterOperators: Array<{ value: RowFilterOperator; label: string; needsValue: boolean }> = [
   { value: 'contains', label: 'contains', needsValue: true },
@@ -165,6 +147,13 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [pageInput, setPageInputState] = React.useState('1');
   const [previewStatus, setPreviewStatus] = React.useState<TemporaryPreviewStatus>();
   const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset, readerRuntime === undefined);
+  const { attachedSession, attachedAddress, openAttachedQuery, registerAttachedQuery } = useEmbeddedStudioReader(
+    readerRuntime === undefined ? document.body.dataset.studioReaderGeneration : undefined,
+    () => {
+      if (studioWorkspace.active !== 'document' && activeAppDrawer === 'sessions') studioWorkspace.showDocument();
+    },
+  );
+  const attachedTools = useStudioReaderTools(attachedSession, attachedAddress, true, studioWorkspace.active, studioWorkspace.activate);
   const readerActive = readerDataEnabled && (readerRuntime !== undefined || studioWorkspace.active !== 'operations');
   readerActiveRef.current = readerActive;
   const detailActive = readerActive && (studioInspector?.recordVisible ?? true);
@@ -229,7 +218,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [workspaceWidth, setWorkspaceWidth] = React.useState(window.innerWidth);
   const drawerId = DETAIL_DRAWER_ID;
   const workspaceTabs = useManualTabs({
-    ids: tabs.map((tab) => tab.id),
+    ids: workspaceViewTabs.map((tab) => tab.id),
     activeId: state.activeTab,
     onActivate: (tab) => {
       if (tab !== 'table') queryController.pauseFollowing();
@@ -902,7 +891,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     state.summary]);
 
   // Query consumes its own scoped Escape; focus in reader detail still closes detail.
-  useDetailEscape(stateRef, closeDetail, !studioWorkspace.documentVisible || Boolean(studioInspector));
+  useDetailEscape(stateRef, closeDetail, !studioWorkspace.documentVisible || Boolean(studioInspector) || attachedSession !== undefined);
 
   const summary = state.summary;
   const profileOptions = profileOptionList(summary?.profileId, summary?.profileSuggestions ?? []);
@@ -1168,6 +1157,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   }) : null;
 
   const openQueryStudio = useCallback((): void => {
+    if (openAttachedQuery()) return;
     studioWorkspace.activate('query');
     if (queryStudioOpen) return;
     studioRestoreFocusRef.current = true;
@@ -1181,7 +1171,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     setQueryStudioMaximized(false);
     setQueryStudioPinned(false);
     setQueryStudioOpen(true);
-  }, [queryStudioOpen, state.activeTab, studioWorkspace.activate]);
+  }, [openAttachedQuery, queryStudioOpen, state.activeTab, studioWorkspace.activate]);
   useEffect(() => runtime.navigation?.registerQuery?.(openQueryStudio), [runtime, openQueryStudio]);
   const closeQueryStudio = useCallback((restoreFocus = true): void => {
     studioRestoreFocusRef.current = restoreFocus;
@@ -1291,10 +1281,11 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       diagnostics={<StudioReaderDiagnostics phase={state.phase} error={state.error} status={diagnosticActionStatus} onDiagnose={diagnoseError} />}
       operations={operations.content} />
     <AppShell readerOnly={readerRuntime !== undefined} activeDrawer={activeAppDrawer} initialLeftPaneWidth={studioLeftPaneWidth} leftPaneWidthRevision={leftPaneWidthRevision} onLeftPaneWidthChange={setStudioLeftPaneWidth}
-      workspace={studioWorkspace} workspaceContexts={{ ...effectiveStudio.contexts, operations: operations.navigation }} workspacePages={{ ...effectiveStudio.pages, history: effectiveStudio.drawers?.history,
-        import: <StudioDrawers drawer="import" studio={effectiveStudio} onOpenNativeNavigator={openNavigator} />, mcp: effectiveStudio.mcpDiagnostics,
-        diagnostics: <StudioReaderDiagnostics phase={state.phase} error={state.error} status={diagnosticActionStatus} onDiagnose={diagnoseError} />, operations: operations.content }}
-      onOpenOperationsConfiguration={operations.openConfiguration}
+      workspace={studioWorkspace} workspaceContexts={{ ...effectiveStudio.contexts, operations: attachedSession ? attachedTools.operationsNavigation : operations.navigation }} workspacePages={{ ...effectiveStudio.pages, history: effectiveStudio.drawers?.history,
+        import: <StudioDrawers drawer="import" studio={effectiveStudio} onOpenNativeNavigator={openNavigator} />, mcp: attachedSession ? attachedTools.mcp : effectiveStudio.mcpDiagnostics,
+        diagnostics: attachedSession ? attachedTools.diagnostics : <StudioReaderDiagnostics phase={state.phase} error={state.error} status={diagnosticActionStatus} onDiagnose={diagnoseError} />,
+        operations: attachedSession ? attachedTools.operations : operations.content }}
+      onOpenOperationsConfiguration={attachedSession ? attachedTools.openOperationsConfiguration : operations.openConfiguration}
       sessionsOverview={<StudioSessionsOverview sessions={effectiveStudio.sessions} onShowSessions={studioWorkspace.showSessions} />}
       onToggleDrawer={queryShell.toggleStudioDrawer}
       onCloseDrawer={() => setActiveAppDrawer('none')}
@@ -1324,7 +1315,11 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       drawerContent={activeAppDrawer === 'none' ? null : activeAppDrawer === 'operations' ? operations.navigation : <StudioDrawers drawer={activeAppDrawer} studio={effectiveStudio}
         onOpenNativeNavigator={openNavigator}
         diagnostics={<StudioReaderDiagnostics phase={state.phase} error={state.error} status={diagnosticActionStatus} onDiagnose={diagnoseError} />} />}>
-    <div className="app-shell">
+    {attachedSession && <StudioReader key={attachedSession.attachmentId} attached={attachedSession}
+      postMessage={message => vscode.postMessage(message)} onToggleSessions={navigatorProps.onToggleSessions}
+      sessionsVisible={activeAppDrawer === 'sessions'} leftPaneControls="studio-drawer"
+      active dataActive={studioWorkspace.documentVisible} tools={attachedTools.presentation} registerQuery={registerAttachedQuery} />}
+    <div className="app-shell" hidden={attachedSession !== undefined} inert={attachedSession !== undefined}>
       <AppWorkspaceHeader
         summary={summary}
         phase={state.invalidationReason === 'append' ? 'snapshot' : state.phase}
@@ -1334,7 +1329,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         headerStatus={{ ...navigatorProps, ...detailRails.headerProps, ...readerRuntime?.navigation, shellLayoutControls: !studioInspector }}
         tabs={
           <nav {...workspaceTabs.tabListProps} className="workspace-tabs jv-scroll-hover" aria-label="Workspace views">
-            {tabs.map(({ id, label, icon: Icon }) => {
+            {workspaceViewTabs.map(({ id, label, icon: Icon }) => {
               const count = id === 'timeline' ? timelineRows.length : id === 'problems' ? problemEntries.length : undefined;
               return (
                 <button type="button" className={state.activeTab === id ? 'is-active' : ''}

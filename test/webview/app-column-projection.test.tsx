@@ -3074,6 +3074,15 @@ describe('App column presentation and projection boundary', () => {
     const reply = { version: 1, type: 'page', revision: firstPageRequest.payload.revision, enabled: true, sources: [source], rows: [row] } as const;
     deliver('SESSIONS_RESULT', reply, firstPageRequest);
     expect(sessionDrawer()).toMatchObject({ catalogState: 'known', sources: [source], rows: [row] });
+    const selected = { sourceId: row.sourceId, generation: row.generation, nativeId: row.nativeId };
+    sessionDrawer().onAction({ type: 'open', selected }); commit();
+    const openRequest = last('SESSIONS_REQUEST');
+    expect(openRequest.payload).toMatchObject({ type: 'open', selected });
+    expect(sessionDrawer()).toMatchObject({ busy: false, catalogState: 'known', sources: [source], rows: [row] });
+    deliver('SESSIONS_RESULT', { version: 1, type: 'done', revision: reply.revision, outcome: 'accepted' }, openRequest);
+    expect(sessionDrawer()).toMatchObject({ busy: false, catalogState: 'known', sources: [source], rows: [row] });
+    expect(props(AppShell).activeDrawer).toBe('sessions');
+    expect(catalogRequests()).toEqual([firstPageRequest]);
     deliverBroadcast('SESSIONS_CHANGED', { version: 1 });
     expect(sessionDrawer()).toMatchObject({ catalogState: 'loading', sources: [], rows: [] });
     deliver('SESSIONS_RESULT', reply, firstPageRequest);

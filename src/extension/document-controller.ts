@@ -812,6 +812,13 @@ export class DocumentController {
     return this.postIfCurrent({ requestId: '' }, identity, 'OPEN_NATIVE_DOCUMENT', activation, 'broadcast');
   }
 
+  public publishStudioDrawer(drawer: 'sessions' | 'mcp', isCurrent: () => boolean): Promise<boolean> {
+    if (this.disposed || !isCurrent()) return Promise.resolve(false);
+    const identity = captureSnapshotIdentity(this.session.getSummary().snapshot);
+    const type = drawer === 'mcp' ? 'OPEN_STUDIO_MCP' : 'OPEN_EMBEDDED_SESSIONS';
+    return this.postIfCurrent({ requestId: '' }, identity, type, { version: 1 }, 'broadcast');
+  }
+
   /** Same target panel and document identity as the following physical reveal. */
   public async publishSessionsNavigation(presentation: StudioSessionsNavigationPresentation, isCurrent: () => boolean, intentId?: string): Promise<boolean> {
     if (this.disposed || !isCurrent()) return false;

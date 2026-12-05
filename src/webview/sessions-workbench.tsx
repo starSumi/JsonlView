@@ -1096,6 +1096,11 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
     sourceGrant: sourceGrant?.grant, sourceGrantOperationId: sourceGrant?.operationId, onSourceGrantDismiss: cancelSourceGrant,
     onPreviewOpen: previewOpen, onPreviewSaveAs: previewSaveAs, onPreviewAddAsSource: previewAddAsSource, onPreviewFileInto: previewFileInto,
     onScope: onSessionsScope, onAction, onNext, onPrevious, onChildren, onRoot,
+    onRefreshList: () => {
+      const current = latest.current;
+      setBusy(true);
+      list(current.scope, current.cursors.at(-1), current.parent, revision.current);
+    },
     onSourceInfo: selection => {
       if (!latest.current.enabled || !findSourceInfo(latest.current.sources, selection)) return;
       setSourceInfoSelection(selection);

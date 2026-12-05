@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reload the Agent Sessions list from the Sessions workbench overview.
 - Keep the current rows visible while rebuilding an appended JSONL file, until
   the refreshed rows are ready.
 - Keep the table viewport in place when opening, switching, or closing record

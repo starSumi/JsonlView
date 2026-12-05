@@ -10,7 +10,7 @@ const sourceHashes: Record<(typeof modules)[number], string> = {
   base: 'a13a976e32f7451279e752feab48ad138304d1c830c02b16acc3136a4497ca53',
   layout: '3d599129bd287fd2640595a3739dd974ed17c494cf35fbc3a64dac74dcfbee22',
   // Shared compact tree, row-end action states and container-aware left splitter belong to app-shell (ADR-092).
-  'app-shell': '352202489ea9c63866a8f388b328850d3e10ea851161b8a86c341b47f9bcc1cf',
+  'app-shell': '4bf7915da1a9a41bb1275bf486d50b4cef4b83c239114fe6b306db230334b0b3',
   // Native overlays start at their body grid row without a second tab inset; cascade and theme tokens stay owned here.
   'studio-workspaces': 'e7fd839a3e98e0d2bad4945aef9db473f74acbeeaaef915ca2251de18ca91e70',
   'collection-rows': '88ead7d59c2a5d030d9ab9e9a01da6773bae0987c17712240b0a41d3ff0daa9c',
