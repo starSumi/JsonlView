@@ -176,6 +176,7 @@ export class SessionNavigatorService implements vscode.Disposable {
   #probeTimer: NodeJS.Timeout | undefined;
   #disposed = false;
   #revealSequence = 0;
+  readonly #panelRevealOrder = new Map<string, { arrival: number; accepted: number }>();
   #openArrival = 0;
   #acceptedOpenArrival = 0;
   #opening: Promise<NavigatorBridgeResult> | undefined;
@@ -232,8 +233,22 @@ export class SessionNavigatorService implements vscode.Disposable {
 
   public handleEmbeddedSessions(viewId: string, request: StudioSessionsRequest, signal: AbortSignal, isCurrent: () => boolean,
     openValidatedTarget?: SessionNavigatorValidatedTargetOpener,
-    onPageCommitted?: (current: () => boolean) => OnCatalogPageCommitted): Promise<StudioSessionsReply> {
+    onPageCommitted?: (current: () => boolean) => OnCatalogPageCommitted,
+    openOrder: 'panel' | 'shared' = 'shared'): Promise<StudioSessionsReply> {
     return this.embeddedSessions.handle(viewId, request, signal, isCurrent, () => {
+      if (openOrder === 'panel') {
+        const order = this.#panelRevealOrder.get(viewId) ?? { arrival: 0, accepted: 0 };
+        this.#panelRevealOrder.set(viewId, order);
+        const arrival = ++order.arrival;
+        return async (entity, current, openSignal, presentation) => {
+          if (!current() || arrival < order.accepted) return 'stale';
+          order.accepted = arrival;
+          const isLatest = () => this.#panelRevealOrder.get(viewId) === order && order.accepted === arrival;
+          const sequence = ++this.#revealSequence;
+          return (await this.#sessionReveal.reveal(entity, current, openSignal, presentation, undefined,
+            openValidatedTarget, sequence, isLatest))?.outcome;
+        };
+      }
       const arrival = ++this.#openArrival;
       return async (entity, current, openSignal, presentation) => {
         if (!current() || arrival < this.#acceptedOpenArrival) return 'stale';
@@ -241,7 +256,7 @@ export class SessionNavigatorService implements vscode.Disposable {
         const sequence = ++this.#revealSequence;
         return (await this.#sessionReveal.reveal(entity, current, openSignal, presentation, undefined, openValidatedTarget, sequence))?.outcome;
       };
-    }, onPageCommitted);
+    }, onPageCommitted, openOrder === 'panel' && openValidatedTarget !== undefined);
   }
 
   /** Shared SPA command surface for collection and source/session context actions. */
@@ -710,6 +725,7 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   public detachEmbeddedPanel(viewId: string): void {
+    this.#panelRevealOrder.delete(viewId);
     this.setStudioIntakeOwner(viewId);
     this.embeddedSessions.detach(viewId);
   }

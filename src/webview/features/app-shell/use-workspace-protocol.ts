@@ -27,6 +27,7 @@ export interface WorkspaceProtocolOptions {
   readonly consumedNavigationId: string | undefined;
   readonly initialNavigationPending: RefBox<boolean>;
   readonly acceptedNavigationId: (intentId: string) => void;
+  readonly onNativeActivation?: () => void;
   readonly state: RefBox<WorkspaceState>;
   readonly dispatch: Dispatch<WorkspaceAction>;
   readonly client: VsCodeMessageClient;
@@ -88,7 +89,7 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
 
   if (operations.receive(message)) return;
   if (message.type === 'OPEN_NATIVE_DOCUMENT') {
-    if (!readerIsEmbedded) studioWorkspace.receiveNativeActivation?.(message.payload);
+    if (!readerIsEmbedded && studioWorkspace.receiveNativeActivation?.(message.payload)) options.onNativeActivation?.();
     return;
   }
   if (message.type === 'OPEN_EMBEDDED_SESSIONS' && (message.payload.presentation?.section === 'document'

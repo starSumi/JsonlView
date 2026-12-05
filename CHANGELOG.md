@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Reload the Agent Sessions list from the Sessions workbench overview.
 - Apply the same scan ceilings to physical, ordinal, and sorted row queries
   and problem scans. Require decimal strings for Webview scan byte limits.
 - Pin vulnerable transitive dependencies to patched versions in the workspace lockfile.

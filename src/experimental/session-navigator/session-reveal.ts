@@ -46,11 +46,13 @@ export class SessionRevealService {
     additionalGrant: (() => boolean) | undefined,
     openValidatedTarget: SessionNavigatorValidatedTargetOpener | undefined,
     sequence: number,
+    isLatestOverride?: () => boolean,
   ): Promise<RevealOpenResult | undefined> {
     const { dependencies } = this;
+    const isLatest = isLatestOverride ?? (() => sequence === dependencies.currentSequence());
     dependencies.revealRegistry.retireUnauthorized('superseded');
     let dispatched = false;
-    const currentIntent = (): boolean => sequence === dependencies.currentSequence()
+    const currentIntent = (): boolean => isLatest()
       && !dependencies.isDisposed() && dependencies.isEnabled() && additionalGrant?.() !== false
       && (dispatched || (!signal.aborted && actionCurrent()));
     if (!currentIntent()) return;
@@ -101,7 +103,7 @@ export class SessionRevealService {
         transferred = true;
         let alive = true;
         return {
-          isCurrentAndAuthorized: () => alive && sequence === dependencies.currentSequence() && isAuthorized() && catalogCurrent(),
+          isCurrentAndAuthorized: () => alive && isLatest() && isAuthorized() && catalogCurrent(),
           dispose: () => { alive = false; },
         };
       };

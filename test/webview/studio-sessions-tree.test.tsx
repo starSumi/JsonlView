@@ -45,6 +45,17 @@ describe('compact shared Sessions tree projection', () => {
     expect(unavailable).toContain('Connect Codex');
     expect(unavailable).not.toContain(row.label);
   });
+
+  it('offers a catalog reload in the SPA overview and keeps the selected source refresh', () => {
+    const onRefreshList = vi.fn();
+    const reload = /<button[^>]*>Refresh session list<\/button>/;
+    expect(render({ sources: [source], onRefreshList }).match(reload)?.[0]).not.toContain('disabled');
+    expect(render({ onRefreshList, busy: true }).match(reload)?.[0]).toContain('disabled');
+    const scope = { provider: source.provider, sourceId: source.sourceId, sort: 'activity' } as const;
+    const selected = render({ scope, sources: [source], onRefreshList });
+    expect(selected).toContain('>Refresh source</button>');
+    expect(selected).not.toMatch(reload);
+  });
   it('offers default-home connectors without empty explicit-root placeholders or discovery choices', () => {
     const onAction = vi.fn(); const onScope = vi.fn();
     const markup = render({ onAction, onScope });

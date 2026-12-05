@@ -836,7 +836,8 @@ async function studioConsumer(sourceId: string, viewId = 'consumer-' + studioOpe
   tree.attachEmbeddedPanel(viewId, true, true);
   const declare = () => tree.handleEmbeddedSessions(viewId, { version: 1, revision, scope, type: 'attention', active: true }, signal, () => true);
   await declare();
-  return { viewId, send: (body: Record<string, unknown>) => tree.handleEmbeddedSessions(viewId, { version: 1, revision, scope, ...body } as StudioSessionsRequest, signal, () => true),
+  return { viewId, send: (body: Record<string, unknown>, openPanel?: SessionNavigatorValidatedTargetOpener) => tree.handleEmbeddedSessions(
+    viewId, { version: 1, revision, scope, ...body } as StudioSessionsRequest, signal, () => true, openPanel, undefined, openPanel === undefined ? 'shared' : 'panel'),
     redeclare: async () => { revision++; await declare(); } };
 }
 
@@ -860,6 +861,32 @@ async function loadedEntity() {
 }
 
 describe('Session Navigator host lifecycle', () => {
+  it('loads catalog pages and opens panel-local rows in visible splits without waiting for focus', async () => {
+    await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
+    await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
+    await tree.refresh();
+    const sourceId = sourceIdFor(host.roots[0]!);
+    const left = await studioConsumer(sourceId, 'left-split');
+    const right = await studioConsumer(sourceId, 'right-split');
+    tree.setEmbeddedPanelState(left.viewId, false, true);
+
+    const pages = await Promise.all([left.send({ type: 'list' }), right.send({ type: 'list' })]);
+    for (const page of pages) expect(page).toMatchObject({ type: 'page', sources: [expect.objectContaining({ sourceId })] });
+    const row = pages[0]?.type === 'page' ? pages[0].rows[0] : undefined;
+    if (row === undefined) throw new Error('Expected a SPA session row.');
+    const request = { type: 'open', selected: { sourceId, generation: row.generation, nativeId: row.nativeId } };
+    const openPanel = vi.fn<SessionNavigatorValidatedTargetOpener>().mockResolvedValue({ kind: 'session-reveal', outcome: 'shown',
+      anchorOrdinal: '0', requestId: 'split-open', documentId: 'split-document', generation: 'split-generation' });
+    expect(await left.send(request, openPanel)).toMatchObject({ type: 'done', outcome: 'shown' });
+    expect(await left.send(request)).toMatchObject({ type: 'done', outcome: 'stale' });
+    expect(await left.send({ type: 'refresh' })).toMatchObject({ type: 'done', outcome: 'stale' });
+    tree.setEmbeddedPanelState(right.viewId, false, false);
+    expect(await right.send(request, openPanel)).toMatchObject({ type: 'done', outcome: 'stale' });
+    expect(openPanel).toHaveBeenCalledOnce();
+    expect(await right.send({ type: 'list' })).toMatchObject({ type: 'done', outcome: 'stale' });
+    expect(await left.send({ type: 'list' })).toMatchObject({ type: 'page' });
+  });
+
   it.each(['temporary', 'saved-copy', 'save-as'] as const)('queues preview %s origin only for the actual native target after ownership or write checks', async mode => {
     tree.dispose(); const registry = new RevealIntentRegistry(); tree = createTree(registry); tree.start();
     const text = '{"synthetic":"resource-open"}\n';

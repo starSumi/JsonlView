@@ -336,6 +336,8 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         action = { ...action, presentation: { leftPaneWidth: shell.leftPaneWidth,
           tree: sessionTreePage(position, current.cursors, current.parent) } };
       }
+      sendSessions({ version: 1, revision: revision.current, scope: current.scope, ...action });
+      return;
     }
     if (action.type === 'connect') {
       browseFlow.current = { kind: 'connect', phase: 'connect', revision: revision.current };
@@ -591,6 +593,11 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     }
     if (message.type === 'ERROR') {
       if (request.owner === 'sessions') {
+        if (request.action === 'open') {
+          lastOpen.current = undefined;
+          updateSessions(current => ({ ...current, status: message.payload.message }));
+          return true;
+        }
         if (request.treePage !== undefined) { treePages.finish(request.treePage, undefined, message.payload.message); return true; }
         if (request.action === 'list') treePages.rootEnd();
         if (resourceReturn.fail(request.action === 'collections-list' ? 'collections' : 'previews', request.resourceReplayId,
@@ -747,8 +754,11 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
           const opened = lastOpen.current;
           lastOpen.current = undefined;
           if (opened !== undefined && reply.outcome === 'shown' && opened.interaction === treeInteraction.current) {
-            updateSessions(current => ({ ...current, currentSession: opened.selected }));
+            updateSessions(current => ({ ...current, currentSession: opened.selected, status: undefined }));
+          } else if (reply.outcome !== 'shown') {
+            updateSessions(current => ({ ...current, status: `Session action: ${reply.outcome}.` }));
           }
+          return true;
         }
         if (request.collectionDestination) {
           updateSessions(current => ({ ...current, collectionDestinations: { ...current.collectionDestinations, busy: false, status: `Collections: ${reply.outcome}.` } }));
