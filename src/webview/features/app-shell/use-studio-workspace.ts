@@ -20,7 +20,7 @@ export interface StudioWorkspaceController {
   showDocument(sessionsVisible?: boolean): void;
   showSessions(): void;
   readonly nativeActivation?: NativeDocumentActivation | undefined;
-  receiveNativeActivation?(activation: NativeDocumentActivation): void;
+  receiveNativeActivation?(activation: NativeDocumentActivation): boolean;
 }
 
 /** One view's presentation lifetime; Host navigation/authorization stay product-owned. */
@@ -68,11 +68,12 @@ export function useStudioWorkspace(restored: PersistedWorkspaceState, navigation
     if (next === 'sessions' && active === 'operations') activate('sessions');
   }, [activate, active]);
   const receiveNativeActivation = React.useCallback((candidate: NativeDocumentActivation) => {
-    if (candidate.viewId !== seed?.viewId || !newerNativeDocumentActivation(candidate, consumedActivation.current)) return;
+    if (candidate.viewId !== seed?.viewId || !newerNativeDocumentActivation(candidate, consumedActivation.current)) return false;
     consumedActivation.current = candidate;
     setNativeActivation(candidate);
     activate('document');
     setDrawer('none');
+    return true;
   }, [seed?.viewId, activate]);
   const workspace: StudioWorkspaceController = { active, routes, tabState, dispatchTab,
     documentVisible: active === 'document' || (queryAlongsideDocument && active === 'query'), activate, showDocument, showSessions,

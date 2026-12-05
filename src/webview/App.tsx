@@ -147,7 +147,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [pageInput, setPageInputState] = React.useState('1');
   const [previewStatus, setPreviewStatus] = React.useState<TemporaryPreviewStatus>();
   const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset, readerRuntime === undefined);
-  const { attachedSession, attachedAddress, openAttachedQuery, registerAttachedQuery } = useEmbeddedStudioReader(
+  const { attachedSession, attachedAddress, clearAttachedSession, openAttachedQuery, registerAttachedQuery } = useEmbeddedStudioReader(
     readerRuntime === undefined ? document.body.dataset.studioReaderGeneration : undefined,
     () => {
       if (studioWorkspace.active !== 'document' && activeAppDrawer === 'sessions') studioWorkspace.showDocument();
@@ -620,7 +620,10 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
 
   const onMessage = useEffectEvent(preferenceMessages.forward(message => {
       if (operations.receive(message)) return;
-      if (message.type === 'OPEN_NATIVE_DOCUMENT') { if (!readerRuntime) studioWorkspace.receiveNativeActivation?.(message.payload); return; }
+      if (message.type === 'OPEN_NATIVE_DOCUMENT') {
+        if (!readerRuntime && studioWorkspace.receiveNativeActivation?.(message.payload)) clearAttachedSession();
+        return;
+      }
       if (message.type === 'OPEN_EMBEDDED_SESSIONS' && (message.payload.presentation?.section === 'document'
         || (message.payload.presentation?.section === 'sessions' && message.payload.presentation.tree !== undefined))) {
         const opened = acceptedSessionRef.current;

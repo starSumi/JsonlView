@@ -935,8 +935,12 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       else if (reason !== 'catalog-hint') void reader.validateSource();
     });
     const nativeActivation = this.nativeDocumentNavigation.register(viewId, document.uri.toString(), () => this.isSelectedNativeEditor(panel, document.uri.toString()),
-      activation => { if (panelReady) void controller.publishNativeDocumentActivation(activation, () => panelReady && this.isSelectedNativeEditor(panel, document.uri.toString()))
-        .catch(error => logLifecycleFailure(this.output, 'webview_delivery', error)); });
+      activation => {
+        if (!panelReady) return;
+        reader?.returnToNativeDocument();
+        void controller.publishNativeDocumentActivation(activation, () => panelReady && this.isSelectedNativeEditor(panel, document.uri.toString()))
+          .catch(error => logLifecycleFailure(this.output, 'webview_delivery', error));
+      });
     const deliverSessionReveal = async (target: RevealRowTarget, intent: PendingSessionRevealIntent) => {
       const isAuthorized = intent.presentation?.section !== 'document' ? intent.isAuthorized
         : () => intent.isAuthorized() && panelReady && panel.active && panel.visible;
@@ -1047,9 +1051,10 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         materialDeliveryBindings.delete(reply);
         if (binding !== undefined) this.materials?.markDelivered(reply, binding);
       },
+      getSessionsOpenActivationRevision: () => nativeActivation.activation().revision,
       onSessionsRequest: (request, signal, current) => {
         return this.navigator?.handleEmbeddedSessions(viewId, request, signal, current,
-          target => reader?.open(target) ?? Promise.resolve(undefined),
+          target => reader && current() ? reader.open(target) : Promise.resolve(undefined),
           undefined, 'panel')
           ?? Promise.resolve({ version: 1, revision: request.revision, type: 'done', outcome: 'unavailable' });
       },

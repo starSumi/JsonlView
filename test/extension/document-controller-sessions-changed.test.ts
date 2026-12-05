@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DocumentController, type JsonlSessionPort } from '../../src/extension/document-controller';
+import { NativeDocumentNavigation } from '../../src/extension/views/native-document-navigation';
 import type { DocumentSummary, HostExtensionMessage } from '../../src/shared/types';
 import { createProtocolEnvelope } from '../../src/shared/transport';
 
@@ -20,23 +21,46 @@ function fixture() {
   const changedPost = vi.fn<() => Promise<boolean>>(async () => true);
   const sessions = vi.fn(async () => ({ version: 1 as const, revision: 1, type: 'done' as const, outcome: 'shown' as const }));
   const onReady = vi.fn();
+  const navigation = new NativeDocumentNavigation();
+  const uri = 'file:///synthetic.jsonl';
+  const nativeTab = {};
+  const native = navigation.register('native-view', uri, () => true, () => {});
+  navigation.observe(nativeTab, uri);
+  const sessionHooks = { onSessionsRequest: sessions, onReady, getSessionsOpenActivationRevision: () => native.activation().revision };
   const controller = new DocumentController({ getSummary: () => summary } as JsonlSessionPort, { postMessage: async message => {
     sent.push(message); return message.type === 'SESSIONS_CHANGED' ? changedPost() : true;
-  } }, { onSessionsRequest: sessions, onReady });
+  } }, sessionHooks);
   controllers.push(controller);
-  const open = () => controller.handleMessage(createProtocolEnvelope({ type: 'SESSIONS_REQUEST', direction: 'webview-to-host', delivery: 'request',
-    ...summary.snapshot, requestId: 'open',
+  const open = (requestId = 'open') => controller.handleMessage(createProtocolEnvelope({ type: 'SESSIONS_REQUEST', direction: 'webview-to-host', delivery: 'request',
+    ...summary.snapshot, requestId,
     payload: { version: 1, revision: 1, scope: { provider: 'all', sort: 'activity' }, type: 'open',
       selected: { sourceId: 'synthetic-source', generation: 'catalog-1', nativeId: 'a' } } }));
   const changes = () => sent.filter(message => message.type === 'SESSIONS_CHANGED');
   const ready = () => controller.handleMessage(createProtocolEnvelope({ type: 'READY', direction: 'webview-to-host', delivery: 'request',
     ...summary.snapshot, requestId: 'ready', payload: {} }));
   return { controller, sent, changedPost, sessions, open, ready, onReady, changes,
+    reselectNative: () => { navigation.observe({}); navigation.observe(nativeTab, uri); },
     replace: (field: 'documentId' | 'generation' | 'epoch' = 'epoch') => {
       summary = { ...summary, snapshot: { ...summary.snapshot, [field]: field === 'epoch' ? 2 : `${field}-2` } };
     } };
 }
 describe('native Sessions notification delivery', () => {
+  it('retires an open waiting on authority when the native tab is reselected', async () => {
+    const f = fixture(); const gate = deferred(); f.changedPost.mockReturnValueOnce(gate.promise);
+    const notification = f.controller.publishSessionsChanged();
+    const opening = f.open();
+    expect(f.sessions).not.toHaveBeenCalled();
+    f.reselectNative();
+    gate.resolve(true);
+    await Promise.all([notification, opening]);
+    expect(f.sessions).not.toHaveBeenCalled();
+    expect(f.sent).toContainEqual(expect.objectContaining({ type: 'SESSIONS_RESULT', requestId: 'open',
+      payload: { version: 1, revision: 1, type: 'done', outcome: 'stale' } }));
+    await f.open('fresh-open');
+    expect(f.sessions).toHaveBeenCalledOnce();
+    expect(f.sent).toContainEqual(expect.objectContaining({ type: 'SESSIONS_RESULT', requestId: 'fresh-open',
+      payload: { version: 1, revision: 1, type: 'done', outcome: 'shown' } }));
+  });
   it.each(authorityPairs)('keeps authority strongest across failed hidden delivery: %j', async (first, second) => {
     const f = fixture(); f.changedPost.mockResolvedValue(false);
     await f.controller.publishSessionsChanged(first);

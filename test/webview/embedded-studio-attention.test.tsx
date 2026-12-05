@@ -637,6 +637,64 @@ function expectPrivateMetadataCleared(f: ReturnType<typeof fixture>) {
 }
 
 describe('embedded Studio attention producer composed with unchanged Host scope guard', () => {
+  it('clears list busy when opening a row cancels the remaining load-more', async () => {
+    const f = fixture(); await f.flush();
+    const source = f.projection().sources[0]!;
+    f.projection().onScope({ provider: source.provider, sourceId: source.sourceId, sort: 'activity' }); f.commit(); await f.flush();
+    const { rows, sources } = f.projection();
+    const row = rows[0]!;
+    const selected = { sourceId: row.sourceId, generation: row.generation, nativeId: row.nativeId };
+    f.changed(undefined, 'catalog-refresh');
+    const list = f.requests().at(-1)!;
+    expect(list.payload.type).toBe('list');
+    const pageTarget = { sourceId: row.sourceId, generation: row.generation };
+    f.projection().onAction({ type: 'load-more', selected: pageTarget }); f.commit();
+    const loadMore = f.requests().at(-1)!;
+    expect(loadMore.payload.type).toBe('load-more');
+    expect(f.deliver(list, { version: 1, revision: list.payload.revision, type: 'page', enabled: true, rows, sources })).toBe(true);
+    expect(f.projection().busy).toBe(true);
+    f.projection().onAction({ type: 'open', selected }); f.commit();
+    const open = f.requests().at(-1)!;
+    expect(open.payload.type).toBe('open');
+    expect(f.deliver(loadMore, { version: 1, revision: loadMore.payload.revision, type: 'done', outcome: 'accepted' })).toBe(false);
+    expect(f.deliver(open, { version: 1, revision: open.payload.revision, type: 'done', outcome: 'shown' })).toBe(true);
+    expect(f.projection()).toMatchObject({ busy: false, currentSession: selected });
+  });
+
+  it.each([['list', 'shown'], ['open', 'shown'], ['list', 'failed'], ['open', 'failed'],
+    ['list', 'error'], ['open', 'error']] as const)('settles the refreshed list when %s completes first and open returns %s', async (first, outcome) => {
+    const f = fixture(); await f.flush();
+    const source = f.projection().sources[0]!;
+    f.projection().onScope({ provider: source.provider, sourceId: source.sourceId, sort: 'activity' }); f.commit(); await f.flush();
+    const { rows, sources } = f.projection();
+    const row = rows[0]!;
+    const selected = { sourceId: row.sourceId, generation: row.generation, nativeId: row.nativeId };
+    f.changed(undefined, 'catalog-refresh');
+    const list = f.requests().at(-1)!;
+    expect(list.payload.type).toBe('list');
+    expect(f.projection().busy).toBe(true);
+    f.projection().onAction({ type: 'open', selected }); f.commit();
+    const open = f.requests().at(-1)!;
+    expect(open.payload.type).toBe('open');
+    const finishList = () => expect(f.deliver(list, { version: 1, revision: list.payload.revision, type: 'page', enabled: true, rows, sources })).toBe(true);
+    const finishOpen = () => {
+      if (outcome !== 'error') {
+        expect(f.deliver(open, { version: 1, revision: open.payload.revision, type: 'done', outcome })).toBe(true);
+        return;
+      }
+      const error = f.client.accept(createProtocolEnvelope({ type: 'ERROR', direction: 'host-to-webview', delivery: 'reply',
+        documentId: open.documentId, generation: open.generation, requestId: open.requestId,
+        ...(open.epoch === undefined ? {} : { epoch: open.epoch }),
+        payload: { code: 'OPEN_FAILED', message: 'Unable to open session.', recoverable: true } }));
+      expect(error).toBeDefined(); f.receive(error!);
+    };
+    if (first === 'list') finishList(); else finishOpen();
+    expect(f.projection().busy).toBe(first === 'open');
+    if (first === 'list') finishOpen(); else finishList();
+    expect(f.projection()).toMatchObject({ busy: false, currentSession: outcome === 'shown' ? selected : undefined,
+      status: outcome === 'error' ? 'Unable to open session.' : outcome === 'failed' ? 'Session action: failed.' : undefined });
+  });
+
   it('keeps the current bounded tree and open owner through hints, then rereads the same parent and cursor', async () => {
     const f = fixture(); await f.flush();
     const source = f.projection().sources[0]!;

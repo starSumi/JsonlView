@@ -8,6 +8,10 @@ export function useEmbeddedStudioReader(attachmentGeneration: string | undefined
   const [attachedSession, setAttachedSession] = React.useState<StudioReaderAttached>();
   const attachedAddress = React.useRef<StudioReaderAttached | undefined>(undefined);
   const attachedRevision = React.useRef(0);
+  const clearAttachedSession = React.useCallback(() => {
+    attachedAddress.current = undefined;
+    setAttachedSession(undefined);
+  }, []);
   const attachedQuery = React.useRef<(() => void) | undefined>(undefined);
   const openAttachedQuery = React.useCallback(() => {
     if (attachedAddress.current === undefined) return false;
@@ -31,17 +35,16 @@ export function useEmbeddedStudioReader(attachmentGeneration: string | undefined
         attachedAddress.current = data;
         setAttachedSession(data);
         showAttachedSession();
-      } else if (data.type === 'STUDIO_READER_RETIRED' && attachedAddress.current && sameStudioReaderAddress(attachedAddress.current, data)) {
+      } else if (data.type === 'STUDIO_READER_RETIRED') {
         attachedRevision.current = Math.max(attachedRevision.current, data.navigationRevision);
-        attachedAddress.current = undefined;
-        setAttachedSession(undefined);
+        if (attachedAddress.current && sameStudioReaderAddress(attachedAddress.current, data)) clearAttachedSession();
       }
     };
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
-  }, [attachmentGeneration]);
+  }, [attachmentGeneration, clearAttachedSession]);
 
-  return { attachedSession, attachedAddress, openAttachedQuery, registerAttachedQuery };
+  return { attachedSession, attachedAddress, clearAttachedSession, openAttachedQuery, registerAttachedQuery };
 }
 
 interface ToolHost { readonly owner: StudioReaderAttached; readonly node: HTMLDivElement }
