@@ -666,6 +666,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private readonly materials: StudioMaterialHost | undefined;
   private readonly navigator: SessionNavigatorService | undefined;
   private readonly exactSnapshotIndex: ExactSnapshotIndexCache | undefined;
+  private readonly readerPorts: Pick<StudioReaderAttachmentPorts, 'openDocument' | 'pageSize' | 'hooks' | 'waterfallPreference'> | undefined;
   private readonly materialSelections = new WeakMap<JsonlViewDocument, MaterialSelectionMessage>();
   private readonly controllersByDocument = new Map<JsonlViewDocument, Map<vscode.WebviewPanel, DocumentController>>();
   private readonly studioReaderSources = new Map<string, { readonly document: JsonlViewDocument; readonly current: () => boolean }>();
@@ -688,7 +689,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     materials?: StudioMaterialHost,
     navigator?: SessionNavigatorService,
     exactSnapshotIndex?: ExactSnapshotIndexCache,
-    private readonly readerPorts?: Pick<StudioReaderAttachmentPorts, 'openDocument' | 'pageSize' | 'hooks' | 'waterfallPreference'>,
+    readerPorts?: Pick<StudioReaderAttachmentPorts, 'openDocument' | 'pageSize' | 'hooks' | 'waterfallPreference'>,
   ) {
     this.context = context;
     this.revealRegistry = revealRegistry;
@@ -699,6 +700,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     this.materials = materials;
     this.navigator = navigator;
     this.exactSnapshotIndex = exactSnapshotIndex;
+    this.readerPorts = readerPorts;
     const tabs = vscode.window?.tabGroups;
     if (tabs?.onDidChangeTabs) context.subscriptions.push(tabs.onDidChangeTabs(() => this.observeNativeEditor()));
     if (tabs?.onDidChangeTabGroups) context.subscriptions.push(tabs.onDidChangeTabGroups(() => this.observeNativeEditor()));
