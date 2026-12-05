@@ -76,10 +76,10 @@ describe('Marketplace publication adapter', () => {
     const job = workflow.split(/^ {2}publish-marketplace:\s*$/m)[1]?.split(/^ {2}[\w-]+:\s*$/m)[0] ?? '';
     const openVsx = workflow.split(/^ {2}publish-open-vsx:\s*$/m)[1]?.split(/^ {2}[\w-]+:\s*$/m)[0] ?? '';
     expect(job).toContain("if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'");
-    expect(job).toMatch(/^ {4}environment: marketplace-publish$/m);
-    expect(openVsx).toMatch(/^ {4}environment: extension-publish$/m);
+    expect(job).toMatch(/^ {4}environment: extension-publish$/m);
+    expect(openVsx).toMatch(/^ {4}environment: open-vsx-publish$/m);
     expect(openVsx).toMatch(/^ {6}id-token: write$/m);
-    expect(workflow.match(/^ {4}environment: marketplace-publish$/gm)).toHaveLength(1);
+    expect(workflow.match(/^ {4}environment: extension-publish$/gm)).toHaveLength(1);
     expect(job).toMatch(/^ {6}id-token: write$/m);
     expect(job).toContain('pnpm marketplace:publish -- --publish --oidc --vsix');
     expect(job).not.toMatch(/\bVSCE_PAT\b|\bsecrets\b|--pat\b/);
