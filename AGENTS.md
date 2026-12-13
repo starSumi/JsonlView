@@ -327,6 +327,12 @@ clipboard path, and never changes activation safety or includes source data.
   retain that locked crate's COPYING and LICENSE-MIT without an override.
   Biome uses CLI 2.6.8 with the matching 2.6.8 configuration schema.
   The CodeQL workflow pins both init and analyze to the commit behind v4.39.5.
+  All setup-node workflow steps pin v7.2.0 to
+  8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce. Its Node 24 action runtime requires
+  runner >=2.327.1; project Node remains 24.15.0 with pnpm 10.26.0.
+  pnpm caching remains explicit via cache: pnpm after pnpm/action-setup;
+  steps without cache do not auto-cache this pnpm project. Registry auth reads
+  NODE_AUTH_TOKEN without a dummy fallback; retain the existing publication auth.
   The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
   npm artifact inspection uses tar 8.1.4 with strict, streaming entry validation.
 - PowerShell release workflows parse package.json with -AsHashtable to preserve
