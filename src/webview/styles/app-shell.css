@@ -913,3 +913,11 @@ body.is-resizing-left-pane * {
 .studio-mcp-detail { border-top: 1px solid var(--vscode-panel-border); padding-top: 12px; margin-top: 12px; }
 .studio-mcp select { max-width: 100%; width: 100%; }
 .studio-mcp .studio-resource-open { overflow-wrap: anywhere; }
+
+.studio-attached-reader { display: flex; flex: 1 1 0; flex-direction: column; width: 100%; height: 100%; min-width: 0; min-height: 0; overflow: hidden; }
+.studio-rendered-source { flex: 0 0 auto; padding: 5px 12px; border-bottom: 1px solid var(--vscode-panel-border); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.studio-embedded-reader { flex: 1 1 auto; min-width: 0; min-height: 0; width: 100%; height: 100%; overflow: hidden; }
+.studio-embedded-reader > div:not([hidden]) { height: 100%; min-height: 0; }
+.studio-embedded-reader > div[hidden] { display: none; }
+.studio-attached-reader .app-shell { height: 100%; }
+.studio-reader > .app-shell[hidden] { display: none; }

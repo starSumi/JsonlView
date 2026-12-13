@@ -28,7 +28,7 @@ export interface StudioReaderAttachmentPorts {
   readonly output?: JsonlViewOutputChannel;
 }
 type OpenResult = Extract<RevealOpenResult, { kind: 'session-reveal' }>;
-type RetirementCause = 'unavailable' | 'superseded' | 'delivery' | 'reveal' | 'timeout' | 'signal' | 'open' | 'hidden' | 'authority' | 'disposed' | 'source-validation' | 'page-restore';
+type RetirementCause = 'unavailable' | 'superseded' | 'delivery' | 'reveal' | 'timeout' | 'signal' | 'open' | 'hidden' | 'authority' | 'disposed' | 'source-validation' | 'page-restore' | 'native-activation';
 interface Opening { readonly revision: number; readonly lifetime: AbortController }
 interface Attachment {
   readonly address: StudioReaderAddress;
@@ -215,10 +215,16 @@ export class StudioReaderAttachments {
     if (this.active && !this.active.acknowledged) this.retireActive(this.active.address, 'unavailable', 'hidden');
   }
   public invalidateAuthority(): void {
+    this.retireSelection('authority');
+  }
+  public returnToNativeDocument(): void {
+    this.retireSelection('native-activation');
+  }
+  private retireSelection(cause: 'authority' | 'native-activation'): void {
     this.resumption?.abort();
     this.sourceValidation?.lifetime.abort();
     this.pending?.lifetime.abort();
-    this.retireActive(undefined, 'unavailable', 'authority');
+    this.retireActive(undefined, 'unavailable', cause);
   }
   public dispose(): void {
     this.disposed = true;

@@ -96,6 +96,7 @@ export interface StudioSessionsDrawerProps {
   hasPrevious: boolean;
   onScope(scope: StudioSessionScope): void;
   readonly onSourceInfo?: ((source: Pick<StudioSessionSource, 'provider' | 'sourceId' | 'generation'>) => void) | undefined;
+  readonly onRefreshList?: () => void;
   onAction(action: StudioNavigatorAction, treePosition?: StudioSessionTreePosition): void;
   onNext(): void;
   onPrevious(): void;
@@ -298,7 +299,9 @@ export function StudioSessionsDrawer(props: StudioSessionsDrawerProps): React.JS
           <button type="button" className="studio-drawer-button" disabled={props.busy} onClick={() => props.onAction({ type: 'connect', providerId: connectProvider, operationId: operationId() })}>Connect and browse sessions</button>
         </div></StudioActionMenu>
         {!props.enabled && (props.catalogState ?? 'known') === 'known' ? <><span className="studio-drawer-note">Sessions are disabled.</span>{props.sources.length ? <button type="button" className="studio-drawer-button" disabled={props.busy} onClick={() => props.onAction({ type: 'enable' })}>Enable sessions</button> : null}</> : null}
-        <button type="button" className="studio-drawer-button" disabled={!hasSelectedSource || !props.enabled || props.busy} onClick={() => props.onAction({ type: 'refresh' })}>Refresh source</button>
+        {props.onRefreshList && (!hasSelectedSource || !props.enabled)
+          ? <button type="button" className="studio-drawer-button" disabled={props.busy} onClick={props.onRefreshList}>Refresh session list</button>
+          : <button type="button" className="studio-drawer-button" disabled={!hasSelectedSource || !props.enabled || props.busy} onClick={() => props.onAction({ type: 'refresh' })}>Refresh source</button>}
       </div>
       <label className="studio-paste-label" htmlFor="studio-session-sort">Sort sessions</label><select id="studio-session-sort" value={props.scope.sort} onChange={event => props.onScope({ ...props.scope, sort: event.target.value as StudioSessionScope['sort'] })}><option value="activity">Recent activity</option><option value="created">Created time</option><option value="title">Title</option></select>
       {props.status ? <p role="status" className="studio-drawer-note">{props.status}</p> : null}

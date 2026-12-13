@@ -135,6 +135,9 @@ the same marker. The native App consumes only a newer marker for its own view,
 selects Document and closes the native left pane once, and retains the consumed
 stamp in its own `vscode.setState` entry `studioNativeDocumentActivation`. A new resolved view
 starts at revision 1; a Host without a valid seed keeps existing restoration.
+Observed reselection retires the embedded reader and cancels its pending open.
+The native App clears the attachment on accepting the activation stamp and
+retains the reader revision so delayed receipts cannot restore a retired reader.
 Same-seed reconstruction restores the saved left preference; duplicate, older or
 other-view stamps do not reset it. The stamp grants no source access and performs
 no physical reveal.
@@ -181,6 +184,10 @@ current owner; stale owners cannot
 publish into a later panel or document. Required authority delivery must be
 accepted before reader admission. This distinction adds no grant or source
 identity and does not relax target revalidation.
+
+In embedded Sessions, a row open can overlap a catalog list read. The list
+clears its busy state when its page arrives unless a blocking Sessions action
+is still pending. Row opens report their own result independently of that state.
 
 ### Preserve the acknowledged physical reader across catalog changes
 

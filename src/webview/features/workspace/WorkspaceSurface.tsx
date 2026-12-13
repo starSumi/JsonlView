@@ -1,4 +1,5 @@
 import { useMemo, useRef } from 'react';
+import { Activity, BarChart3, Braces, CircleAlert, Table2 } from 'lucide-react';
 import { StudioRecordSurface } from '@features/studio-reader/StudioRecordSurface';
 import type { StudioInspectorPresentation } from '@features/studio-reader/presentation';
 import type React from 'react';
@@ -32,6 +33,18 @@ import type { VisibleProblem, WorkspaceState, WorkspaceTab, DetailTab } from '@w
 import { ProblemsView, SchemaView, TimelineView } from '@webview/views';
 import { projectRecordLineage } from '@features/record-lineage/model';
 import type { LineageViewProps } from '@features/record-lineage/LineageView';
+
+export const workspaceViewTabs: ReadonlyArray<{
+  id: WorkspaceTab;
+  label: string;
+  icon: React.ComponentType<{ size?: number; 'aria-hidden'?: boolean }>;
+}> = [
+  { id: 'table', label: 'Table', icon: Table2 },
+  { id: 'timeline', label: 'Timeline', icon: Activity },
+  { id: 'schema', label: 'Schema', icon: Braces },
+  { id: 'problems', label: 'Problems', icon: CircleAlert },
+  { id: 'insights', label: 'Insights', icon: BarChart3 },
+];
 
 // Keep ordinary renders from restarting RecordTable's physical viewport restoration after a reveal seek.
 const DEFAULT_RECORD_SORT = { columnId: '__ordinal', direction: 'asc' } as const;
