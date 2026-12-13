@@ -46,11 +46,11 @@ Use two manual, target-separated workflows:
   approved VSIX. The adapter passes `oidc: true` to pinned `@vscode/vsce`.
 
 Both workflows are restricted to refs/heads/main, use contents: read, and run
-under the target's protected environment: npm-publish for npm, extension-publish
-for Open VSX, and marketplace-publish for Marketplace. The npm
+under the target's protected environment: npm-publish for npm, open-vsx-publish
+for Open VSX, and extension-publish for Marketplace. The npm
 environment's trusted publisher registration must use the exact workflow
 filename npm-publish.yml; the Open VSX registration must use the exact filename
-extension-publish.yml and environment extension-publish. Marketplace uses the same
+extension-publish.yml and environment open-vsx-publish. Marketplace uses the same
 workflow filename but must require its own environment in the provider policy.
 Workflow jobs request id-token: write only where an OIDC exchange is made.
 
@@ -80,8 +80,8 @@ general bypass around the release gate.
 | Surface | Owner in this repository | External configuration | Credential boundary |
 | --- | --- | --- | --- |
 | npm | npm-publish.yml and prepare-npm-package.mjs | npm Trusted Publisher: GitHub Actions, starSumi/JsonlView, npm-publish.yml, environment npm-publish | OIDC; npm publish and npm dist-tag permissions are independent |
-| Open VSX | extension-publish.yml and package-vsix-candidate.mjs | Open VSX trusted publisher: GitHub Actions, starSumi/JsonlView, extension-publish.yml, environment extension-publish | OIDC; no OVSX_PAT |
-| Marketplace | extension-publish.yml and marketplace-publish.mjs | Marketplace Trusted Publishing: publisher Sumi-Sophia, repository starSumi/JsonlView, Workflow `extension-publish.yml` (filename only), required Environment `marketplace-publish`; independently verify the matching GitHub environment's protections before enabling its readiness variable | GitHub OIDC exchanged by VSCE for a short-lived Marketplace credential; no PAT fallback |
+| Open VSX | extension-publish.yml and package-vsix-candidate.mjs | Open VSX trusted publisher: GitHub Actions, starSumi/JsonlView, extension-publish.yml, environment open-vsx-publish | OIDC; no OVSX_PAT |
+| Marketplace | extension-publish.yml and marketplace-publish.mjs | Marketplace Trusted Publishing: publisher Sumi-Sophia, repository starSumi/JsonlView, Workflow `extension-publish.yml` (filename only), required Environment `extension-publish`; independently verify the matching GitHub environment's protections before enabling its readiness variable | GitHub OIDC exchanged by VSCE for a short-lived Marketplace credential; no PAT fallback |
 
 Branch protection, required reviewers, environment reviewers, and the trusted
 publisher registrations are external GitHub/registry state. This change does

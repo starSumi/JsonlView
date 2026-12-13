@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
+  <title>JsonlView</title>
+  <rect x="8" y="8" width="240" height="240" rx="54" fill="#111318" stroke="#32343A" stroke-width="2"/>
+  <g transform="translate(44 44) scale(7)" fill="none" stroke="#F4F6FA" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 3H8Q5 3 5 6V9L2.5 12L5 15V18Q5 21 8 21H18Q21 21 21 18V11"/>
+    <circle cx="19" cy="4.5" r="2"/>
+    <path d="M8.5 10H11V15Q11 17 9.5 17Q8 17 8 15.5"/>
+    <path d="M14.5 10L16.5 17L18.5 10"/>
+  </g>
+</svg>

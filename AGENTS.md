@@ -426,8 +426,8 @@ Use narrower gates when appropriate:
   under an existing version.
 
 The protected `publish-marketplace` job in `extension-publish.yml` must
-use the dedicated `marketplace-publish` environment and explicitly select OIDC.
-Open VSX keeps `extension-publish`; do not share Marketplace federation with it.
+use the dedicated `extension-publish` environment and explicitly select OIDC.
+Open VSX uses the separate `open-vsx-publish` environment and federation.
 Before dispatch, independently verify the environment's protection rules and
 exact Marketplace policy; the readiness variable does not verify either. If
 OIDC fails, stop without a PAT or any other credential fallback. Publish the

@@ -203,7 +203,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.target == 'open-vsx'
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    environment: extension-publish
+    environment: open-vsx-publish
     permissions:
       contents: read
       actions: read
@@ -347,7 +347,7 @@ jobs:
     if: github.ref == 'refs/heads/main' && inputs.target == 'marketplace'
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    environment: marketplace-publish
+    environment: extension-publish
     permissions:
       contents: read
       actions: read
@@ -359,7 +359,7 @@ jobs:
           MARKETPLACE_PUBLISH_READY: ${{ vars.MARKETPLACE_PUBLISH_READY }}
         run: |
           if [[ "$MARKETPLACE_PUBLISH_READY" != 'true' ]]; then
-            echo 'Marketplace publication readiness is not enabled for marketplace-publish.' >&2
+            echo 'Marketplace publication readiness is not enabled for extension-publish.' >&2
             exit 1
           fi
       - name: Check out the reviewed source

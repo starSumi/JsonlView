@@ -437,8 +437,8 @@
       "revisit": "when registry publication contracts change",
       "rollback": "stop publication and use separate target gates",
       "summary": "ADR-023: Keyless and Target-Separated Publication",
-      "bytes": 7424,
-      "sha256": "651f236fb56a1884d1d4b3ac34bdc59aabe9b19a470c5818e73508255875d396"
+      "bytes": 7417,
+      "sha256": "5fbad385e39ab6364834e43564b3184116322e6105736abbd07d5a344148cca4"
     },
     {
       "id": "023-native-build-reproducibility",
@@ -2276,8 +2276,8 @@
       "revisit": "when the marketplace publication contract changes",
       "rollback": "stop promotion and use the prior release runbook",
       "summary": "Visual Studio Marketplace publication",
-      "bytes": 7580,
-      "sha256": "eda86dc6726f2eeff43838552a61559358e22bb2c3d9d3ca1c91b8cddf88359e"
+      "bytes": 7666,
+      "sha256": "38aa212ecd4cd5cc822c3acc872860f4540a914c51d5d555dc717b9bfb876235"
     },
     {
       "id": "mcp-local-plan",
@@ -2592,8 +2592,8 @@
       "revisit": "when a public distribution target changes",
       "rollback": "revert the runbook change and retain the old gate",
       "summary": "Promotion Runbook",
-      "bytes": 21477,
-      "sha256": "b142755be16c0ba3c2294ffc5edb9489dfe395569d92e0df233aae97c2f61268"
+      "bytes": 21557,
+      "sha256": "625753db614c2e775d95580bacffe0cfd479fc4b9eb3b3506f2da18b22689c8f"
     },
     {
       "id": "query-studio-and-navigator",
