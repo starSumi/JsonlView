@@ -90,8 +90,8 @@ importers:
         specifier: 11.17.2
         version: 11.17.2
       tar:
-        specifier: 8.0.2
-        version: 8.0.2
+        specifier: 8.1.4
+        version: 8.1.4
       turbo:
         specifier: ^2.5.6
         version: 2.11.10
@@ -2990,8 +2990,8 @@ packages:
   stylis@4.4.0:
     resolution: {integrity: sha512-5Z9ZpRzfuH6l/UAvCPAPUo3665Nk2wLaZU3x+TLHKVzIz33+sbJqbtrYoC3KD4/uVOr2Zp+L0LySezP9OHV9yA==}
 
-  tar@8.0.2:
-    resolution: {integrity: sha512-1keL/dBVXwzliTinVjILeV/qZ2K3NNVFpg4JM1h3REOUJFamSLZmzVbCJXS6mF91//NwSaCbQ0gqmNwzE+ExCA==}
+  tar@8.1.4:
+    resolution: {integrity: sha512-ECla8hXoVFtWxeDk4vZe7841EcAwLBP+W6YqKHZ95O+GEiyw5xI94UF6fKe4jTg+fa+njyf2iaBLtpn3zzPx/g==}
     engines: {node: '>=22'}
 
   textextensions@6.11.0:
@@ -5967,7 +5967,7 @@ snapshots:
 
   stylis@4.4.0: {}
 
-  tar@8.0.2: {}
+  tar@8.1.4: {}
 
   textextensions@6.11.0:
     dependencies:
