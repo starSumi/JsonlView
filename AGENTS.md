@@ -326,6 +326,9 @@ clipboard path, and never changes activation safety or includes source data.
   requirement. Newline scanning uses memchr and memchr_iter; generated notices
   retain that locked crate's COPYING and LICENSE-MIT without an override.
   Biome uses CLI 2.6.8 with the matching 2.6.8 configuration schema.
+  React Virtual is pinned to 3.14.28 with virtual-core 3.19.13. Verify
+  variable-height rows, distant selection, and follow-to-tail in a VS Code
+  webview before promoting a virtualizer update.
   The CodeQL workflow pins both init and analyze to the commit behind v4.39.5.
   The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
   npm artifact inspection uses tar 8.1.4 with strict, streaming entry validation.
