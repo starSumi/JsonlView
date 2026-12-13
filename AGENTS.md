@@ -335,6 +335,10 @@ clipboard path, and never changes activation safety or includes source data.
   NODE_AUTH_TOKEN without a dummy fallback; retain the existing publication auth.
   The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
   npm artifact inspection uses tar 8.1.4 with strict, streaming entry validation.
+- Workspace commands use Turborepo 2.11.14. Preserve the turbo.json task graph:
+  build waits for dependency builds and caches dist/**; tests wait for local
+  and dependency builds, while typecheck and test declare no cached outputs.
+  Validate workspace command plans with --dry=json after Turbo upgrades.
 - PowerShell release workflows parse package.json with -AsHashtable to preserve
   case-distinct compatibility setting keys. Validate decision headings with the
   CI --base/--head form of check:docs-index before source promotion.

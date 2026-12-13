@@ -689,8 +689,8 @@
       "revisit": "when an independently buildable boundary exists",
       "rollback": "return to the modular monolith boundary",
       "summary": "ADR-035: Runtime-Bounded Decomposition And Toolchain Ownership",
-      "bytes": 6368,
-      "sha256": "9b05b26668afae4a36ea8e280416e209f463966f7e033c65b2a37c0a108101e1"
+      "bytes": 7963,
+      "sha256": "818f5265428e15745dfd3f526a14b85e1d15899feefcc34b49f100a9ab1d4db9"
     },
     {
       "id": "036-pi-coding-agent-adapter",
