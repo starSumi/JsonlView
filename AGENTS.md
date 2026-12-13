@@ -326,6 +326,10 @@ clipboard path, and never changes activation safety or includes source data.
   The CodeQL workflow pins both init and analyze to the commit behind v4.39.5.
   The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
   npm artifact inspection uses tar 8.1.4 with strict, streaming entry validation.
+  VSIX staging uses @vscode/vsce 4.1.1 with dependency traversal disabled,
+  explicit output paths, and relative-link rewriting disabled. Keep the staged
+  content allowlist and archived README, bundle, and native-byte verification
+  as independent checks before promotion.
 - PowerShell release workflows parse package.json with -AsHashtable to preserve
   case-distinct compatibility setting keys. Validate decision headings with the
   CI --base/--head form of check:docs-index before source promotion.
