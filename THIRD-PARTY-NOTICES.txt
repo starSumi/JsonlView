@@ -389,7 +389,7 @@ the crate's `.cargo_vcs_info.json` revision.
 - `futures-util@0.3.34` — License: MIT OR Apache-2.0 — Files: `futures-util-0.3.34-LICENSE-APACHE.txt`, `futures-util-0.3.34-LICENSE-MIT.txt`
 - `libc@0.2.189` — License: MIT OR Apache-2.0 — Files: `libc-0.2.189-LICENSE-APACHE.txt`, `libc-0.2.189-LICENSE-MIT.txt`
 - `libloading@0.9.0` — License: ISC — Files: `libloading-0.9.0-LICENSE.txt`
-- `memchr@2.8.3` — License: Unlicense OR MIT — Files: `memchr-2.8.3-COPYING.txt`, `memchr-2.8.3-LICENSE-MIT.txt`
+- `memchr@2.8.4` — License: Unlicense OR MIT — Files: `memchr-2.8.4-COPYING.txt`, `memchr-2.8.4-LICENSE-MIT.txt`
 - `napi@3.12.7` — License: MIT — Files: `napi-3.12.7-napi-rs-LICENSE.txt`; reviewed upstream 38162bb0eb324ae24b402982bad3d4ef3f24c90a
 - `napi-build@2.5.0` — License: MIT — Files: `napi-build-2.5.0-napi-rs-LICENSE.txt`; reviewed upstream 2763e12efc855748485129952a6ccb97ac991c06
 - `napi-derive@3.6.8` — License: MIT — Files: `napi-derive-3.6.8-napi-rs-LICENSE.txt`; reviewed upstream 38162bb0eb324ae24b402982bad3d4ef3f24c90a
