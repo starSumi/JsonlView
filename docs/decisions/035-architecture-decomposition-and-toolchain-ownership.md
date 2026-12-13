@@ -73,6 +73,31 @@ TSX, and JavaScript files against the baseline; formatter and assist are
 disabled until formatting ownership and a repository-wide migration budget are
 approved. Existing violations are not mass-rewritten.
 
+## Workspace task runner maintenance (2026-12-13)
+
+The existing pnpm workspace commands use Turborepo 2.11.14 through the root
+`turbo` dependency and the matching six optional platform packages. Keep the
+existing `turbo.json` graph: `build` waits for dependency builds and caches
+`dist/**`; `test` waits for its local build and dependency builds;
+`typecheck` waits for dependency typechecks. Both test and typecheck declare
+empty output lists; `pack` waits for its local build and caches `*.tgz`.
+Package scripts remain the owners of their actual build and test commands.
+
+For this dependency update, compare `--dry=json` task IDs, commands, outputs,
+and dependency edges with the prior runner, then execute the workspace build,
+typecheck, and package tests. A missing task, changed edge, failed package
+command, or incomplete frozen lockfile rejects the candidate. Do not infer
+cross-platform or remote-cache compatibility from a Windows-only run.
+Rollback restores the root dependency and all matching Turbo lock entries
+together; no task-definition migration is required by this change.
+
+Primary sources checked on 2026-12-13: the upstream
+[v2.11.14 release](https://github.com/vercel/turborepo/releases/tag/v2.11.14),
+[task configuration](https://github.com/vercel/turborepo/blob/v2.11.14/apps/docs/content/docs/reference/configuration.mdx),
+and [run command](https://github.com/vercel/turborepo/blob/v2.11.14/apps/docs/content/docs/reference/run.mdx).
+Context7 served v2.11.10 as its closest indexed version; exact-version
+compatibility still requires the installed 2.11.14 runner probes.
+
 ## Probe and validation
 
 Every extraction must preserve the public facade and pass focused behavior,
