@@ -322,6 +322,9 @@ clipboard path, and never changes activation safety or includes source data.
 - Dependency maintenance keeps the Biome schema aligned with its pinned CLI,
   pairs CodeQL init/analyze revisions, and reviews locked Rust license notices
   before promotion. A dependency-only PR still updates this build contract.
+  The native lockfile resolves memchr 2.8.4 within the Cargo.toml 2.8.3
+  requirement. Newline scanning uses memchr and memchr_iter; generated notices
+  retain that locked crate's COPYING and LICENSE-MIT without an override.
   Biome uses CLI 2.6.8 with the matching 2.6.8 configuration schema.
   The CodeQL workflow pins both init and analyze to the commit behind v4.39.5.
   All setup-node workflow steps pin v7.2.0 to
