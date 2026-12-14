@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Deliver commissioned GitHub Release archives from an earlier main commit
+  without rebuilding them. Keep maintainer environment approval and allow
+  `starSumi` to approve a run they dispatched.
+- Wait for registry indexing after a successful npm or Open VSX publication
+  before checking the published version. Retry only readback requests.
 - Keep the current rows visible while rebuilding an appended JSONL file, until
   the refreshed rows are ready.
 - Keep the table viewport in place when opening, switching, or closing record

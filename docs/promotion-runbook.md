@@ -234,14 +234,17 @@ mode check, not a supported configuration.
 
 ## GitHub Release delivery
 
-**Deliver GitHub Release** is a manual, same-revision `main` dispatch. It does
+**Deliver GitHub Release** is a manual `main` dispatch. The commissioned candidate
+must be an ancestor of the reviewed workflow revision; it may be an older main
+commit whose exact archives are already published. The approval, commission,
+version tag and downloaded archives must all identify that candidate. It does
 not run on tag pushes or registry events. It reuses the original commissioned
 Marketplace and Open VSX VSIXs, under their existing distinct GitHub asset names;
 it never rebuilds or attaches plans, receipts, npm tarballs, or other internal
 artifacts. This lane does not publish to or promote any registry.
 
 1. Before the first dispatch, have a repository administrator separately
-   provision `github-release` with required reviewers, prevent self-review,
+   provision `github-release` with `starSumi` as a required reviewer, allow self-review,
    disable administrator bypass, and allow exactly the `main` deployment branch
    (no tags). The read-only job checks the live environment and branch policy
    before the protected job can start; do not rely on automatic environment
@@ -289,7 +292,8 @@ artifacts. This lane does not publish to or promote any registry.
    the independently reviewed public Markdown as `release_notes`. The environment reviewer checks
    the exact inputs, original approval/commission, audit and registry record,
    then approves GitHub delivery separately. If `main` advanced before dispatch,
-   stop rather than retargeting the tag or reusing approval at a different SHA.
+   stop and review the new workflow revision before dispatch. Keep the candidate
+   approval and tag pinned to the commissioned SHA; never retarget either to main.
 5. Delivery stages a draft, reads back both staged VSIXs, verifies the tag again,
    and publishes only after the exact asset set matches. A new stable SemVer
    must advance past all published stable versions and is marked Latest;

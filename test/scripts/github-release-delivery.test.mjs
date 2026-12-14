@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { deliverRelease, githubClient, releaseIdentity, requireProtectedEnvironment, requireRegistryReview,
+import { deliverRelease, githubClient, releaseIdentity, requireCandidateAncestor, requireProtectedEnvironment, requireRegistryReview,
   requireRemoteTag } from '../../scripts/github-release-delivery.mjs';
 
 const revision = 'a'.repeat(40);
@@ -58,13 +58,31 @@ function fixture(identity = candidate()) {
   return { state, client, writes, downloads, record, stage };
 }
 
-test('validates exact version and full reviewed dispatch SHA', () => {
+test('validates exact version and full candidate and dispatch SHAs', () => {
   assert.equal(candidate('0.2.13-rc.10').prerelease, true);
   for (const invalid of ['00.2.13', '0.2.13+build', '0.2.13-rc.01', '0.2.13-rc..1', '0.2.13\n']) {
     assert.throws(() => candidate(invalid), /exact commissioned SemVer/);
   }
   assert.throws(() => releaseIdentity({ ...candidate(), tag: 'v0.2.9', dispatchSha: revision }), /exact commissioned SemVer/);
   assert.throws(() => releaseIdentity({ ...candidate(), dispatchSha: 'main' }), /dispatch SHA/);
+  assert.equal(releaseIdentity({ ...candidate(), dispatchSha: 'b'.repeat(40) }).revision, revision);
+});
+
+test('allows commissioned ancestors but rejects divergent and newer candidate commits', async () => {
+  const dispatchSha = 'b'.repeat(40);
+  for (const status of ['ahead', 'identical']) {
+    await requireCandidateAncestor({ json: async (path) => {
+      assert.equal(path, `/compare/${revision}...${dispatchSha}`);
+      return { status, merge_base_commit: { sha: revision } };
+    } }, revision, dispatchSha);
+  }
+  for (const comparison of [
+    { status: 'behind', merge_base_commit: { sha: dispatchSha } },
+    { status: 'diverged', merge_base_commit: { sha: revision } },
+    { status: 'ahead', merge_base_commit: { sha: dispatchSha } },
+  ]) {
+    await assert.rejects(requireCandidateAncestor({ json: async () => comparison }, revision, dispatchSha), /ancestor/);
+  }
 });
 
 test('peels annotated tags and rejects wrong commits or non-commit objects', async () => {
@@ -82,15 +100,21 @@ test('peels annotated tags and rejects wrong commits or non-commit objects', asy
 
 test('fails closed for missing or unprotected environment and permissive branch policies', async () => {
   const settings = { name: 'github-release', can_admins_bypass: false, protection_rules: [
-    { type: 'required_reviewers', prevent_self_review: true, reviewers: [{ id: 3 }] },
+    { type: 'required_reviewers', prevent_self_review: false, reviewers: [{ type: 'User', reviewer: { login: 'starSumi' } }] },
   ], deployment_branch_policy: { custom_branch_policies: true, protected_branches: false } };
   const policy = { total_count: 1, branch_policies: [{ type: 'branch', name: 'main' }] };
   const client = { json: async (path) => path.endsWith('per_page=100') ? policy : settings };
   await requireProtectedEnvironment(client);
+  settings.protection_rules[0].prevent_self_review = true;
+  await assert.rejects(requireProtectedEnvironment(client), /self-review allowed/);
+  settings.protection_rules[0].prevent_self_review = false;
+  settings.protection_rules[0].reviewers[0].reviewer.login = 'another-reviewer';
+  await assert.rejects(requireProtectedEnvironment(client), /starSumi as required reviewer/);
+  settings.protection_rules[0].reviewers[0].reviewer.login = 'starSumi';
   policy.branch_policies[0].type = 'tag';
   await assert.rejects(requireProtectedEnvironment(client), /allow exactly the main branch/);
   settings.can_admins_bypass = true;
-  await assert.rejects(requireProtectedEnvironment(client), /no self-review or admin bypass/);
+  await assert.rejects(requireProtectedEnvironment(client), /no admin bypass/);
   await assert.rejects(requireProtectedEnvironment({ json: async () => { throw new Error('HTTP 404'); } }), /404/);
 });
 

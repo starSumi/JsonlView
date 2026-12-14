@@ -2592,8 +2592,8 @@
       "revisit": "when a public distribution target changes",
       "rollback": "revert the runbook change and retain the old gate",
       "summary": "Promotion Runbook",
-      "bytes": 21557,
-      "sha256": "625753db614c2e775d95580bacffe0cfd479fc4b9eb3b3506f2da18b22689c8f"
+      "bytes": 21892,
+      "sha256": "b7030b0c27d3982384004020f412528d469bd5a2131664b7b1047bde5b5e593a"
     },
     {
       "id": "query-studio-and-navigator",

@@ -418,8 +418,9 @@ Use narrower gates when appropriate:
   Keep raw window identifiers out of dispatch inputs and exercise the protected
   delivery verifier in the PR quality job as well as in the release workflow.
 - GitHub Release delivery enters through manual dispatch of
-  `.github/workflows/github-release.yml` on `main`. Require the dispatch SHA
-  and existing version tag to resolve to the approved candidate commit, reuse
+  `.github/workflows/github-release.yml` on `main`. Require the commissioned
+  candidate to be an ancestor of the dispatch SHA and the existing version tag
+  to resolve to that approved candidate commit, reuse
   only its commissioned VSIXs without rebuilding, and require approval from
   the protected `github-release` environment. Never backfill implicitly or
   publish on tag push. Verify draft bytes before publishing, then read back

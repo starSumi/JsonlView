@@ -20,9 +20,16 @@ function requireRelease(condition, reason) {
 export function releaseIdentity({ version, tag, revision, dispatchSha }) {
   requireRelease(typeof version === 'string' && versionPattern.test(version) && !/\s/.test(version)
     && tag === `v${version}`, 'Tag must equal v plus the exact commissioned SemVer (no build metadata)');
-  requireRelease(shaPattern.test(revision ?? '') && revision.length === 40 && revision === dispatchSha,
-    'Reviewed full commit SHA must equal the dispatch SHA');
+  requireRelease(shaPattern.test(revision ?? '') && shaPattern.test(dispatchSha ?? ''),
+    'Reviewed candidate and dispatch SHA must both be full commit SHAs');
   return { version, tag, revision, prerelease: version.includes('-') };
+}
+
+export async function requireCandidateAncestor(client, revision, dispatchSha) {
+  const comparison = await client.json(`/compare/${revision}...${dispatchSha}`);
+  requireRelease(['ahead', 'identical'].includes(comparison.status)
+    && comparison.merge_base_commit?.sha === revision,
+  'Commissioned candidate must be an ancestor of the reviewed dispatch SHA');
 }
 
 function compareStable(left, right) {
@@ -88,10 +95,11 @@ export async function requireProtectedEnvironment(client) {
   const settings = await client.json(path);
   requireRelease(settings.name === environment && settings.can_admins_bypass === false
     && settings.protection_rules?.some((rule) => rule.type === 'required_reviewers'
-      && rule.prevent_self_review === true && rule.reviewers?.length > 0)
+      && rule.prevent_self_review === false && rule.reviewers?.some((reviewer) =>
+        reviewer.type === 'User' && reviewer.reviewer?.login === 'starSumi'))
     && settings.deployment_branch_policy?.custom_branch_policies === true
     && settings.deployment_branch_policy.protected_branches === false,
-  'Configure github-release with required reviewers, no self-review or admin bypass, and a main-only branch policy');
+  'Configure github-release with starSumi as required reviewer, self-review allowed, no admin bypass, and a main-only branch policy');
   const policy = await client.json(`${path}/deployment-branch-policies?per_page=100`);
   requireRelease(policy.total_count === 1 && policy.branch_policies?.length === 1
     && policy.branch_policies[0].type === 'branch' && policy.branch_policies[0].name === 'main',
@@ -220,12 +228,13 @@ async function main(mode, env) {
   requireRelease(['preflight', 'deliver'].includes(mode) && env.GITHUB_EVENT_NAME === 'workflow_dispatch'
     && env.GITHUB_REF === 'refs/heads/main' && env.GITHUB_REPOSITORY === 'starSumi/JsonlView',
   'Run only via the official main-branch GitHub Release dispatch');
-  const { version } = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
+  const version = env.RELEASE_TAG?.slice(1);
   const identity = releaseIdentity({ version, tag: env.RELEASE_TAG, revision: env.RELEASE_REVISION, dispatchSha: env.GITHUB_SHA });
   const notes = env.RELEASE_NOTES?.trim();
   requireRelease(notes && notes.length <= 12_000, 'Supply reviewed public release notes (at most 12,000 characters)');
   const repository = env.GITHUB_REPOSITORY;
   const client = githubClient(repository, env.GH_TOKEN);
+  await requireCandidateAncestor(client, identity.revision, env.GITHUB_SHA);
   await requireProtectedEnvironment(client);
   await requireRemoteTag(client, identity);
   const review = () => requireRegistryReview(client, repository, identity, env.REGISTRY_REVIEW, env.REGISTRY_REVIEW_SHA);
