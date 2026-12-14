@@ -282,10 +282,9 @@ jobs:
             const extensionApi = 'https://open-vsx.org/api/' + encodeURIComponent(publisher) + '/' + encodeURIComponent(name);
             report.versionApi = extensionApi;
             failureStage = 'version-api';
-            const extensionResponse = await fetch(extensionApi);
-            report.versionApiHttpStatus = extensionResponse.status;
-            if (!extensionResponse.ok) throw new Error('Open VSX extension API returned a non-success status');
-            const extensionPayload = await extensionResponse.json();
+            const { waitRegistryVisibility } = await import('./scripts/wait-registry-visibility.mjs');
+            const extensionPayload = await waitRegistryVisibility(extensionApi, (payload) => Object.prototype.hasOwnProperty.call(payload?.allVersions ?? {}, version));
+            report.versionApiHttpStatus = 200;
             if (!Object.prototype.hasOwnProperty.call(extensionPayload?.allVersions ?? {}, version)) {
               report.status = 'version-not-visible';
               throw new Error('Open VSX does not list the exact candidate version');
@@ -293,10 +292,15 @@ jobs:
 
             const exactVersionApi = extensionApi + '/' + encodeURIComponent(version);
             report.exactVersionApi = exactVersionApi;
-            const exactVersionResponse = await fetch(exactVersionApi);
-            report.exactVersionApiHttpStatus = exactVersionResponse.status;
-            if (!exactVersionResponse.ok) throw new Error('Open VSX exact-version API returned a non-success status');
-            const exactVersionPayload = await exactVersionResponse.json();
+            failureStage = 'exact-version-api';
+            const exactVersionPayload = await waitRegistryVisibility(exactVersionApi, (payload) => {
+              if (payload?.namespace !== publisher || payload?.name !== name || payload?.version !== version) {
+                report.status = 'exact-version-identity-mismatch';
+                throw new Error('Open VSX exact-version API returned a different package identity');
+              }
+              return true;
+            });
+            report.exactVersionApiHttpStatus = 200;
             if (exactVersionPayload?.namespace !== publisher || exactVersionPayload?.name !== name || exactVersionPayload?.version !== version) {
               report.status = 'exact-version-identity-mismatch';
               throw new Error('Open VSX exact-version API returned a different package identity');

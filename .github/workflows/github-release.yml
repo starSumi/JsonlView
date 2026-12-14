@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       revision:
-        description: Full reviewed candidate commit SHA (must equal dispatch SHA)
+        description: Full commissioned candidate SHA (must be ancestor of dispatch SHA)
         required: true
         type: string
       release_approval:

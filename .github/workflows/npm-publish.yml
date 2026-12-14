@@ -160,7 +160,7 @@ jobs:
           }
           npm publish "$env:JSONLVIEW_NPM_TARBALL" --registry=https://registry.npmjs.org --access public --tag "$env:NPM_DIST_TAG" --provenance --ignore-scripts
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          npm view "$env:JSONLVIEW_NPM_NAME@$env:JSONLVIEW_NPM_VERSION" version --registry=https://registry.npmjs.org
+          node scripts/wait-registry-visibility.mjs "$env:JSONLVIEW_NPM_NAME" "$env:JSONLVIEW_NPM_VERSION" "$env:NPM_DIST_TAG"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $tags = (npm view "$env:JSONLVIEW_NPM_NAME" dist-tags --json --registry=https://registry.npmjs.org | Out-String).Trim()
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
