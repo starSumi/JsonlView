@@ -1,4 +1,4 @@
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { basename, resolve } from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
@@ -13,6 +13,7 @@ import { prepareResourcePresentation } from './resource-presentation-open';
 import { isStudioResourceOpenPresentation, type StudioNavigationPresentation, type StudioResourceOpenPresentation } from '@shared/contracts/studio-sessions';
 import { SourceControllerRegistry } from './source-controller-registry';
 import { getSessionCatalogStrategy } from './session-catalog-strategy';
+import { isContainedFile, isRegularFile, resolveSessionLocation, sessionLocationSegments } from './session-location';
 import { isSessionSourceChangedError } from './provider-errors';
 import { rejectSourceAccess, SourcePreviewService, validateLocalSourceUri } from './source-intake';
 import { type SessionPreview, SessionPreviews } from './session-previews';
@@ -1259,13 +1260,8 @@ export class SessionNavigatorService implements vscode.Disposable {
     if (location === undefined || rootUriString === undefined) {
       return;
     }
-    // Persisted locations from older candidates may contain an absolute alias
-    // path. Never join those to a source root; a refresh rebuilds the projection.
-    if (location.relativePath.length === 0 || isAbsolute(location.relativePath)
-      || /^[A-Za-z]:/u.test(location.relativePath) || /^[\\/]/u.test(location.relativePath)
-      || location.relativePath.split(/[\\/]+/u).includes('..')) {
-      return;
-    }
+    const segments = sessionLocationSegments(location.relativePath);
+    if (segments === undefined) return;
     const setting = this.settings().find((candidate) => sourceIdFor(candidate) === node.entity.sourceId);
     if (setting === undefined) {
       return;
@@ -1284,24 +1280,10 @@ export class SessionNavigatorService implements vscode.Disposable {
       if (!currentIntent()) return;
       return;
     }
-    const configuredRoot = vscode.Uri.parse(rootUriString);
-    const rootPath = getSessionCatalogStrategy(setting.provider).resolveLocationRoot(configuredRoot.fsPath);
-    const root = rootPath === configuredRoot.fsPath ? configuredRoot : vscode.Uri.file(rootPath);
-    const rootIsFile = await isRegularFile(root.fsPath);
-    if (!currentIntent()) return;
-    if (rootIsFile && basename(root.fsPath) !== location.relativePath) {
-      return;
-    }
-    const target = rootIsFile ? root : vscode.Uri.joinPath(root, ...location.relativePath.split(/[\\/]+/u));
-    const [canonicalRoot, canonicalTarget] = await Promise.all([realpath(root.fsPath).catch(() => undefined), realpath(target.fsPath).catch(() => undefined)]);
-    if (!currentIntent()) return;
-    if (canonicalRoot === undefined || canonicalTarget === undefined || !isContainedFile(canonicalRoot, canonicalTarget) || !(await isRegularFile(canonicalTarget))) {
-      return;
-    }
-    if (!currentIntent()
+    const canonicalUri = await resolveSessionLocation(rootUriString, setting.provider, location.relativePath, segments, currentIntent);
+    if (canonicalUri === undefined || !currentIntent()
       || !this.settings().some((current) => sourceIdFor(current) === node.entity.sourceId)
       || store.getLocation({ sourceId: node.entity.sourceId, generation: node.entity.generation, nativeId: node.entity.nativeId }) === undefined) return;
-    const canonicalUri = vscode.Uri.file(canonicalTarget);
     const intent: RevealIntent = {
       ...(presentation === undefined ? {} : { presentation }),
       sourceId: node.entity.sourceId,
@@ -1357,18 +1339,11 @@ export class SessionNavigatorService implements vscode.Disposable {
       || !this.settings().some(setting => sourceIdFor(setting) === entity.sourceId)) return undefined;
     const location = store.getLocation({ sourceId: entity.sourceId, generation: entity.generation, nativeId: entity.nativeId });
     const rootUriString = store.getSourceRoot(entity.sourceId);
-    if (location === undefined || rootUriString === undefined || location.relativePath.length === 0 || isAbsolute(location.relativePath)
-      || /^[A-Za-z]:/u.test(location.relativePath) || location.relativePath.startsWith('/') || location.relativePath.startsWith('\\')
-      || location.relativePath.split(/[\\/]+/u).includes('..')) return undefined;
-    const configuredRoot = vscode.Uri.parse(rootUriString);
-    const rootPath = getSessionCatalogStrategy(entity.provider).resolveLocationRoot(configuredRoot.fsPath);
-    const root = rootPath === configuredRoot.fsPath ? configuredRoot : vscode.Uri.file(rootPath);
-    if (await isRegularFile(root.fsPath)) return basename(root.fsPath) === location.relativePath ? root : undefined;
-    const target = vscode.Uri.joinPath(root, ...location.relativePath.split(/[\\/]+/u));
-    const [canonicalRoot, canonicalTarget] = await Promise.all([realpath(root.fsPath).catch(() => undefined), realpath(target.fsPath).catch(() => undefined)]);
-    if (canonicalRoot === undefined || canonicalTarget === undefined || !isContainedFile(canonicalRoot, canonicalTarget) || !(await isRegularFile(canonicalTarget))) return undefined;
-    if (store.getEntity(entity.sourceId, entity.nativeId)?.generation !== entity.generation) return undefined;
-    return vscode.Uri.file(canonicalTarget);
+    if (location === undefined || rootUriString === undefined) return undefined;
+    const segments = sessionLocationSegments(location.relativePath);
+    if (segments === undefined) return undefined;
+    return resolveSessionLocation(rootUriString, entity.provider, location.relativePath, segments,
+      undefined, () => store.getEntity(entity.sourceId, entity.nativeId)?.generation === entity.generation);
   }
 
   public dispose(): void {
@@ -1910,13 +1885,6 @@ function sameSessionScope(left: StudioSessionScope, right: StudioSessionScope): 
   return left.provider === right.provider && left.sourceId === right.sourceId && left.sort === right.sort;
 }
 
-function isContainedFile(rootPath: string, targetPath: string): boolean {
-  const root = resolve(rootPath);
-  const target = resolve(targetPath);
-  const suffix = relative(root, target);
-  return suffix === '' || (!isAbsolute(suffix) && suffix !== '..' && !suffix.startsWith(`..${sep}`));
-}
-
 function sameLocalPath(left: string, right: string): boolean {
   const a = resolve(left);
   const b = resolve(right);
@@ -1925,10 +1893,6 @@ function sameLocalPath(left: string, right: string): boolean {
 
 function pageFlightKey(sourceId: string, generation: string, cursor: string): string {
   return sourceId + '\u0000' + generation + '\u0000' + cursor;
-}
-
-async function isRegularFile(path: string): Promise<boolean> {
-  try { return (await lstat(path)).isFile(); } catch { return false; }
 }
 
 async function forEachBounded<T>(values: readonly T[], concurrency: number, action: (value: T) => Promise<void>): Promise<void> {

@@ -42,6 +42,16 @@ describe('record query partial-result banner', () => {
     expect(markup).toContain('Pages navigate the retained sort window');
   });
 
+  it('describes a field-sorted page hydration limit without claiming the scan stopped early', () => {
+    const markup = renderToStaticMarkup(React.createElement(RecordQueryBanner, {
+      scan: hydrationScan,
+      sort: { columnId: 'timestamp', direction: 'desc' },
+    }));
+    expect(markup).toContain('This field-sorted page reached its hydration budget.');
+    expect(markup).toContain('Pages navigate the retained sort window.');
+    expect(markup).not.toContain('Partial field sort');
+  });
+
   it('changes the dismissal identity when the page changes', () => {
     const sort = { columnId: '__ordinal', direction: 'desc' as const };
     expect(buildRecordQueryBannerIdentity(hydrationScan, sort, 'page-1'))

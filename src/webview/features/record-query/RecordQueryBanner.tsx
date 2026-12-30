@@ -39,7 +39,9 @@ export function RecordQueryBanner({ scan, sort, matchedRecords, pageIdentity }: 
     : fieldSort
       ? (
         <>
-          Partial field sort ({formatScanLimit(scan.truncatedReason)}).{' '}
+          {scan.truncatedReason === 'hydration_limit'
+            ? 'This field-sorted page reached its hydration budget.'
+            : 'Partial field sort (' + formatScanLimit(scan.truncatedReason) + ').'}{' '}
           {scan.examinedRecords} records examined ({formatBytes(scan.examinedBytes)}).{' '}
           {matchedRecords === undefined ? null : <>{matchedRecords} matching records in the examined range.{' '}</>}
           Pages navigate the retained sort window.
