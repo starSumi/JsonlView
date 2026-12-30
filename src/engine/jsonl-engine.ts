@@ -2,26 +2,18 @@ import { randomUUID } from 'node:crypto';
 import type { BigIntStats } from 'node:fs';
 import { open, stat, type FileHandle } from 'node:fs/promises';
 import { resolve } from 'node:path';
-import { summarizeDatasetRecord } from '@profiles/dataset-analysis';
-import { isBfclV3Candidate, summarizeBfclV3Record } from '@profiles/datasets/bfcl-v3';
-import { summarizeOpenTelemetryRecord } from '@shared/otel-insights';
 import { DEFAULT_HYDRATION_LIMITS, MAX_HYDRATION_LIMITS } from '@shared/hydration-limits';
 import { pathToFileURL } from 'node:url';
-import { projectConversation } from '@profiles/conversation-projection';
 import type {
   AgentRowProjection,
-  CellProjection,
-  ColumnSpec,
   DocumentSummary,
   FieldStats,
-  ParseState,
   Predicate,
   ProblemRef,
   ProblemPage,
   RecordDetail,
   RecordRef,
   RowPage,
-  RowProjection,
   RowProjectionPlan,
   RowScanBudget,
   RowSort,
@@ -36,7 +28,10 @@ import { JsonlEngineError, isAbortError } from './errors';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
 import { createNewlineScanner } from './newline-scanner';
-import { evaluatePredicate, jsonKindOf, resolveFieldPath } from './predicate';
+import { evaluatePredicate } from './predicate';
+import { RecordHydrator, type HydratedRecord } from './record-hydrator';
+import { scanProblemPage } from './problem-page-scanner';
+import { defaultColumns, projectRow } from './row-projector';
 import {
   insertSortCandidate,
   isOrdinalSort,
@@ -45,6 +40,7 @@ import {
   sortValueForColumn,
 } from './row-sort';
 import { ProgressiveSchemaTracker } from './schema';
+import { SerialExecutor, type QueuePriority } from './serial-executor';
 import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace, withTrace, type QueryTimingContext } from './query-timing';
 import {
   AdaptiveSegmentIndex,
@@ -94,7 +90,6 @@ import {
   type FullSourceFingerprint,
   type ReadWaitObserver,
   type SourceFingerprint,
-  readFileHandle,
 } from './snapshot-fingerprint';
 
 const DEFAULT_FINGERPRINT_BYTES = 64 * 1024;
@@ -125,134 +120,9 @@ interface NormalizedOptions {
   newlineScanner: NativeNewlineScannerSetting;
 }
 
-interface HydratedRecord {
-  internal: InternalRecordRef;
-  ref: RecordRef;
-  state: ParseState;
-  rawPreview: string;
-  rawComplete: boolean;
-  value?: unknown;
-  problems: ProblemRef[];
-}
-
 interface SortCandidate {
   internal: InternalRecordRef;
   key: unknown;
-}
-
-interface SerialExecutorTask {
-  name: JsonlEngineQueueOperation;
-  operation: () => Promise<unknown>;
-  resolve: (value: unknown) => void;
-  reject: (error: unknown) => void;
-  blockedBy: JsonlEngineQueueOperation;
-  enqueuedAt: number | undefined;
-  onTiming: ((queueWaitMs: number, engineExecMs: number, blockedBy: JsonlEngineQueueOperation) => void) | undefined;
-}
-
-type QueuePriority = 'interactive' | 'background';
-
-class SerialExecutor {
-  private pending = 0;
-  private activeOperation: JsonlEngineQueueOperation | undefined;
-  private readonly interactiveQueue: SerialExecutorTask[] = [];
-  private readonly backgroundQueue: SerialExecutorTask[] = [];
-  private readonly idleWaiters: Array<() => void> = [];
-  private readonly maximumPending: number;
-
-  constructor(maximumPending: number) {
-    this.maximumPending = maximumPending;
-  }
-
-  run<T>(
-    name: JsonlEngineQueueOperation,
-    operation: () => Promise<T>,
-    onTiming?: (queueWaitMs: number, engineExecMs: number, blockedBy: JsonlEngineQueueOperation) => void,
-    priority: QueuePriority = name === 'index_more' ? 'background' : 'interactive',
-  ): Promise<T> {
-    if (this.pending >= this.maximumPending) {
-      return Promise.reject(new JsonlEngineError(
-        'QUEUE_FULL',
-        `The JSONL engine already has ${String(this.pending)} pending operations.`,
-      ));
-    }
-    const isBackground = priority === 'background';
-    const blockedBy = isBackground
-      ? this.backgroundQueue.at(-1)?.name
-        ?? this.interactiveQueue.at(-1)?.name
-        ?? this.activeOperation
-        ?? 'none'
-      : this.interactiveQueue.at(-1)?.name ?? this.activeOperation ?? 'none';
-    const enqueuedAt = onTiming === undefined ? undefined : performance.now();
-    this.pending += 1;
-
-    return new Promise<T>((resolve, reject) => {
-      const task: SerialExecutorTask = {
-        name,
-        operation,
-        resolve: (value) => resolve(value as T),
-        reject,
-        blockedBy,
-        enqueuedAt,
-        onTiming,
-      };
-      (isBackground ? this.backgroundQueue : this.interactiveQueue).push(task);
-      this.dispatch();
-    });
-  }
-
-  idle(): Promise<void> {
-    if (this.pending === 0) return Promise.resolve();
-    return new Promise((resolve) => this.idleWaiters.push(resolve));
-  }
-
-  private dispatch(): void {
-    if (this.activeOperation !== undefined) return;
-    const task = this.interactiveQueue.shift() ?? this.backgroundQueue.shift();
-    if (task === undefined) return;
-
-    this.activeOperation = task.name;
-    const startedAt = task.onTiming === undefined ? undefined : performance.now();
-    const queueWaitMs = task.enqueuedAt === undefined || startedAt === undefined
-      ? undefined
-      : startedAt - task.enqueuedAt;
-    let result: Promise<unknown>;
-    try {
-      result = task.operation();
-    } catch (error) {
-      result = Promise.reject(error);
-    }
-    void result.then(
-      (value) => this.complete(task, startedAt, queueWaitMs, () => task.resolve(value)),
-      (error: unknown) => this.complete(task, startedAt, queueWaitMs, () => task.reject(error)),
-    );
-  }
-
-  private complete(
-    task: SerialExecutorTask,
-    startedAt: number | undefined,
-    queueWaitMs: number | undefined,
-    settle: () => void,
-  ): void {
-    this.activeOperation = undefined;
-    try {
-      if (queueWaitMs !== undefined && startedAt !== undefined) {
-        try {
-          const engineExecMs = performance.now() - startedAt;
-          task.onTiming?.(queueWaitMs, engineExecMs, task.blockedBy);
-        } catch {
-          // A diagnostic callback must never change the operation result.
-        }
-      }
-    } finally {
-      settle();
-      this.pending -= 1;
-      if (this.pending === 0) {
-        for (const resolve of this.idleWaiters.splice(0)) resolve();
-      }
-      this.dispatch();
-    }
-  }
 }
 
 /**
@@ -282,6 +152,7 @@ export class JsonlFileEngine {
   private readonly index: AdaptiveSegmentIndex;
   private exactSnapshotIndexWork: ReturnType<typeof createExactSnapshotIndexWork>;
   private readonly schema: ProgressiveSchemaTracker;
+  private readonly hydrator: RecordHydrator;
   private closing = false;
   private closed = false;
   private invalidated = false;
@@ -335,6 +206,9 @@ export class JsonlFileEngine {
       maxExamples: options.schemaMaxExamples,
       exampleCharacters: options.rowPreviewCharacters,
     });
+    this.hydrator = new RecordHydrator(handle, options,
+      (internal) => this.index.toPublic(internal, this.snapshot.generation),
+      (internal, state, value) => this.observe(internal, state, value));
   }
 
   static async open(filePath: string, options: JsonlEngineOptions = {}): Promise<JsonlFileEngine> {
@@ -681,7 +555,7 @@ export class JsonlFileEngine {
             scanTruncatedReason = 'hydration_limit';
             break;
           }
-          const candidate = await this.hydrate(internal, guard, false, readWindow, timing, onReadWait);
+          const candidate = await this.hydrator.hydrate(internal, guard, false, readWindow, timing, onReadWait);
           options.onHydrated?.({ value: candidate.value, ref: candidate.ref, parseState: candidate.state });
           guard();
           if (options.predicate !== undefined && candidate.value === undefined) {
@@ -744,7 +618,7 @@ export class JsonlFileEngine {
             scanTruncatedReason = 'hydration_limit';
             break;
           }
-          const candidate = await this.hydrate(internal, guard, false, undefined, timing, onReadWait);
+          const candidate = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
           options.onHydrated?.({ value: candidate.value, ref: candidate.ref, parseState: candidate.state });
           guard();
           if (options.predicate !== undefined && candidate.value === undefined) {
@@ -776,12 +650,12 @@ export class JsonlFileEngine {
       if (direction === 'backward') selected = selected.reverse();
       const columns = materializeRows
         ? options.columns === undefined
-          ? this.defaultColumns(options.enricher?.columns)
+          ? defaultColumns(options.enricher?.columns, this.options.defaultColumnLimit, this.schema)
           : options.columns.slice(0, MAX_TABLE_COLUMNS)
         : [];
       const rows = materializeRows
         ? withTrace(timing, 'projectionMs', () => selected.map(({ hydrated, profile }) =>
-          this.projectRow(hydrated, columns, profile, options.enricher?.profileId, projection)))
+          projectRow(hydrated, columns, this.options.rowPreviewCharacters, profile, options.enricher?.profileId, projection)))
         : [];
       const firstOrdinal = selected[0]?.hydrated.internal.ordinal;
       const lastOrdinal = selected[selected.length - 1]?.hydrated.internal.ordinal;
@@ -913,7 +787,7 @@ export class JsonlFileEngine {
           truncatedReason = 'hydration_limit';
           break;
         }
-        const hydrated = await this.hydrate(internal, guard, false, undefined, timing, onReadWait);
+        const hydrated = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
         options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
         guard();
         const profile = hydrated.value === undefined
@@ -942,7 +816,7 @@ export class JsonlFileEngine {
           truncatedReason = 'byte_limit';
           break;
         }
-        const hydrated = await this.hydrate(internal, guard, false, undefined, timing, onReadWait);
+        const hydrated = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
         options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
         if (hydrated.value === undefined) sawUninspectableRecord = true;
         const profile = hydrated.value === undefined
@@ -983,12 +857,12 @@ export class JsonlFileEngine {
     // Hydration observes schema fields needed by a cold page's default columns.
     const columns = materializeRows
       ? options.columns === undefined
-        ? this.defaultColumns(options.enricher?.columns)
+        ? defaultColumns(options.enricher?.columns, this.options.defaultColumnLimit, this.schema)
         : options.columns.slice(0, MAX_TABLE_COLUMNS)
       : [];
     const rows = materializeRows
       ? withTrace(timing, 'projectionMs', () => selected.map(({ hydrated, profile }) =>
-        this.projectRow(hydrated, columns, profile, options.enricher?.profileId, projection)))
+        projectRow(hydrated, columns, this.options.rowPreviewCharacters, profile, options.enricher?.profileId, projection)))
       : [];
     const firstOrdinal = selected[0]?.hydrated.internal.ordinal;
     const lastOrdinal = selected.at(-1)?.hydrated.internal.ordinal;
@@ -1054,7 +928,7 @@ export class JsonlFileEngine {
     const scanBudget = requestedScanBudget ?? defaultScanBudget(Date.now());
     const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
     let columns = options.columns === undefined
-      ? this.defaultColumns(options.enricher?.columns)
+      ? defaultColumns(options.enricher?.columns, this.options.defaultColumnLimit, this.schema)
       : options.columns.slice(0, MAX_TABLE_COLUMNS);
     const sortColumn = columns.find((column) => column.id === sort.columnId)
       ?? (sort.columnId === '__ordinal'
@@ -1096,7 +970,7 @@ export class JsonlFileEngine {
         truncatedReason = 'byte_limit';
         break;
       }
-      const hydrated = await this.hydrate(internal, guard, false, undefined, timing, onReadWait);
+      const hydrated = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
       options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
       if (options.predicate !== undefined && hydrated.value === undefined) {
         sawUninspectableRecord = true;
@@ -1133,7 +1007,7 @@ export class JsonlFileEngine {
         hydrationTruncated = true;
         break;
       }
-      const hydrated = await this.hydrate(candidate.internal, guard, false, undefined, timing, onReadWait);
+      const hydrated = await this.hydrator.hydrate(candidate.internal, guard, false, undefined, timing, onReadWait);
       const profile = hydrated.value === undefined
         ? undefined
         : withTrace(timing, 'projectionMs', () => options.enricher?.project(hydrated.value, hydrated.ref));
@@ -1142,7 +1016,7 @@ export class JsonlFileEngine {
     }
     const rows = materializeRows
       ? withTrace(timing, 'projectionMs', () => selected.map(({ hydrated, profile }) =>
-        this.projectRow(hydrated, columns, profile, options.enricher?.profileId, projection)))
+        projectRow(hydrated, columns, this.options.rowPreviewCharacters, profile, options.enricher?.profileId, projection)))
       : [];
     const hasMoreRetainedMatches = candidates.length > Number(windowEnd);
     const hasAfter = hydrationTruncated || hasMoreRetainedMatches;
@@ -1198,96 +1072,15 @@ export class JsonlFileEngine {
       const anchor = options.anchorOrdinal === undefined
         ? undefined
         : parseNonNegativeBigInt(options.anchorOrdinal, 'anchorOrdinal');
-
-      if (direction === 'backward') await this.index.finish(guard);
-      let ordinal = direction === 'backward'
-        ? (anchor === undefined ? (this.index.totalRecords ?? 0n) - 1n : anchor - 1n)
-        : (anchor === undefined ? 0n : anchor + 1n);
-      const items: ProblemRef[] = [];
-      let examinedRecords = 0n;
-      let examinedBytes = 0n;
-      let lastExamined: bigint | undefined;
-      let firstExamined: bigint | undefined;
-      let truncatedReason: ScanTruncationReason | undefined;
-      let stoppedByPageLimit = false;
-      let reachedBoundary = false;
-
-      while (ordinal >= 0n) {
-        guard();
-        truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
-        if (truncatedReason !== undefined) break;
-        const internal = await this.index.getRecord(ordinal, guard);
-        if (internal === undefined) {
-          reachedBoundary = true;
-          break;
-        }
-        if (
-          scanBudget?.maxExaminedBytes !== undefined
-          && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-        ) {
-          truncatedReason = 'byte_limit';
-          break;
-        }
-
-        const { problems } = await this.hydrate(internal, guard);
-        examinedRecords += 1n;
-        examinedBytes += internal.contentByteLength;
-        firstExamined ??= ordinal;
-        lastExamined = ordinal;
-        if (problems.length > 0) {
-          // Keep a physical record's entries together. This may return more
-          // than `limit` when one record has multiple diagnostics, avoiding a
-          // continuation cursor that would duplicate or drop an entry.
-          items.push(...problems);
-          if (items.length >= limit) {
-            stoppedByPageLimit = true;
-            break;
-          }
-        }
-        ordinal += direction === 'forward' ? 1n : -1n;
-      }
-
-      const nextOrdinal = lastExamined === undefined
-        ? ordinal
-        : lastExamined + (direction === 'forward' ? 1n : -1n);
-      // Do not probe the next record here: doing so would perform work after a
-      // caller's scan budget was exhausted. Index state is enough to describe
-      // whether continuation may have more physical records.
-      const hasMoreRecords = direction === 'backward'
-        ? nextOrdinal >= 0n && nextOrdinal < (this.index.totalRecords ?? 0n)
-        : nextOrdinal >= 0n && (nextOrdinal < this.index.indexedRecords || !this.index.indexingComplete);
-      const complete = truncatedReason === undefined
-        && (!stoppedByPageLimit || !hasMoreRecords)
-        && anchor === undefined
-        && (reachedBoundary || (!hasMoreRecords && lastExamined !== undefined));
-      const total = this.index.totalRecords;
-      const startOrdinal = direction === 'forward'
-        ? (anchor ?? 0n)
-        : (anchor === undefined ? (total ?? 0n) : anchor);
-      const hasBefore = direction === 'backward'
-        ? hasMoreRecords
-        : (firstExamined ?? startOrdinal) > 0n;
-      const hasAfter = direction === 'backward'
-        ? total !== undefined && startOrdinal < total - 1n
-        : hasMoreRecords;
-
-      await this.assertSnapshotUnchanged(guard);
-      return {
-        items,
-        anchorOrdinal: (lastExamined ?? anchor ?? 0n).toString(),
-        hasBefore,
-        hasAfter,
-        indexedRecords: this.index.indexedRecords.toString(),
-        observedProblemRecords: this.schema.problemRecordCount.toString(),
-        complete,
-        scan: {
-          examinedRecords: examinedRecords.toString(),
-          examinedBytes: examinedBytes.toString(),
-          ...(lastExamined === undefined ? {} : { cursorOrdinal: lastExamined.toString() }),
-          direction,
-          ...(truncatedReason === undefined ? {} : { truncatedReason }),
-        },
-      };
+      return scanProblemPage({
+        index: this.index,
+        options: { anchor, direction, limit, scanBudget },
+        guard,
+        hydrate: (internal, currentGuard) => this.hydrator.hydrate(internal, currentGuard),
+        assertSnapshot: (currentGuard) => this.assertSnapshotUnchanged(currentGuard),
+        observedProblemRecords: () => this.schema.problemRecordCount,
+        scanLimitBeforeNextRecord,
+      });
     });
   }
 
@@ -1303,7 +1096,7 @@ export class JsonlFileEngine {
       if (internal === undefined || !sameCoordinates(internal, ref, this.snapshot.generation)) {
         throw new JsonlEngineError('INVALID_RECORD_REF', 'Record coordinates do not match the current snapshot index.');
       }
-      const hydrated = await this.hydrate(internal, guard, options.full === true);
+      const hydrated = await this.hydrator.hydrate(internal, guard, options.full === true);
       const profile = hydrated.value === undefined
         ? undefined
         : options.enricher?.project(hydrated.value, hydrated.ref);
@@ -1340,7 +1133,7 @@ export class JsonlFileEngine {
         return { sourceGeneration: this.snapshot.generation, text: '', complete: false };
       }
       await assertBoundaryFingerprints(this.handle, this.fileSize, this.prefixFingerprint, this.tailFingerprint, guard);
-      const bytes = await this.readExactly(internal.byteStart, Number(internal.contentByteLength), guard);
+      const bytes = await this.hydrator.readExactly(internal.byteStart, Number(internal.contentByteLength), guard);
       let text: string;
       try {
         text = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true }).decode(bytes);
@@ -1707,124 +1500,6 @@ export class JsonlFileEngine {
     this.invalidated = true;
   }
 
-  private async hydrate(
-    internal: InternalRecordRef,
-    guard: () => void,
-    full = false,
-    readWindow?: ForwardPageReadWindow,
-    timing?: QueryTimingContext,
-    onReadWait?: ReadWaitObserver,
-  ): Promise<HydratedRecord> {
-    guard();
-    const hydrationLimit = full ? this.options.fullRecordMaxBytes : this.options.maxRecordBytes;
-    if (internal.contentByteLength > BigInt(hydrationLimit)) {
-      internal.parseState = 'oversized';
-      const previewLength = Number(internal.contentByteLength < BigInt(this.options.previewBytes)
-        ? internal.contentByteLength
-        : BigInt(this.options.previewBytes));
-      const previewBytes = await this.readExactly(internal.byteStart, previewLength, guard, undefined, previewLength, onReadWait);
-      const rawPreview = decodePreview(stripInitialBom(previewBytes, internal.ordinal));
-      const ref = this.index.toPublic(internal, this.snapshot.generation);
-      const problems: ProblemRef[] = [{
-        code: 'OVERSIZED_RECORD',
-        message: full
-          ? `Record is ${internal.contentByteLength.toString()} bytes; explicit detail hydration is capped at ${String(hydrationLimit)} bytes.`
-          : `Record is ${internal.contentByteLength.toString()} bytes; automatic hydration is capped at ${String(hydrationLimit)} bytes.`,
-        severity: 'warning',
-        ref,
-      }];
-      if (hasInitialBom(previewBytes, internal.ordinal)) {
-        problems.push(nonStandardBomProblem(ref));
-      }
-      this.observe(internal, 'problem');
-      return { internal, ref, state: 'oversized', rawPreview, rawComplete: false, problems };
-    }
-
-    const length = Number(internal.contentByteLength);
-    const bytes = await this.readExactly(
-      internal.byteStart,
-      length,
-      guard,
-      readWindow,
-      length + internal.delimiterByteLength,
-      onReadWait,
-    );
-    const hasBom = hasInitialBom(bytes, internal.ordinal);
-    const content = stripInitialBom(bytes, internal.ordinal);
-    let text: string;
-    try {
-      text = withTrace(timing, 'parseMs', () => new TextDecoder('utf-8', { fatal: true }).decode(content));
-    } catch (error) {
-      internal.parseState = 'encoding_error';
-      const ref = this.index.toPublic(internal, this.snapshot.generation);
-      const problems: ProblemRef[] = [{
-        code: 'INVALID_UTF8',
-        message: 'Record is not valid UTF-8.',
-        severity: 'error',
-        ref,
-      }];
-      this.observe(internal, 'problem');
-      return {
-        internal,
-        ref,
-        state: 'encoding_error',
-        rawPreview: decodePreview(content),
-        rawComplete: true,
-        problems,
-      };
-    }
-
-    if (text.trim().length === 0) {
-      internal.parseState = 'blank';
-      const ref = this.index.toPublic(internal, this.snapshot.generation);
-      const problems: ProblemRef[] = [{
-        code: 'BLANK_RECORD',
-        message: 'Physical JSONL record is blank.',
-        severity: 'warning',
-        ref,
-      }];
-      this.observe(internal, 'problem');
-      return { internal, ref, state: 'blank', rawPreview: text, rawComplete: true, problems };
-    }
-
-    let value: unknown;
-    try {
-      value = withTrace(timing, 'parseMs', () => JSON.parse(text) as unknown);
-    } catch (error) {
-      internal.parseState = 'invalid_json';
-      const ref = this.index.toPublic(internal, this.snapshot.generation);
-      const details = error instanceof Error ? error.message : 'JSON parsing failed.';
-      const problems: ProblemRef[] = [{
-        code: 'INVALID_JSON',
-        message: truncateCharacters(details, this.options.rowPreviewCharacters),
-        severity: 'error',
-        ref,
-      }];
-      this.observe(internal, 'problem');
-      return {
-        internal,
-        ref,
-        state: 'invalid_json',
-        rawPreview: text,
-        rawComplete: true,
-        problems,
-      };
-    }
-
-    internal.parseState = 'valid';
-    const ref = this.index.toPublic(internal, this.snapshot.generation);
-    this.observe(internal, 'valid', value);
-    return {
-      internal,
-      ref,
-      state: 'valid',
-      rawPreview: text,
-      rawComplete: true,
-      value,
-      problems: hasBom ? [nonStandardBomProblem(ref)] : [],
-    };
-  }
-
   private observe(internal: InternalRecordRef, state: 'valid' | 'problem', value?: unknown): void {
     const location = this.index.locate(internal.ordinal);
     if (location === undefined) return;
@@ -1836,39 +1511,6 @@ export class JsonlFileEngine {
       state,
       value,
     );
-  }
-
-  private async readExactly(
-    start: bigint,
-    length: number,
-    guard: () => void,
-    readWindow?: ForwardPageReadWindow,
-    recordSpan = length,
-    onReadWait?: ReadWaitObserver,
-  ): Promise<Buffer> {
-    if (length === 0) return Buffer.alloc(0);
-    const cached = await readWindow?.read(start, length, recordSpan, guard, onReadWait);
-    if (cached !== undefined) return cached;
-    const result = Buffer.allocUnsafe(length);
-    let offset = 0;
-    while (offset < length) {
-      guard();
-      const readLength = Math.min(this.options.readChunkBytes, length - offset);
-      const bytesRead = await readFileHandle(
-        this.handle,
-        result,
-        offset,
-        readLength,
-        start + BigInt(offset),
-        onReadWait,
-      );
-      guard();
-      if (bytesRead <= 0) {
-        throw new JsonlEngineError('UNEXPECTED_EOF', 'The JSONL record ended before its indexed byte boundary.');
-      }
-      offset += bytesRead;
-    }
-    return result;
   }
 
   private matches(
@@ -1885,80 +1527,6 @@ export class JsonlFileEngine {
       hydrated.value,
       profileFields === undefined ? {} : { profileFields },
     );
-  }
-
-  private defaultColumns(profileColumns: readonly ColumnSpec[] | undefined): ColumnSpec[] {
-    const columns = profileColumns?.slice(0, this.options.defaultColumnLimit) ?? [];
-    if (columns.length > 0) return columns;
-    const remaining = Math.max(0, this.options.defaultColumnLimit - columns.length);
-    for (const path of this.schema.suggestedPaths(remaining)) {
-      const label = path.tokens.length === 0
-        ? 'Value'
-        : String(path.tokens[path.tokens.length - 1]?.value ?? 'Value');
-      columns.push({ id: JSON.stringify(path.tokens), label, path, source: 'record' });
-    }
-    return columns;
-  }
-
-  private projectRow(
-    hydrated: HydratedRecord,
-    columns: ColumnSpec[],
-    profile?: AgentRowProjection,
-    selectedProfileId?: string,
-    projection: RowProjectionPlan = resolveRowProjectionPlan(undefined, selectedProfileId),
-  ): RowProjection {
-    const genericSummary = summaryForRecord(hydrated, this.options.rowPreviewCharacters);
-    const cells = columns.flatMap((column): CellProjection[] => {
-      if (column.source === 'system' && column.id === '$ordinal') {
-        const ordinal = hydrated.internal.ordinal;
-        return [ordinal <= BigInt(Number.MAX_SAFE_INTEGER)
-          ? { columnId: column.id, kind: 'integer', value: Number(ordinal) }
-          : { columnId: column.id, kind: 'integer', preview: ordinal.toString() }];
-      }
-      if (column.source === 'profile') {
-        if (profile === undefined) {
-          if (column.id === 'summary' || column.id === 'message') {
-            return [cellForValue(column.id, genericSummary, this.options.rowPreviewCharacters)];
-          }
-          return [{ columnId: column.id }];
-        }
-        const value = Object.hasOwn(profile, column.id)
-          ? (profile as AgentRowProjection & Record<string, unknown>)[column.id]
-          : profile.derivedFields?.[column.id];
-        if (value === undefined) return [{ columnId: column.id }];
-        return [cellForValue(
-          column.id,
-          value,
-          this.options.rowPreviewCharacters,
-        )];
-      }
-      if (column.source !== 'record' || column.path === undefined || hydrated.value === undefined) return [];
-      const resolved = resolveFieldPath(hydrated.value, column.path);
-      if (!resolved.exists) return [{ columnId: column.id }];
-      return [cellForValue(column.id, resolved.value, this.options.rowPreviewCharacters)];
-    });
-
-    const bfclV3 = projection.dataset && hydrated.value !== undefined && isBfclV3Candidate(hydrated.value)
-      ? summarizeBfclV3Record(hydrated.value)
-      : undefined;
-    const opentelemetry = selectedProfileId === 'opentelemetry' && hydrated.value !== undefined
-      ? summarizeOpenTelemetryRecord(hydrated.value)
-      : undefined;
-    const datasetInsights = bfclV3 !== undefined
-      ? { bfclV3 }
-      : (opentelemetry?.recognized === true ? { opentelemetry } : undefined);
-    return {
-      ref: hydrated.ref,
-      ...(hydrated.value === undefined ? {} : { kind: jsonKindOf(hydrated.value) }),
-      cells,
-      genericSummary,
-      ...(projection.conversation ? { conversation: projectConversation(hydrated.value, profile) } : {}),
-      ...(projection.dataset
-        ? { dataset: summarizeDatasetRecord(hydrated.value, hydrated.ref.parseState) } : {}),
-      ...(datasetInsights === undefined ? {} : { datasetInsights }),
-      ...(profile === undefined ? {} : { profile }),
-      ...(hydrated.problems.length === 0 ? {} : { problems: hydrated.problems }),
-    };
   }
 }
 
@@ -2074,78 +1642,6 @@ function safeScheme(uri: string): string {
     return new URL(uri).protocol.replace(/:$/, '');
   } catch {
     return 'file';
-  }
-}
-
-function hasInitialBom(buffer: Buffer, ordinal: bigint): boolean {
-  return ordinal === 0n
-    && buffer.length >= 3
-    && buffer[0] === 0xef
-    && buffer[1] === 0xbb
-    && buffer[2] === 0xbf;
-}
-
-function stripInitialBom(buffer: Buffer, ordinal: bigint): Buffer {
-  return hasInitialBom(buffer, ordinal)
-    ? buffer.subarray(3)
-    : buffer;
-}
-
-function nonStandardBomProblem(ref: RecordRef): ProblemRef {
-  return {
-    code: 'NON_STANDARD_BOM',
-    message: 'A UTF-8 BOM was tolerated for recovery, but JSON Lines producers should not emit one.',
-    severity: 'warning',
-    ref,
-  };
-}
-
-function decodePreview(buffer: Buffer): string {
-  return new TextDecoder('utf-8', { fatal: false }).decode(buffer);
-}
-
-function truncateCharacters(value: string, maximum: number): string {
-  return value.length <= maximum ? value : `${value.slice(0, Math.max(0, maximum - 3))}...`;
-}
-
-function cellForValue(columnId: string, value: unknown, maximum: number): CellProjection {
-  const kind = jsonKindOf(value);
-  if (typeof value === 'string') {
-    return value.length <= maximum
-      ? { columnId, kind, value }
-      : { columnId, kind, preview: truncateCharacters(value, maximum), truncated: true };
-  }
-  if (value === null || typeof value === 'number' || typeof value === 'boolean') {
-    return { columnId, kind, value };
-  }
-  let rendered: string;
-  try {
-    rendered = JSON.stringify(value);
-  } catch {
-    rendered = String(value);
-  }
-  return {
-    columnId,
-    kind,
-    preview: truncateCharacters(rendered, maximum),
-    ...(rendered.length <= maximum ? {} : { truncated: true }),
-  };
-}
-
-function summaryForRecord(hydrated: HydratedRecord, maximum: number): string {
-  switch (hydrated.state) {
-    case 'blank': return '[blank record]';
-    case 'encoding_error': return `[invalid UTF-8] ${truncateCharacters(hydrated.rawPreview, maximum)}`;
-    case 'invalid_json': return `[invalid JSON] ${truncateCharacters(hydrated.rawPreview, maximum)}`;
-    case 'oversized': return `[oversized ${hydrated.internal.contentByteLength.toString()} bytes] ${truncateCharacters(hydrated.rawPreview, maximum)}`;
-    case 'valid': {
-      try {
-        return truncateCharacters(JSON.stringify(hydrated.value), maximum);
-      } catch {
-        return truncateCharacters(String(hydrated.value), maximum);
-      }
-    }
-    case 'unknown': return '[unparsed record]';
   }
 }
 
