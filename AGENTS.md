@@ -333,6 +333,8 @@ clipboard path, and never changes activation safety or includes source data.
   from package.json.
 - The development toolchain requires Node >=22.12.0; the repository pins
   Node 24.15.0.
+- scripts/check-docs-mermaid.mjs uses the pinned mermaid 12.4.1 parser to
+  validate fenced Mermaid diagrams without rendering.
 - Install with pnpm install --frozen-lockfile.
 - Dependency maintenance keeps the Biome schema aligned with its pinned CLI,
   pairs CodeQL init/analyze revisions, and reviews locked Rust license notices
