@@ -336,6 +336,8 @@ clipboard path, and never changes activation safety or includes source data.
 - scripts/check-docs-mermaid.mjs uses the pinned mermaid 12.4.1 parser to
   validate fenced Mermaid diagrams without rendering.
 - Install with pnpm install --frozen-lockfile.
+- The @napi-rs/cli dev dependency is pinned to 3.12.0 for pnpm native:build;
+  validate generated add-ons with pnpm native:verify.
 - Dependency maintenance keeps the Biome schema aligned with its pinned CLI,
   pairs CodeQL init/analyze revisions, and reviews locked Rust license notices
   before promotion. Workspace overrides pin audited transitive dependencies to
