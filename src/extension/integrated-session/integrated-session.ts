@@ -12,9 +12,6 @@ import type {
   RowPage,
   RowProjection,
   DatasetRuntimeProvenanceV1,
-  DatasetDetectionStageV1,
-  DatasetDetectionTerminalStatusV1,
-  DatasetDetectionTerminalV1,
 } from '@shared/types';
 import {
   JsonlEngineError,
@@ -25,7 +22,7 @@ import {
   type RowEnricher,
   type SourceRefreshResult,
 } from '../../engine';
-import { createProfileRegistry, type AgentProfileRegistry, type GenericRecordSample } from '../../profiles';
+import { createProfileRegistry, type AgentProfileRegistry } from '../../profiles';
 import type { IJsonlSessionPort, ProblemPageRequest, RecordPageRequest } from '../../application';
 import { runInsightQuery } from '../insight-query';
 import {
@@ -38,35 +35,20 @@ import {
   profileColumns,
   profilePredicateFields,
 } from './profile';
-import { DatasetHeadInspection, pendingDatasetProvenance, terminalDatasetProvenance } from '@profiles/dataset-runtime';
+import { pendingDatasetProvenance } from '@profiles/dataset-runtime';
 import { DOCUMENT_GRAPH_LIMIT, DOCUMENT_GRAPH_MAX_BYTES, DOCUMENT_GRAPH_DEADLINE_MS } from '@shared/document-graph';
 import { evaluatePredicate } from '@engine/predicate';
 import { lookupLineageRecord } from '@application/use-cases/lookup-lineage-record';
 import type { LineageLookupRelation, LineageLookupReply } from '@shared/contracts/lineage';
 import { LINEAGE_LOOKUP_MAX_BYTES } from '@shared/contracts/lineage';
+import { ProfileDetection, type DetectedProfileState, type ProfileDetectionOptions } from './profile-detection';
+import { linkAbort, throwIfAborted, waitForOperation } from './session-cancellation';
 
-const DETECTION_HEAD_SAMPLE_LIMIT = 32;
-const DETECTION_TAIL_SAMPLE_LIMIT = 32;
-const DETECTION_STRATUM_SAMPLE_LIMIT = 8;
-const DETECTION_STRATUM_PERCENTAGES = [25n, 50n, 75n] as const;
-const DETECTION_MAX_MILLISECONDS = 5_000;
+export type { DatasetDetectionReceipt } from './profile-detection';
 
-/** Local metadata only; never carries values, paths, fingerprints or free-form errors. */
-export interface DatasetDetectionReceipt {
-  operationId: number;
-  generation: string;
-  sourceEpoch: number;
-  profileEpoch: number;
-  stage: DatasetDetectionStageV1;
-  status: Exclude<DatasetRuntimeProvenanceV1['status'], 'pending'>;
-  elapsedMs: number;
-  code?: DatasetDetectionTerminalV1['code'];
-}
-
-export interface IntegratedSessionOptions {
+export interface IntegratedSessionOptions extends ProfileDetectionOptions {
   documentId?: string;
   uri: string;
-  autoDetectProfiles?: boolean;
   /** Return a generic shell first and detect the semantic profile after the first page. */
   deferProfileDetection?: boolean;
   maxRecordBytes?: number;
@@ -78,9 +60,6 @@ export interface IntegratedSessionOptions {
   backgroundIndexing?: boolean;
   /** Report a non-cancellation background indexing failure without source data. */
   onBackgroundIndexError?: (error: unknown) => void;
-  /** Internal operation deadline, clamped to 1..30,000 ms; does not preempt synchronous CPU. */
-  profileDetectionMaxMilliseconds?: number;
-  onDatasetDetection?: (receipt: DatasetDetectionReceipt) => void;
   insightsMaxExaminedRecords?: number;
   insightsMaxExaminedBytes?: number;
   insightsMaxMilliseconds?: number;
@@ -88,12 +67,6 @@ export interface IntegratedSessionOptions {
 
 export type SummaryListener = (summary: DocumentSummary) => void;
 export type FollowModeListener = (enabled: boolean) => void;
-
-interface DetectedProfileState {
-  profileId: string;
-  suggestions: ProfileSuggestion[];
-  datasetProvenance: DatasetRuntimeProvenanceV1;
-}
 
 interface RebuildOptions {
   expected?: FollowRecoveryIdentity;
@@ -106,6 +79,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   private readonly filePath: string;
   private readonly options: IntegratedSessionOptions;
   private readonly registry: AgentProfileRegistry;
+  private readonly profileDetection: ProfileDetection;
   private readonly listeners = new Set<SummaryListener>();
   private readonly followListeners = new Set<FollowModeListener>();
   private engine: JsonlFileEngine;
@@ -124,7 +98,6 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   private profileDetectionAbort: AbortController | undefined;
   private profileDetectionInFlight: Promise<void> | undefined;
   private profileDetectionScheduled = false;
-  private nextDetectionOperationId = 0;
   private headDetectionGeneration: string | undefined;
   private tailDetectionGeneration: string | undefined;
   private tailDetectionRequested = false;
@@ -140,6 +113,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     this.options = options;
     this.engine = engine;
     this.registry = createProfileRegistry();
+    this.profileDetection = new ProfileDetection(filePath, this.registry, options);
   }
 
   public static async open(
@@ -162,12 +136,12 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     try {
       if (options.deferProfileDetection === true && options.autoDetectProfiles !== false) {
         session.publishProfileState({
-          profileId: 'generic', suggestions: session.zeroScoreSuggestions(),
+          profileId: 'generic', suggestions: session.profileDetection.zeroScoreSuggestions(),
           datasetProvenance: pendingDatasetProvenance(),
         });
         return session;
       }
-      const detected = await session.detectProfile(engine, signal, {
+      const detected = await session.profileDetection.detect(engine, session.profileEpoch, signal, {
         includeTail: engine.getSummary().indexingComplete,
       });
       throwIfAborted(signal);
@@ -554,7 +528,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
           throw new FollowRecoveryTerminalError('truncate');
         }
       }
-      const detected = await this.detectProfile(next, signal, {
+      const detected = await this.profileDetection.detect(next, this.profileEpoch, signal, {
         includeTail: next.getSummary().indexingComplete,
       });
       throwIfAborted(signal);
@@ -608,196 +582,6 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       if (!adopted) await next.dispose();
       throw options.requireStable === true ? normalizeStableRebuildError(error) : error;
     }
-  }
-
-  private async detectProfile(
-    engine: JsonlFileEngine,
-    signal?: AbortSignal,
-    options: { includeTail?: boolean } = {},
-  ): Promise<DetectedProfileState> {
-    const startedAt = performance.now();
-    const operationId = Math.min(Number.MAX_SAFE_INTEGER, this.nextDetectionOperationId + 1);
-    this.nextDetectionOperationId = operationId;
-    const profileEpoch = this.profileEpoch;
-    let stage: DatasetDetectionStageV1 = 'not-started';
-    const terminalState = (status: DatasetDetectionTerminalStatusV1): DetectedProfileState => ({
-      profileId: 'generic', suggestions: this.zeroScoreSuggestions(),
-      datasetProvenance: terminalDatasetProvenance(status, stage),
-    });
-    let result: DetectedProfileState;
-    if (this.options.autoDetectProfiles === false) {
-      result = terminalState('disabled');
-    } else {
-      const requested = this.options.profileDetectionMaxMilliseconds ?? DETECTION_MAX_MILLISECONDS;
-      const maxMilliseconds = Number.isFinite(requested)
-        ? Math.max(1, Math.min(30_000, Math.floor(requested))) : DETECTION_MAX_MILLISECONDS;
-      const controller = new AbortController();
-      let interruptedState: DetectedProfileState | undefined;
-      let interrupt!: (state: DetectedProfileState) => void;
-      const interrupted = new Promise<DetectedProfileState>((resolve) => { interrupt = resolve; });
-      const stop = (status: 'timeout' | 'cancelled'): void => {
-        if (interruptedState !== undefined) return;
-        interruptedState = terminalState(status);
-        interrupt(interruptedState);
-        controller.abort();
-      };
-      const cancel = (): void => stop('cancelled');
-      signal?.addEventListener('abort', cancel, { once: true });
-      const timer = setTimeout(() => stop('timeout'), maxMilliseconds);
-      timer.unref();
-      try {
-        if (signal?.aborted) cancel();
-        result = controller.signal.aborted ? interruptedState! : await Promise.race([
-          this.inspectProfile(engine, controller.signal, options, (next) => { stage = next; }),
-          interrupted,
-        ]);
-        if (interruptedState !== undefined) result = interruptedState;
-        else if (performance.now() - startedAt >= maxMilliseconds) {
-          stop('timeout');
-          result = interruptedState!;
-        }
-      } catch {
-        result = interruptedState ?? terminalState('failed');
-        controller.abort();
-      } finally {
-        clearTimeout(timer);
-        signal?.removeEventListener('abort', cancel);
-      }
-    }
-    const provenance = result.datasetProvenance;
-    if (provenance.status !== 'pending') {
-      try {
-        this.options.onDatasetDetection?.({
-          operationId, generation: engine.snapshot.generation, sourceEpoch: engine.snapshot.epoch ?? 0,
-          profileEpoch, stage, status: provenance.status,
-          elapsedMs: Math.min(2_147_483_647, Math.max(0, Math.round(performance.now() - startedAt))),
-          ...('terminal' in provenance ? { code: provenance.terminal.code } : {}),
-        });
-      } catch {
-        // Observability cannot turn optional detection into a document failure.
-      }
-    }
-    return result;
-  }
-
-  private async inspectProfile(
-    engine: JsonlFileEngine, signal: AbortSignal, options: { includeTail?: boolean },
-    setStage: (stage: DatasetDetectionStageV1) => void,
-  ): Promise<DetectedProfileState> {
-    setStage('head-hydration');
-    const samples: GenericRecordSample[] = [];
-    const datasetHead = new DatasetHeadInspection();
-    const sampledOrdinals = new Set<string>();
-    const headPage = await engine.inspectBackgroundRows({
-      limit: DETECTION_HEAD_SAMPLE_LIMIT,
-      generation: engine.snapshot.generation,
-      onHydrated: (record) => {
-        if (signal.aborted) return;
-        datasetHead.accept(record);
-        appendDetectionSample(
-          samples,
-          sampledOrdinals,
-          record,
-          this.filePath,
-          DETECTION_HEAD_SAMPLE_LIMIT,
-        );
-      },
-      ...(signal === undefined ? {} : { signal }),
-    });
-    throwIfAborted(signal);
-    setStage('head-inspection');
-    const datasetProvenance = datasetHead.finish(headPage, engine.getSummary().indexingComplete);
-    // Once the physical index is complete, add a bounded newest suffix. This
-    // catches files whose producer changes shape over time without forcing an
-    // O(n) tail scan on the first paint. The registry still applies its own
-    // sample cap and confidence rules.
-    if (options.includeTail === true && engine.getSummary().indexingComplete) {
-      setStage('profile-sampling');
-      await engine.inspectBackgroundRows({
-        direction: 'backward',
-        limit: DETECTION_TAIL_SAMPLE_LIMIT,
-        scanBudget: {
-          maxExaminedRecords: DETECTION_TAIL_SAMPLE_LIMIT,
-          maxExaminedBytes: String(8 * 1024 * 1024),
-          deadlineEpochMs: Date.now() + 2_000,
-        },
-        generation: engine.snapshot.generation,
-        onHydrated: (record) => {
-          if (signal.aborted) return;
-          appendDetectionSample(
-            samples,
-            sampledOrdinals,
-            record,
-            this.filePath,
-            DETECTION_HEAD_SAMPLE_LIMIT + DETECTION_TAIL_SAMPLE_LIMIT,
-          );
-        },
-        ...(signal === undefined ? {} : { signal }),
-      });
-      throwIfAborted(signal);
-      // A head/tail-only probe can miss a producer schema transition in the
-      // middle of a long file. Three small ordinal windows add coverage while
-      // keeping random reads and hydration strictly bounded.
-      const totalRecords = BigInt(engine.getSummary().indexedRecords);
-      for (const percentage of DETECTION_STRATUM_PERCENTAGES) {
-        if (totalRecords < 2n) break;
-        const center = (totalRecords * percentage) / 100n;
-        const anchor = center > 0n ? center - 1n : undefined;
-        await engine.inspectBackgroundRows({
-          ...(anchor === undefined ? {} : { anchorOrdinal: anchor.toString() }),
-          direction: 'forward',
-          limit: DETECTION_STRATUM_SAMPLE_LIMIT,
-          scanBudget: {
-            maxExaminedRecords: DETECTION_STRATUM_SAMPLE_LIMIT,
-            maxExaminedBytes: String(2 * 1024 * 1024),
-            deadlineEpochMs: Date.now() + 500,
-          },
-          generation: engine.snapshot.generation,
-          onHydrated: (record) => {
-            if (signal.aborted) return;
-            appendDetectionSample(
-              samples,
-              sampledOrdinals,
-              record,
-              this.filePath,
-              DETECTION_HEAD_SAMPLE_LIMIT + DETECTION_TAIL_SAMPLE_LIMIT + DETECTION_STRATUM_PERCENTAGES.length * DETECTION_STRATUM_SAMPLE_LIMIT,
-            );
-          },
-          ...(signal === undefined ? {} : { signal }),
-        });
-        throwIfAborted(signal);
-      }
-    }
-    throwIfAborted(signal);
-    setStage('profile-classification');
-    const decision = this.registry.detect(samples);
-    const suggested = new Map(decision.suggestions.map((item) => [item.id, item]));
-    const detected = new Map(decision.detections.map((item) => [item.profileId, item]));
-    const suggestions = this.registry.list()
-      .filter((profile) => profile.id !== 'generic')
-      .map((profile) => {
-        const direct = suggested.get(profile.id);
-        const detection = detected.get(profile.id);
-        return {
-          id: profile.id,
-          displayName: profile.displayName,
-          score: direct?.score ?? detection?.score ?? 0,
-          reasons: direct?.reasons ?? detection?.reasons.map((reason) => reason.observation) ?? [],
-        };
-      })
-      .sort((left, right) => right.score - left.score || left.displayName.localeCompare(right.displayName));
-    return { profileId: decision.selectedProfileId, suggestions, datasetProvenance };
-  }
-
-  private zeroScoreSuggestions(): ProfileSuggestion[] {
-    return this.registry.list()
-      .filter((profile) => profile.id !== 'generic')
-      .map((profile) => ({
-        id: profile.id,
-        displayName: profile.displayName,
-        score: 0,
-        reasons: [],
-      }));
   }
 
   /** One publication path binds selection, metadata and its ordering epoch. */
@@ -858,7 +642,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     }
     const controller = new AbortController();
     this.profileDetectionAbort = controller;
-    const operation = this.detectProfile(engine, controller.signal, { includeTail })
+    const operation = this.profileDetection.detect(engine, this.profileEpoch, controller.signal, { includeTail })
       .then((detected) => {
         if (this.profileEpoch >= Number.MAX_SAFE_INTEGER) return;
         if (
@@ -941,31 +725,6 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   }
 }
 
-function appendDetectionSample(
-  samples: GenericRecordSample[],
-  sampledOrdinals: Set<string>,
-  record: { value?: unknown; ref: { ordinal: string }; parseState: import('@shared/types').ParseState },
-  sourcePathHint: string,
-  limit: number,
-): void {
-  if (samples.length >= limit || sampledOrdinals.has(record.ref.ordinal)) return;
-  sampledOrdinals.add(record.ref.ordinal);
-  // Keep invalid physical rows in the denominator. Specialized profiles can
-  // reject them while still seeing the producer path and corpus integrity.
-  samples.push({
-    value: record.value,
-    ordinal: record.ref.ordinal,
-    parseState: record.parseState,
-    sourcePathHint,
-  });
-}
-
-function throwIfAborted(signal?: AbortSignal): void {
-  if (signal?.aborted === true) {
-    throw new Error('Operation cancelled.');
-  }
-}
-
 export function nextProfileEpoch(current: number): number {
   return current >= Number.MAX_SAFE_INTEGER ? Number.MAX_SAFE_INTEGER : current + 1;
 }
@@ -979,16 +738,6 @@ function parseSize(value: string): bigint {
     throw new FollowRecoveryTerminalError('replace');
   }
   return BigInt(value);
-}
-
-function linkAbort(source: AbortSignal, target: AbortController): () => void {
-  const abort = (): void => target.abort();
-  if (source.aborted) {
-    target.abort();
-    return () => undefined;
-  }
-  source.addEventListener('abort', abort, { once: true });
-  return () => source.removeEventListener('abort', abort);
 }
 
 function normalizeStableRebuildError(error: unknown): Error {
@@ -1044,15 +793,4 @@ function sameExpectedSnapshot(
   expected: FollowRecoveryIdentity,
 ): boolean {
   return snapshot.generation === expected.generation && snapshot.epoch === expected.epoch && sameFileIdentity(snapshot, expected);
-}
-
-function waitForOperation<T>(operation: Promise<T>, signal: AbortSignal): Promise<T> {
-  if (signal.aborted) return Promise.reject(new Error('Operation cancelled.'));
-  return new Promise<T>((resolveOperation, rejectOperation) => {
-    const onAbort = (): void => rejectOperation(new Error('Operation cancelled.'));
-    signal.addEventListener('abort', onAbort, { once: true });
-    void operation.then(resolveOperation, rejectOperation).finally(() => {
-      signal.removeEventListener('abort', onAbort);
-    });
-  });
 }
