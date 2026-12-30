@@ -74,12 +74,12 @@ const pinnedWorkflowActions = [
   {
     file: '.github/workflows/codeql.yml',
     action: 'github/codeql-action/init',
-    sha: '915412ff23e8b7659517e607487dbeae018f2934',
+    sha: '819595899d1cfe1cc8699600736abce75d59edb3',
   },
   {
     file: '.github/workflows/codeql.yml',
     action: 'github/codeql-action/analyze',
-    sha: '915412ff23e8b7659517e607487dbeae018f2934',
+    sha: '819595899d1cfe1cc8699600736abce75d59edb3',
   },
 ];
 
