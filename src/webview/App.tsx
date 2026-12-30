@@ -14,7 +14,6 @@ import type {
   InsightDimension,
   InsightScope,
   RecordRef,
-  RowFilterOperator,
   SortDirection,
   TemporaryPreviewStatus,
 } from '@shared/types';
@@ -42,7 +41,6 @@ import {
   workspaceShowsPageControls,
 } from '@features/workspace/projections';
 import {
-  buildStructuredFilter,
   canRequestSortedPage,
   rowTypeSources,
   compileQueryCondition,
@@ -59,6 +57,7 @@ import { clampQueryStudioSize, QUERY_STUDIO_DEFAULT_SIZE } from '@features/recor
 import type { QueryStudioSize } from '@features/record-query/TopQueryStudio';
 import type { QueryStudioPlacement } from '@features/record-query/query-studio-placement';
 import { useQueryStudioShell } from '@features/record-query/use-query-studio-shell';
+import { useFilterDraft } from '@features/record-query/use-filter-draft';
 import { preferredLeftPaneWidth } from '@features/app-shell/left-pane-width';
 import type { GridFocusBridge } from '@features/record-query/RecordTable';
 import { usePhysicalReveal } from '@features/record-query/use-physical-reveal';
@@ -115,21 +114,6 @@ const tabs: Array<{
   { id: 'schema', label: 'Schema', icon: Braces },
   { id: 'problems', label: 'Problems', icon: CircleAlert },
   { id: 'insights', label: 'Insights', icon: BarChart3 },
-];
-
-const filterOperators: Array<{ value: RowFilterOperator; label: string; needsValue: boolean }> = [
-  { value: 'contains', label: 'contains', needsValue: true },
-  { value: 'starts_with', label: 'starts with', needsValue: true },
-  { value: 'ends_with', label: 'ends with', needsValue: true },
-  { value: 'eq', label: 'equals', needsValue: true },
-  { value: 'ne', label: 'not equal', needsValue: true },
-  { value: 'lt', label: 'less than', needsValue: true },
-  { value: 'lte', label: 'at most', needsValue: true },
-  { value: 'gt', label: 'greater than', needsValue: true },
-  { value: 'gte', label: 'at least', needsValue: true },
-  { value: 'exists', label: 'exists', needsValue: false },
-  { value: 'is_null', label: 'is null', needsValue: false },
-  { value: 'kind_is', label: 'kind is', needsValue: true },
 ];
 
 export interface AppProps { studio?: StudioUiPort; readerRuntime?: AppRuntime; readerActive?: boolean;
@@ -238,12 +222,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     idPrefix: 'workspace-views',
   });
   const indexingCompleteRef = useRef(false);
-  const [filterColumnId, setFilterColumnId] = React.useState(restored?.filter?.columnId ?? '');
-  const [filterOperator, setFilterOperator] = React.useState<RowFilterOperator>(restored?.filter?.operator ?? 'contains');
-  const [filterValue, setFilterValue] = React.useState(
-    restored?.filter?.value === undefined ? '' : String(restored.filter.value),
-  );
-  const [filterCaseSensitive, setFilterCaseSensitive] = React.useState(restored?.filter?.caseSensitive ?? false);
   const followModeRef = useRef(restored?.followMode ?? false);
   const invalidationRef = useRef<WorkspaceState['invalidationReason']>(undefined);
   // Keep the last accepted snapshot identity synchronously. React's state
@@ -925,39 +903,10 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     setWidth: setDetailWidth,
     pauseFollowing: () => queryController.pauseFollowing(),
   });
-  const selectedFilterColumn = useMemo(
-    () => filterableColumns.find((column) => column.id === filterColumnId),
-    [filterColumnId, filterableColumns],
-  );
-  const availableFilterOperators = useMemo(
-    () => selectedFilterColumn?.source === 'profile'
-      ? filterOperators.filter((operator) => operator.value !== 'kind_is')
-      : filterOperators,
-    [selectedFilterColumn],
-  );
-
-  useEffect(() => {
-    if (filterableColumns.length === 0) return;
-    if (!filterableColumns.some((column) => column.id === filterColumnId)) {
-      setFilterColumnId(filterableColumns[0]!.id);
-    }
-  }, [filterColumnId, filterableColumns]);
-
-  useEffect(() => {
-    if (availableFilterOperators.some((operator) => operator.value === filterOperator)) return;
-    const fallback = availableFilterOperators[0]?.value;
-    if (fallback !== undefined) setFilterOperator(fallback);
-  }, [availableFilterOperators, filterOperator]);
+  const filterDraft = useFilterDraft(restored.filter, filterableColumns);
 
   const submitStructuredFilter = (): void => {
-    const filter = buildStructuredFilter({
-      columnId: filterColumnId,
-      operator: filterOperator,
-      value: filterValue,
-      caseSensitive: filterCaseSensitive,
-      selectedColumn: selectedFilterColumn,
-      filterColumns: filterableColumns,
-    });
+    const filter = filterDraft.buildFilter();
     if (filter === undefined) return;
     queryController.applyFilters([...queryController.filters, filter]);
   };
@@ -986,7 +935,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const returnToLatest = (): void => {
     queryController.returnToLatest();
     dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-    setFilterValue('');
+    filterDraft.clearValue();
   };
 
   const reportTailVisible = useCallback((ref: RecordRef): void => {
@@ -1113,15 +1062,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     filterActive: state.filters.length > 0,
     filters: state.filters,
     filterableColumns,
-    filterColumnId,
-    filterOperator,
-    filterOperators: availableFilterOperators,
-    filterValue,
-    filterCaseSensitive,
-    onFilterColumnChange: setFilterColumnId,
-    onFilterOperatorChange: setFilterOperator,
-    onFilterValueChange: setFilterValue,
-    onFilterCaseSensitiveChange: setFilterCaseSensitive,
+    ...filterDraft.controls,
     onFilterSubmit: submitStructuredFilter,
     onFilterClear: () => queryController.applyFilters([]),
     onFilterRemove: (index) => queryController.applyFilters(queryController.filters.filter((_, current) => current !== index)),
@@ -1210,8 +1151,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     onSearchSubmit: () => queryWorkbench.run(undefined, queryController.queryMode, queryDraftOwner),
     onSearchClear: queryWorkbench.draftChanged,
     onFilterSubmit: () => {
-      const filter = buildStructuredFilter({ columnId: filterColumnId, operator: filterOperator, value: filterValue,
-        caseSensitive: filterCaseSensitive, selectedColumn: selectedFilterColumn, filterColumns: filterableColumns });
+      const filter = filterDraft.buildFilter();
       if (filter !== undefined) queryWorkbench.stageFilters([...queryWorkbench.filters, filter]);
     },
     onFilterClear: () => queryWorkbench.stageFilters([]),

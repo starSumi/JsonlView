@@ -2,6 +2,7 @@ import React from 'react';
 import { SessionsWorkbenchLayout } from './features/app-shell/SessionsWorkbenchLayout';
 import { useStudioInspector } from './features/app-shell/use-studio-inspector';
 import { useStudioReaderTools } from './features/app-shell/use-studio-reader-tools';
+import { useStudioReaderBridge } from './features/app-shell/use-studio-reader-bridge';
 import { studioSessionsChangeReason } from '@shared/contracts/studio-sessions';
 import { createRoot } from 'react-dom/client';
 import { Clock3 } from 'lucide-react';
@@ -28,7 +29,6 @@ import { authorizedSessionTreeRows, reconcileSessionTreeSources, sessionTreePare
 import './styles.css';
 import './sessions-workbench.css';
 import { StudioReader } from './features/studio-reader/StudioReader';
-import { isStudioReaderEnvelope, sameStudioReaderAddress, type StudioReaderAttached, type StudioReaderShown } from '@shared/contracts/studio-reader';
 import { nativeAppRuntime } from './runtime/app-runtime';
 import { isStudioSessionsNavigationPresentation, type StudioSessionsFailureReason } from '@shared/contracts/studio-sessions';
 import { sessionBrowseFailureMessage, type SessionBrowseFailurePhase } from './features/app-shell/session-browse-status';
@@ -242,10 +242,6 @@ interface SelectedSession {
   readonly source: StudioSessionSource;
 }
 
-type SessionInfoOwner =
-  | { readonly type: 'handoff'; readonly explicitOwner: string | undefined; readonly readerRevision: number }
-  | { readonly type: 'selection'; readonly explicitOwner: string | undefined; readonly selected: StudioSessionSelection; readonly confirmedRevision?: number };
-
 export { SessionsWorkbenchLayout } from './features/app-shell/SessionsWorkbenchLayout';
 
 function SessionReaderState({ selected, phase }: { readonly selected: StudioSessionRow | undefined; readonly phase: 'idle' | 'opening' | 'opened' | 'failed' }): React.JSX.Element {
@@ -323,51 +319,8 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
   }, []);
   const generation = document.body.dataset.generation ?? '';
   const api = React.useMemo(() => nativeAppRuntime().api as WorkbenchApi, []);
-  const [reader, setReader] = React.useState<StudioReaderAttached>();
-  const readerAddress = React.useRef<StudioReaderAttached | undefined>(undefined);
-  const confirmedReader = React.useRef<StudioReaderShown | undefined>(undefined);
-  const readerRevision = React.useRef(0);
-  const sessionInfoOwner = React.useRef<SessionInfoOwner | undefined>({ type: 'handoff', explicitOwner: undefined, readerRevision: 0 });
-  React.useEffect(() => {
-    const receive = (event: MessageEvent<unknown>) => {
-      if (!isStudioReaderEnvelope(event.data) || event.data.generation !== generation) return;
-      const value = event.data;
-      if (value.type === 'STUDIO_READER_ATTACHED' && value.navigationRevision > readerRevision.current) {
-        readerRevision.current = value.navigationRevision;
-        readerAddress.current = value;
-        setReader(value);
-      } else if (value.type === 'STUDIO_READER_SHOWN' && readerAddress.current && sameStudioReaderAddress(value, readerAddress.current)
-        && value.navigationRevision === readerRevision.current && value.source.documentId === readerAddress.current.source.documentId
-        && value.source.generation === readerAddress.current.source.generation && value.source.epoch === readerAddress.current.source.epoch) {
-        confirmedReader.current = value;
-        setCurrentSession(value.selected);
-        const owner = sessionInfoOwner.current;
-        if (owner === undefined || owner.explicitOwner !== pendingOpen.current) return;
-        if (owner.type === 'handoff') {
-          if (value.navigationRevision <= owner.readerRevision) return;
-        } else {
-          if (value.selected.sourceId !== owner.selected.sourceId || value.selected.nativeId !== owner.selected.nativeId) return;
-          // A page cannot rebind an intent. Only a later reveal owned by this confirmed session may restore its generation.
-          if (value.selected.generation !== owner.selected.generation
-            && (owner.confirmedRevision === undefined || value.navigationRevision <= owner.confirmedRevision)) return;
-        }
-        sessionInfoOwner.current = { type: 'selection', explicitOwner: owner.explicitOwner, selected: value.selected, confirmedRevision: value.navigationRevision };
-        setSessionIntent(value.selected);
-      } else if (value.type === 'STUDIO_READER_RETIRED') {
-        readerRevision.current = Math.max(readerRevision.current, value.navigationRevision);
-        if (readerAddress.current && sameStudioReaderAddress(readerAddress.current, value)) {
-          readerAddress.current = undefined;
-        }
-        if (value.reason !== 'superseded' && confirmedReader.current && sameStudioReaderAddress(confirmedReader.current, value)) {
-          confirmedReader.current = undefined;
-          setCurrentSession(undefined);
-        }
-        setReader(current => current && sameStudioReaderAddress(current, value) ? undefined : current);
-      }
-    };
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [generation]);
+  const { reader, readerAddress, readerShown, sessionIntent, currentSession, beginOpen, ownsOpen, beginHandoff,
+    clearIntent, retireReader, clearSession, clearCatalogSelection } = useStudioReaderBridge(generation);
   const initialNavigation = React.useMemo(() => {
     try { const value: unknown = JSON.parse(document.body.dataset.studioHandoff ?? 'null');
       return isStudioSessionsNavigationPresentation(value) ? value : undefined; } catch { return undefined; }
@@ -400,8 +353,6 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
   const [sourceGrant, setSourceGrant] = React.useState<{ readonly grant: StudioSourceGrantRow; readonly operationId: string; readonly origin: StudioSessionsRequest['type'] }>();
   const sourceGrantConnectFlow = React.useRef<number | undefined>(undefined);
   const sourceGrantOrigin = React.useRef<StudioSessionsRequest['type'] | undefined>(undefined);
-  const [sessionIntent, setSessionIntent] = React.useState<StudioSessionSelection>();
-  const [currentSession, setCurrentSession] = React.useState<StudioSessionSelection>();
   const [sourceInfoSelection, setSourceInfoSelection] = React.useState<SourceInfoSelection>();
   const sourceInfo = enabled && sourceInfoSelection ? findSourceInfo(sources, sourceInfoSelection) : undefined;
   const clearSourceInfo = React.useCallback(() => setSourceInfoSelection(undefined), []);
@@ -422,7 +373,6 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
   const revision = React.useRef(0);
   const requestIds = React.useMemo(() => new SessionsWorkbenchRequestIdSequence(), []);
   const pending = React.useRef(new Map<string, PendingRequest>());
-  const pendingOpen = React.useRef<string | undefined>(undefined);
   const rootToken = React.useRef(0);
   const invalidated = React.useRef(false);
   const catalogPageDirty = React.useRef(false);
@@ -464,10 +414,8 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
     }
     const requestId = requestIds.next();
     if (payload.type === 'open') {
-      // This owner outlives its pending request, so terminal replies cannot admit an older handoff again.
-      pendingOpen.current = requestId;
-      sessionInfoOwner.current = { type: 'selection', explicitOwner: requestId, selected: payload.selected };
-      setSessionIntent(payload.selected); setOpenPhase('opening');
+      beginOpen(requestId, payload.selected);
+      setOpenPhase('opening');
     }
     pending.current.set(requestId, { type: payload.type, revision: payload.revision, scope: payload.scope, projectionEpoch: projectionEpoch.current,
       ...(treePage === undefined ? payload.type === 'list' ? { rootToken: ++rootToken.current } : {} : { treePage }),
@@ -484,7 +432,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
       ...(flowId === undefined ? {} : { flowId }) });
     api.postMessage(createSessionsWorkbenchRequestMessage(generation, requestId, payload.type === 'open'
       ? { ...payload, presentation: { ...payload.presentation, leftPaneWidth: preferredLeftPaneWidth(api.getState?.()?.studioLeftPaneWidth) } } : payload));
-  }, [api, generation, requestIds, effectiveScope]);
+  }, [api, generation, requestIds, effectiveScope, beginOpen]);
 
   const treePages = useSessionTreePages({ scope, sources, rows, enabled }, (page, cursor) => {
     const parent = sessionTreeParent(page.target);
@@ -515,9 +463,9 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
     setParent(undefined);
     setCursors([undefined]);
     setNextCursor(undefined);
-    sessionInfoOwner.current = undefined; setSessionIntent(undefined);
+    clearIntent();
     setOpenPhase('idle');
-  }, [treePages.reset]);
+  }, [treePages.reset, clearIntent]);
 
   const changeScope = React.useCallback((nextScope: StudioSessionScope, persistSort = false): void => {
     const normalized = nextScope.sourceId === ''
@@ -785,8 +733,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
       if (isExtensionMessage(value) && value.type === 'OPEN_EMBEDDED_SESSIONS' && value.generation === generation
         && isStudioSessionsNavigationPresentation(value.payload.presentation)) {
         const navigation = value.payload.presentation;
-        sessionInfoOwner.current = { type: 'handoff', explicitOwner: pendingOpen.current, readerRevision: readerRevision.current };
-        setSessionIntent(undefined); setOpenPhase('idle');
+        beginHandoff(); setOpenPhase('idle');
         treeNavigation.current = navigation;
         setTreeRestoration(undefined);
         coordinator.retire(); pending.current.clear();
@@ -818,7 +765,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
           refreshInvalidated();
           return;
         }
-        readerAddress.current = undefined; setReader(undefined);
+        retireReader();
         catalogPageDirty.current = false;
         treePages.reset();
         resourceReturnRef.current.invalidate();
@@ -829,9 +776,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
           collections: { ...latest.current.collections, selectedCollectionId: undefined, selectedCollection: undefined, catalogCursors: undefined, catalogNextCursor: undefined, collections: [], entries: [],
             metadataRevision: '0', cursors: [undefined], nextCursor: undefined, status: undefined }, previews: [] };
         clearSourceInfo(); setSources([]); setRows([]); setParent(undefined); setCursors([undefined]); setNextCursor(undefined);
-        confirmedReader.current = undefined;
-        sessionInfoOwner.current = undefined;
-        setSessionIntent(undefined); setCurrentSession(undefined); setOpenPhase('idle'); setCollections(latest.current.collections);
+        clearSession(); setOpenPhase('idle'); setCollections(latest.current.collections);
         setCollectionDestinations(current => ({ ...current, collections: [], metadataRevision: '0', cursors: [undefined], nextCursor: undefined, status: undefined }));
         setPreviews([]); setPreviewsStatus(undefined);
         invalidated.current = true;
@@ -857,7 +802,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
       const request = pending.current.get(value.requestId);
       if (request === undefined) return;
       pending.current.delete(value.requestId);
-      if (request.type === 'open' && pendingOpen.current !== value.requestId) return;
+      if (request.type === 'open' && !ownsOpen(value.requestId)) return;
       if (request.revision !== revision.current || value.payload.revision !== revision.current
         || (request.treePage === undefined ? !sameScope(request.scope, effectiveScope(latest.current.scope))
           : request.scope.provider !== latest.current.scope.provider || request.scope.sort !== latest.current.scope.sort)) return;
@@ -897,7 +842,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
         latest.current = { ...latest.current, scope: nextScope, enabled: value.payload.enabled, sources: availableSources, rows: value.payload.rows };
         setScope(nextScope);
         setEnabled(value.payload.enabled);
-        if (!value.payload.enabled) { sessionInfoOwner.current = undefined; setCurrentSession(undefined); }
+        if (!value.payload.enabled) clearCatalogSelection();
         reconcileSourceInfo(availableSources, value.payload.enabled);
         setSources(availableSources);
         setRows(value.payload.rows);
@@ -1012,6 +957,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
     window.addEventListener('message', receive);
     return () => window.removeEventListener('message', receive);
   }, [api, changeScope, clearSourceInfo, coordinator, generation, list, reconcileSourceInfo, refreshInvalidated, effectiveScope, send, setWorkspaceRoute,
+    beginHandoff, retireReader, clearSession, ownsOpen, clearCatalogSelection,
     treePages.finish, treePages.reset, treePages.rootBegin, treePages.rootEnd, treePages.rootPage]);
   const onAction: StudioSessionsDrawerProps['onAction'] = (action, position) => {
     if (action.type === 'add-source' && action.action === 'agent') {
@@ -1113,8 +1059,7 @@ export function SessionsWorkbenchApp(): React.JSX.Element {
     inspector={inspector} hasReader={reader !== undefined} readerSource={reader?.source.uri}
     status={status ?? treePages.notice}
     workspaceRoute={workspaceRoute} onWorkspaceRoute={setWorkspaceRoute} workspaceTabState={workspaceTabState} onWorkspaceTabAction={onWorkspaceTabAction}
-    onOpenQuery={reader && confirmedReader.current && sameStudioReaderAddress(confirmedReader.current, reader) && active
-      ? () => queryAction.current?.() : undefined}
+    onOpenQuery={readerShown && active ? () => queryAction.current?.() : undefined}
     collections={<StudioCollectionsPage sessions={sessions} />} previews={<StudioPreviewsPage sessions={sessions} />}
     mcp={readerTools.mcp} diagnostics={readerTools.diagnostics}
     operations={readerTools.operations} operationsNavigation={readerTools.operationsNavigation}
