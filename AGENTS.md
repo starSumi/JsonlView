@@ -351,6 +351,10 @@ clipboard path, and never changes activation safety or includes source data.
   pnpm caching remains explicit via cache: pnpm after pnpm/action-setup;
   steps without cache do not auto-cache this pnpm project. Registry auth reads
   NODE_AUTH_TOKEN without a dummy fallback; retain the existing publication auth.
+- Workspace commands use Turborepo 2.11.14. Preserve the turbo.json task graph:
+  build waits for dependency builds and caches dist/**; tests wait for local
+  and dependency builds, while typecheck and test declare no cached outputs.
+  Validate workspace command plans with --dry=json after Turbo upgrades.
   The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
   npm artifact inspection uses the workspace-pinned patched tar release with strict, streaming entry validation.
   VSIX staging uses @vscode/vsce 4.1.1 with dependency traversal disabled,
