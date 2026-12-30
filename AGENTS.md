@@ -336,7 +336,10 @@ clipboard path, and never changes activation safety or includes source data.
 - Install with pnpm install --frozen-lockfile.
 - Dependency maintenance keeps the Biome schema aligned with its pinned CLI,
   pairs CodeQL init/analyze revisions, and reviews locked Rust license notices
-  before promotion. A dependency-only PR still updates this build contract.
+  before promotion. Workspace overrides pin audited transitive dependencies to
+  patched versions in pnpm-workspace.yaml and pnpm-lock.yaml. Re-run the full
+  audit and frozen install whenever override parent packages change. A
+  dependency-only PR still updates this build contract.
   The native lockfile resolves memchr 2.8.4 within the Cargo.toml 2.8.3
   requirement. Newline scanning uses memchr and memchr_iter; generated notices
   retain that locked crate's COPYING and LICENSE-MIT without an override.
@@ -349,7 +352,7 @@ clipboard path, and never changes activation safety or includes source data.
   steps without cache do not auto-cache this pnpm project. Registry auth reads
   NODE_AUTH_TOKEN without a dummy fallback; retain the existing publication auth.
   The bridge and runtime require ws ^8.23.0 and share the lockfile resolution.
-  npm artifact inspection uses tar 8.1.4 with strict, streaming entry validation.
+  npm artifact inspection uses the workspace-pinned patched tar release with strict, streaming entry validation.
   VSIX staging uses @vscode/vsce 4.1.1 with dependency traversal disabled,
   explicit output paths, and relative-link rewriting disabled. Keep the staged
   content allowlist and archived README, bundle, and native-byte verification
