@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
 import { useStudioInspectorActions, type StudioInspectorPresentation, type StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import { StudioReaderToolsSurface } from '@features/studio-reader/StudioReaderToolsSurface';
 import { currentQueryWorkbenchOwner, useQueryWorkbenchDraft, useReaderOperations } from '@features/app-shell';
@@ -14,7 +14,6 @@ import type {
   InsightDimension,
   InsightScope,
   RecordRef,
-  SortDirection,
   TemporaryPreviewStatus,
 } from '@shared/types';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH } from '@shared/types';
@@ -26,9 +25,8 @@ import { initialSessionNavigation } from './features/app-shell/session-navigatio
 import { persistStudioWorkspaceTabs } from './features/app-shell/studio-workspace-state';
 import { shouldIssueInsightRequest } from './insight-request';
 import {
-  navigatorUiState,
-  projectionIntentKey,
   acceptedRowsNeedProfileRefresh,
+  projectionIntentKey,
   workspaceDatasetProjectionAvailable,
   workspaceDatasetSummary,
   workspaceBfclSummary,
@@ -64,7 +62,7 @@ import { usePhysicalReveal } from '@features/record-query/use-physical-reveal';
 import type { GridCell } from './use-grid-focus';
 import { legacyRowProjectionPlan, rowProjectionPlanCovers } from '@shared/row-projection';
 import { rowProjectionPlanForView } from '@features/record-query/row-projection-policy';
-import { acceptedProfileSession, profileTransition, type AcceptedProfileSession } from '@features/app-shell/profile-transition';
+import type { AcceptedProfileSession } from '@features/app-shell/profile-transition';
 import { VsCodeMessageClient } from './protocol-client';
 import { RowQueryController, type RowsRequestMetadata, type RowsRequestOptions } from './row-query-controller';
 import { startStartupHandshake, type StartupStage } from './startup-handshake';
@@ -79,7 +77,6 @@ import { useManualTabs } from './shared/hooks/use-manual-tabs';
 import {
   canReadSnapshot,
   createInitialState,
-  nextInvalidationReason,
   selectTimelineRows,
   toPersistedState,
   workspaceReducer,
@@ -103,6 +100,8 @@ import { WorkspaceSurface } from '@features/workspace/WorkspaceSurface';
 import { useWorkspaceColumns } from '@features/workspace/use-workspace-columns';
 import { RecordLineageUiController, type LineageLookupState } from '@features/record-lineage/controller';
 import { useLineageNavigation, type LineageNavigation } from '@features/record-lineage/use-lineage-navigation';
+import { useWorkspaceProtocol } from '@features/app-shell/use-workspace-protocol';
+import { useDocumentNavigation } from '@features/app-shell/use-document-navigation';
 
 const tabs: Array<{
   id: WorkspaceTab;
@@ -410,6 +409,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const requestRows = useCallback((options?: RowsRequestOptions, metadata: RowsRequestMetadata = {}): void => {
     queryController.requestRows(options, metadata);
   }, [queryController]);
+  const { baseColumns, selectedRecordIds, availableColumns, recordColumnLimit, filterableColumns, tableColumns } = useWorkspaceColumns(state);
+  const filterDraft = useFilterDraft(restored.filter, filterableColumns);
   const operations = useReaderOperations({ workspace: state, currentState: stateRef, client: clientRef.current,
     embedded: readerRuntime !== undefined, dataEnabled: readerDataEnabled, route: studioWorkspace.active, tools: studioTools,
     readable: () => canReadSnapshot(invalidationRef.current), openDrawer: setActiveAppDrawer });
@@ -445,20 +446,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     dispatch({ type: 'REQUEST_SENT', request });
   }, [finishCancelled]);
 
-  const requestProblems = useCallback((options?: {
-    anchorOrdinal?: string;
-    direction?: 'forward' | 'backward';
-  }): void => {
-    if (!canReadSnapshot(invalidationRef.current)) return;
-    const client = clientRef.current;
-    finishCancelled('problems', client.cancel('problems'));
-    const request = client.send('GET_PROBLEMS', {
-      limit: PAGE_SIZE,
-      ...(options?.anchorOrdinal === undefined ? {} : { anchorOrdinal: options.anchorOrdinal }),
-      ...(options?.direction === undefined ? {} : { direction: options.direction }),
-    });
-    dispatch({ type: 'REQUEST_SENT', request });
-  }, [finishCancelled, PAGE_SIZE]);
 
   const requestInsights = useCallback((options?: {
     dimension?: InsightDimension;
@@ -527,6 +514,23 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     const request = client.send('GET_DETAIL', { ref, ...(full ? { full: true } : {}) });
     dispatch({ type: 'REQUEST_SENT', request });
   }, [finishCancelled, lineageController, queryController]);
+  const {
+    requestProblems, setProfile, setFollow, returnToLatest, reportTailVisible, pauseFollowing, reportViewport,
+    resumeFollowingAtTail, selectProblem, continueProblems, nextPage, previousPage, jumpToPage,
+    setSortDirection, rebuild,
+  } = useDocumentNavigation({
+    client: clientRef.current,
+    pageSize: runtime.pageSize,
+    query: queryController,
+    state: stateRef,
+    dispatch,
+    invalidation: invalidationRef,
+    followMode: followModeRef,
+    finishCancelled,
+    invalidateReveal,
+    setFilterValue: filterDraft.controls.onFilterValueChange,
+    requestDetail,
+  });
   const waterfall = usePageWaterfall({ state, runtime, client: clientRef.current, observeMessage: preferenceMessages.observe,
     active: readerActive && studioWorkspace.documentVisible,
     datasetTableLens: datasetTable.enabled, getActionOwner: () => pageActionOwnerRef.current,
@@ -562,14 +566,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const setColumnOrder = useCallback((order: string[]): void => {
     dispatch({ type: 'SET_COLUMN_ORDER', order });
   }, []);
-
-  const setSortDirection = useCallback((direction: SortDirection): void => {
-    queryController.requestRowOrder(direction);
-  }, [queryController]);
-
-  const rebuild = useCallback((): void => {
-    queryController.rebuild();
-  }, [queryController]);
 
   useEffect(() => {
     const error = state.error;
@@ -607,163 +603,55 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     }
   }, [readerActive, requestProblems, state.activeTab, state.invalidationReason, state.pending.problems, state.problems, state.summary]);
 
-  const onMessage = useEffectEvent(preferenceMessages.forward(message => {
-      if (operations.receive(message)) return;
-      if (message.type === 'OPEN_NATIVE_DOCUMENT') { if (!readerRuntime) studioWorkspace.receiveNativeActivation?.(message.payload); return; }
-      if (message.type === 'OPEN_EMBEDDED_SESSIONS' && (message.payload.presentation?.section === 'document'
-        || (message.payload.presentation?.section === 'sessions' && message.payload.presentation.tree !== undefined))) {
-        const opened = acceptedSessionRef.current;
-        if (message.payload.intentId === undefined || opened?.documentId !== message.documentId
-          || opened.generation !== message.generation || opened.epoch !== message.epoch) return;
-      }
-      if (message.type === 'OPEN_EMBEDDED_SESSIONS' && message.payload.intentId !== undefined
-        && (navigation !== undefined || message.payload.presentation?.section === 'document')) {
-        const { intentId } = message.payload;
-        const opened = acceptedSessionRef.current;
-        if (intentId === consumedNavigationId || opened?.documentId !== message.documentId
-          || opened.generation !== message.generation || opened.epoch !== message.epoch) return;
-
-        const confirmsSeed = navigation !== undefined && intentId === navigation.intentId;
-        if (confirmsSeed && (!initialNavigationPending.current || Date.now() >= navigation.expiresAt
-          || opened.documentId !== navigation.documentId || opened.generation !== navigation.generation
-          || opened.epoch !== navigation.epoch)) return;
-
-        initialNavigationPending.current = false;
-        // The matching ticket confirms the existing shell. A replacement applies its own layout.
-        embeddedStudio.receive(message, confirmsSeed);
-        setAcceptedNavigationId(intentId);
-        return;
-      }
-      if (embeddedStudio.receive(message)) return;
-      lineageNavigation.receive(message);
-      if (lineageController.receive(message)) return;
-      if (message.type === 'ERROR' && stateRef.current.pending.insights?.id === message.requestId) {
-        setInsightsRequestError(message.payload.message);
-      } else if (message.type === 'INSIGHTS' && stateRef.current.pending.insights?.id === message.requestId) {
-        setInsightsRequestError(undefined);
-      }
-      if (message.type === 'ERROR' && stateRef.current.pending.rows?.id === message.requestId) {
-        failedRowsRequestOptionsRef.current = queryController.retryOptionsFor(message.requestId);
-        setRowsProjectionFailed(true);
-      } else if (message.type === 'ROWS') {
-        failedRowsRequestOptionsRef.current = undefined;
-        setRowsProjectionFailed(false);
-      }
-      if (message.type === 'PREVIEW_STATUS') { setPreviewStatus(message.payload); return; }
-      if (message.type === 'NAVIGATOR_STATUS') setNavigatorBridgeState(navigatorUiState(message.payload));
-      if (message.type === 'ERROR' && stateRef.current.pending.rows?.id === message.requestId) {
-        const failedState = stateRef.current;
-        if (failedState.page !== undefined && failedState.summary !== undefined) {
-          const required = rowProjectionPlanForView(
-            failedState.activeTab,
-            failedState.displayMode,
-            failedState.summary.profileId,
-            datasetTableLensRef.current,
-          );
-          const available = failedState.page.projection ?? legacyRowProjectionPlan(
-            failedState.pageProjectionProfileId ?? failedState.summary.profileId,
-          );
-          if (!rowProjectionPlanCovers(available, required) || acceptedRowsNeedProfileRefresh(failedState)) {
-            projectionRefreshAttemptRef.current = projectionIntentKey(failedState, required);
-          }
-        }
-      }
-      if (message.type === 'ERROR' && acceptedSessionRef.current === undefined
-        && startupReadyIdsRef.current.has(message.requestId)) {
-        startupErrorRef.current = true;
-        startupStopRef.current?.();
-        if (!startupStagesRef.current.error) {
-          startupStagesRef.current.error = true;
-          reportStartupStage('startup-error', bodySession());
-        }
-      }
-      const currentFollowMode = followModeRef.current;
-      const transition = profileTransition(message, acceptedSessionRef.current, stateRef.current.summary);
-      if (transition === undefined) return;
-      const { firstOpenedSession, openedGenerationChanged, openedProjectionChanged } = transition;
-      let projectionHandoff = false;
-      if (message.type === 'SOURCE_INVALIDATED') {
-        invalidationRef.current = nextInvalidationReason(invalidationRef.current, message.payload.reason);
-      } else if (openedGenerationChanged) invalidationRef.current = undefined;
-      if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
-        pageActionOwnerRef.current = {};
-        if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidationRef.current)) queryResultRequestRef.current = undefined;
-        queryDraftScopeRef.current = undefined;
-        queryWorkbench.retire();
-      }
-      if (openedGenerationChanged || message.type === 'DETAIL') {
-        detailIntentRef.current = undefined;
-      }
-      if (openedGenerationChanged || openedProjectionChanged || message.type === 'PROFILE_CHANGED') {
-        selectedDetailKeyRef.current = undefined;
-        automaticFullDetailKeyRef.current = undefined;
-        if (openedProjectionChanged || message.type === 'PROFILE_CHANGED') detailIntentRef.current = undefined;
-      }
-      if (message.type === 'REVEAL') {
-        dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-        queryController.pauseFollowing();
-        dispatch({ type: 'SELECT_ROW', ordinal: message.payload.anchorOrdinal });
-        queueReveal(message);
-        dispatch({ type: 'CLOSE_DETAIL' });
-      } else if (((message.type === 'PROFILE_CHANGED' && message.delivery === 'broadcast') || openedProjectionChanged) && readerActiveRef.current
-        && invalidationRef.current === undefined && message.documentId === clientRef.current.session.documentId
-        && message.generation === clientRef.current.session.generation && message.epoch === clientRef.current.session.epoch) {
-        projectionHandoff = prepareRevealProjection();
-      } else if (message.type === 'SOURCE_INVALIDATED' || openedGenerationChanged || message.type === 'PROFILE_CHANGED') {
-        invalidateReveal();
-      } else if (message.type === 'ROWS') {
-        revealController.rowsAccepted(message.requestId, message.payload);
-      } else if (message.type === 'ERROR') revealController.requestFailed(message.requestId, message.payload.code);
-      if (message.type === 'OPENED') {
-        if (openedGenerationChanged) setSchemaLoadFailed(false);
-        indexingCompleteRef.current = message.payload.indexingComplete;
-        acceptedSessionRef.current = acceptedProfileSession(message.payload);
-        if (firstOpenedSession && !startupStagesRef.current.opened) {
-          startupStopRef.current?.();
-          startupStagesRef.current.opened = true;
-          reportStartupStage('opened-accepted', message.payload.snapshot);
-        }
-      } else if (message.type === 'PROFILE_CHANGED' && acceptedSessionRef.current !== undefined) {
-        acceptedSessionRef.current = { ...acceptedSessionRef.current,
-          profileId: message.payload.profileId, profileVersion: message.payload.profileVersion, profileEpoch: message.payload.profileEpoch };
-      } else if (message.type === 'INDEX_PROGRESS'
-        && acceptedSessionRef.current?.generation === message.generation) {
-        indexingCompleteRef.current = message.payload.indexingComplete;
-      }
-      const followUp = queryController.handleAcceptedMessage(message, { firstOpenedSession, openedGenerationChanged, openedProjectionChanged,
-        retiredDatasetOwner: datasetTable.retireForMessage(message) });
-      if (message.type === 'SCHEMA' && message.requestId === schemaRequestIdRef.current) {
-        setSchemaLoadFailed(false);
-      } else if (message.type === 'ERROR' && message.requestId === schemaRequestIdRef.current) {
-        setSchemaLoadFailed(true);
-      }
-      dispatch({ type: 'MESSAGE_RECEIVED', message });
-      if ((message.type === 'ROWS' || message.type === 'ERROR') && queryResultRequestRef.current !== undefined
-        && message.requestId === queryResultRequestRef.current) {
-        queryResultRequestRef.current = undefined;
-        if (message.type === 'ROWS' && queryOwnerActiveRef.current && canReadSnapshot(invalidationRef.current)
-          && stateRef.current.pending.rows?.id === message.requestId) studioWorkspace.activate('document');
-      }
-      if (message.type === 'SOURCE_INVALIDATED') {
-        if (invalidationRef.current === 'append') {
-          for (const kind of ['profile', 'follow'] as const) finishCancelled(kind, clientRef.current.cancel(kind));
-        } else {
-          cancelReadRequests();
-          for (const kind of ['profile', 'follow'] as const) finishCancelled(kind, clientRef.current.cancel(kind));
-        }
-      }
-      // Reconciliation above updates the query model. A pending physical reveal owns
-      // the replacement page after React commits the new projection, not this generic refresh.
-      if (readerActiveRef.current && !projectionHandoff) followUp();
-      if (readerActiveRef.current && message.type === 'OPENED' && currentFollowMode && openedGenerationChanged) {
-        const request = clientRef.current.send('SET_FOLLOW_MODE', { enabled: true });
-        dispatch({ type: 'REQUEST_SENT', request });
-      }
-  }));
-
-  useEffect(() => {
-    return runtime.subscribe(onMessage);
-  }, [runtime]);
+  useWorkspaceProtocol({
+    runtime,
+    forward: preferenceMessages.forward,
+    readerIsEmbedded: readerRuntime !== undefined,
+    navigation,
+    consumedNavigationId,
+    initialNavigationPending,
+    acceptedNavigationId: setAcceptedNavigationId,
+    state: stateRef,
+    dispatch,
+    client: clientRef.current,
+    operations,
+    studioWorkspace,
+    embeddedStudio,
+    lineageNavigation,
+    lineageController,
+    queryController,
+    datasetTable,
+    reveal: { revealController, queueReveal, prepareRevealProjection, invalidateReveal },
+    acceptedSession: acceptedSessionRef,
+    invalidation: invalidationRef,
+    readerActive: readerActiveRef,
+    followMode: followModeRef,
+    pageActionOwner: pageActionOwnerRef,
+    queryResultRequest: queryResultRequestRef,
+    queryDraftScope: queryDraftScopeRef,
+    queryWorkbench,
+    detailIntent: detailIntentRef,
+    selectedDetailKey: selectedDetailKeyRef,
+    automaticFullDetailKey: automaticFullDetailKeyRef,
+    indexingComplete: indexingCompleteRef,
+    startupReadyIds: startupReadyIdsRef,
+    startupError: startupErrorRef,
+    startupStop: startupStopRef,
+    startupStages: startupStagesRef,
+    queryOwnerActive: queryOwnerActiveRef,
+    schemaRequestId: schemaRequestIdRef,
+    projectionRefreshAttempt: projectionRefreshAttemptRef,
+    datasetTableLens: datasetTableLensRef,
+    readerPageError: setRowsProjectionFailed,
+    insightsError: setInsightsRequestError,
+    schemaError: setSchemaLoadFailed,
+    previewStatus: setPreviewStatus,
+    navigatorState: setNavigatorBridgeState,
+    cancelReadRequests,
+    finishCancelled,
+    bodySession,
+    reportStartupStage,
+  });
 
   const resumedReaderRef = useRef<AppRuntime | undefined>(undefined);
   useEffect(() => {
@@ -884,7 +772,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
 
   const summary = state.summary;
   const profileOptions = profileOptionList(summary?.profileId, summary?.profileSuggestions ?? []);
-  const { baseColumns, selectedRecordIds, availableColumns, recordColumnLimit, filterableColumns, tableColumns } = useWorkspaceColumns(state);
   const timelineRows = selectTimelineRows(state);
   const problemPage = workspaceProblems(state, canReadSnapshot(state.invalidationReason));
   const drawerOpen = state.detailOpen;
@@ -903,79 +790,12 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     setWidth: setDetailWidth,
     pauseFollowing: () => queryController.pauseFollowing(),
   });
-  const filterDraft = useFilterDraft(restored.filter, filterableColumns);
-
   const submitStructuredFilter = (): void => {
     const filter = filterDraft.buildFilter();
     if (filter === undefined) return;
     queryController.applyFilters([...queryController.filters, filter]);
   };
 
-  const setProfile = (profileId: string): void => {
-    if (invalidationRef.current !== undefined) return;
-    invalidateReveal();
-    queryController.abandonRestore();
-    finishCancelled('insights', clientRef.current.cancel('insights'));
-    finishCancelled('profile', clientRef.current.cancel('profile'));
-    const request = clientRef.current.send('SET_PROFILE', { profileId });
-    dispatch({ type: 'REQUEST_SENT', request });
-  };
-
-  const setFollow = (enabled: boolean): void => {
-    if (invalidationRef.current !== undefined) return;
-    queryController.abandonRestore();
-    followModeRef.current = enabled;
-    dispatch({ type: 'SET_FOLLOW_MODE', enabled });
-    finishCancelled('follow', clientRef.current.cancel('follow'));
-    const request = clientRef.current.send('SET_FOLLOW_MODE', { enabled });
-    dispatch({ type: 'REQUEST_SENT', request });
-    if (enabled) queryController.returnToLatest();
-  };
-
-  const returnToLatest = (): void => {
-    queryController.returnToLatest();
-    dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-    filterDraft.clearValue();
-  };
-
-  const reportTailVisible = useCallback((ref: RecordRef): void => {
-    dispatch({ type: 'TAIL_VISIBLE', generation: ref.generation, ordinal: ref.ordinal, indexedRecords: state.latestSeq });
-  }, [state.latestSeq]);
-
-  const pauseFollowing = useCallback((ref?: RecordRef): void => {
-    queryController.pauseFollowing(ref);
-  }, [queryController]);
-
-  const reportViewport = useCallback((ref: RecordRef): void => {
-    queryController.reportViewport(ref);
-  }, [queryController]);
-
-  const resumeFollowingAtTail = useCallback((ref: RecordRef): boolean => {
-    return queryController.resumeFollowingAtTail(ref);
-  }, [queryController]);
-
-  const selectProblem = (ordinal: string): void => {
-    const problem = state.problems?.items.find((candidate) => candidate.ref?.ordinal === ordinal);
-    const row = state.rows.find((candidate) => candidate.ref.ordinal === ordinal);
-    const ref = problem?.ref ?? row?.ref;
-    if (ref) {
-      dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-      requestDetail(ref);
-    }
-  };
-
-  const continueProblems = useCallback((): void => {
-    const page = stateRef.current.problems;
-    if (page === undefined || !page.hasAfter || stateRef.current.pending.problems) return;
-    requestProblems({
-      anchorOrdinal: page.scan.cursorOrdinal ?? page.anchorOrdinal,
-      direction: 'forward',
-    });
-  }, [requestProblems]);
-
-  const nextPage = (): void => queryController.nextPage();
-  const previousPage = (): void => queryController.previousPage();
-  const jumpToPage = (): void => queryController.submitPageInput();
 
   const pageRange = workspacePageRange(state.rows, state.page?.sort);
   const partialScan = workspacePartialScan(state.page);
