@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { JsonlFileEngine } from '../../src/engine';
+import * as rowProjector from '../../src/engine/row-projector';
 
 describe('dataset page projection', () => {
   it('attaches observations without extra detail reads or changing physical records', async () => {
@@ -74,8 +75,7 @@ describe('dataset page projection', () => {
       await writeFile(file, [JSON.stringify({ prompt: 'first' }), JSON.stringify({ prompt: 'second' })].join('\n'));
       engine = await JsonlFileEngine.open(file);
       const hydrated: string[] = [];
-      const projectRow = vi.fn(Reflect.get(engine, 'projectRow') as (...args: unknown[]) => unknown);
-      Reflect.set(engine, 'projectRow', projectRow);
+      const projectRow = vi.spyOn(rowProjector, 'projectRow');
 
       const inspected = await engine.inspectRows({
         limit: 1,
@@ -86,6 +86,7 @@ describe('dataset page projection', () => {
       expect(inspected).not.toHaveProperty('rows');
       expect(inspected).not.toHaveProperty('columns');
       const visible = await engine.getRows({ limit: 1, columns: [] });
+      expect(projectRow).toHaveBeenCalledOnce();
 
       expect(inspected).toEqual({
         anchorOrdinal: visible.anchorOrdinal,

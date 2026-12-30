@@ -33,7 +33,7 @@ export function isRowProjectionPlan(value: unknown): value is RowProjectionPlan 
     && typeof plan.dataset === 'boolean';
 }
 
-export interface RowScanBudget { maxExaminedRecords?: number; maxExaminedBytes?: string | bigint; deadlineEpochMs?: number }
+export type { RowScanBudget } from '../scan-budget';
 export type ScanTruncationReason = 'record_limit' | 'byte_limit' | 'time_limit' | 'hydration_limit' | 'uninspectable_record';
 export type SortDirection = 'asc' | 'desc';
 export interface RowSort { columnId: string; direction: SortDirection }

@@ -9,6 +9,13 @@ import {
   QUERY_DTO_SCHEMA,
   type QueryRequestDtoV1,
 } from '../../src/shared/query-dto';
+import { isQueryRequestDtoV1 as isMcpQueryRequest } from '../../packages/mcp-server/src/contracts/query-dto.js';
+import { assertRecordPageRequest, RecordPageRequestError } from '../../src/application/ports/record-page-reader';
+import { assertProblemPageRequest, ProblemPageRequestError } from '../../src/application/ports/problem-page-reader';
+import {
+  assertRecordPageRequest as assertMcpRecordPageRequest,
+  RecordPageRequestError as McpRecordPageRequestError,
+} from '../../packages/mcp-server/src/contracts/record-page-reader.js';
 
 function request(overrides: Partial<QueryRequestDtoV1> = {}): QueryRequestDtoV1 {
   const requestId = 'query-1';
@@ -26,6 +33,24 @@ function request(overrides: Partial<QueryRequestDtoV1> = {}): QueryRequestDtoV1 
 }
 
 describe('versioned query DTO', () => {
+  it('keeps the same scan ceilings and mandatory deadline in both query DTOs', () => {
+    const budget = { limit: 1, maxBytes: '1', deadlineEpochMs: 61_000 };
+    for (const validate of [isQueryRequestDtoV1, isMcpQueryRequest]) {
+      expect(validate(request({ budget }), 1_000)).toBe(true);
+      expect(validate(request({ budget: { ...budget, maxExaminedRecords: 1_000_000, maxExaminedBytes: '536870912' } }), 1_000))
+        .toBe(true);
+      for (const overrides of [
+        { deadlineEpochMs: undefined },
+        { deadlineEpochMs: 61_001 },
+        { maxExaminedRecords: 1_000_001 },
+        { maxExaminedBytes: '536870913' },
+        { maxExaminedBytes: 1n },
+      ]) {
+        expect(validate({ ...request(), budget: { ...budget, ...overrides } }, 1_000)).toBe(false);
+      }
+    }
+  });
+
   it('round-trips bounded request identity, AST, cursor, budget, and cancellation', () => {
     const value = request({
       ast: {
@@ -113,5 +138,19 @@ describe('versioned query DTO', () => {
     }))).toBe(false);
     expect(parseQueryRequestDtoV1('{"schema":"jsonlview.query-dto.v1"}')).toBeUndefined();
     expect(() => serializeQueryRequestDtoV1(request({ requestId: '' }))).toThrow(TypeError);
+  });
+});
+
+describe('application scan budget contracts', () => {
+  it.each([
+    [assertRecordPageRequest, RecordPageRequestError, 'Record'],
+    [assertMcpRecordPageRequest, McpRecordPageRequestError, 'Record'],
+    [assertProblemPageRequest, ProblemPageRequestError, 'Problem'],
+  ] as const)('preserves optional and bigint budgets at %s', (assertRequest, ErrorType, label) => {
+    expect(() => assertRequest({ limit: 1 })).not.toThrow();
+    expect(() => assertRequest({ limit: 1, scanBudget: { maxExaminedBytes: 536_870_912n } })).not.toThrow();
+    expect(() => assertRequest({ limit: 1, scanBudget: {} }))
+      .toThrow(new ErrorType(`${label} page scan budget is invalid or over budget.`));
+    expect(() => assertRequest({ limit: 1, scanBudget: { maxExaminedBytes: 536_870_913n } })).toThrow(ErrorType);
   });
 });

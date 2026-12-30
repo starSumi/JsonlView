@@ -1,4 +1,5 @@
 import { CategoricalAggregator, TimeBucketAggregator } from '../aggregation';
+import { SCAN_LIMITS } from '@shared/scan-budget';
 import type { GetRowsOptions, RowEnricher } from '../engine';
 import type {
   AnalysisIntentV1,
@@ -10,12 +11,6 @@ import type {
 const INSIGHT_PAGE_SIZE = 500;
 const INSIGHT_ROW_PROJECTION = { conversation: false, dataset: false };
 const INSIGHT_BUCKET_WIDTH_MS = 5 * 60 * 1_000;
-const DEFAULT_INSIGHT_MAX_EXAMINED_RECORDS = 100_000;
-const DEFAULT_INSIGHT_MAX_EXAMINED_BYTES = 64 * 1024 * 1024;
-const DEFAULT_INSIGHT_MAX_MILLISECONDS = 5_000;
-const HARD_INSIGHT_MAX_EXAMINED_RECORDS = 1_000_000;
-const HARD_INSIGHT_MAX_EXAMINED_BYTES = 512 * 1024 * 1024;
-const HARD_INSIGHT_MAX_MILLISECONDS = 60_000;
 
 export interface InsightRowSource {
   getRows(options: GetRowsOptions): Promise<RowPage>;
@@ -56,20 +51,20 @@ export async function runInsightQuery(request: InsightQueryRequest): Promise<Ins
   let sawUninspectableRecord = false;
   const maxExaminedRecords = boundedInsightLimit(
     limits.maxExaminedRecords,
-    DEFAULT_INSIGHT_MAX_EXAMINED_RECORDS,
-    HARD_INSIGHT_MAX_EXAMINED_RECORDS,
+    SCAN_LIMITS.defaultRecords,
+    SCAN_LIMITS.hardRecords,
     'insightsMaxExaminedRecords',
   );
   const maxExaminedBytes = boundedInsightLimit(
     limits.maxExaminedBytes,
-    DEFAULT_INSIGHT_MAX_EXAMINED_BYTES,
-    HARD_INSIGHT_MAX_EXAMINED_BYTES,
+    Number(SCAN_LIMITS.defaultBytes),
+    Number(SCAN_LIMITS.hardBytes),
     'insightsMaxExaminedBytes',
   );
   const maxMilliseconds = boundedInsightLimit(
     limits.maxMilliseconds,
-    DEFAULT_INSIGHT_MAX_MILLISECONDS,
-    HARD_INSIGHT_MAX_MILLISECONDS,
+    SCAN_LIMITS.defaultMilliseconds,
+    SCAN_LIMITS.hardMilliseconds,
     'insightsMaxMilliseconds',
   );
   const deadlineEpochMs = Date.now() + maxMilliseconds;

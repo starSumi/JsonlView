@@ -1,5 +1,6 @@
 import type { ColumnSpec, FieldPath, RecordRef } from './record';
-import { isRowProjectionPlan, type Predicate, type RowScanBudget } from './query';
+import { isRowProjectionPlan, type Predicate } from './query';
+import { SCAN_LIMITS, validateScanBudget } from '../scan-budget';
 import type { WebviewRequest } from './envelope';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH, isMessageDirection, validateProtocolEnvelope } from './envelope';
 import { MAX_TABLE_COLUMNS } from './record';
@@ -17,9 +18,6 @@ import { isWaterfallViewPreference } from './waterfall-preference';
 const MAX_QUERY_DEPTH = 16;
 const MAX_QUERY_NODES = 256;
 const MAX_QUERY_STRING = 16 * 1024;
-const MAX_SCAN_RECORDS = 1_000_000;
-const MAX_SCAN_BYTES = 512 * 1024 * 1024;
-const MAX_SCAN_AHEAD_MS = 60_000;
 
 export interface ValidationResult {
   ok: boolean;
@@ -142,11 +140,11 @@ export function validateWebviewRequest(
         && value.payload.sort.columnId !== '__ordinal'
         && value.payload.sort.columnId !== '$ordinal'
         && typeof sortOffset === 'string'
-        && BigInt(sortOffset) + BigInt(Number(limit)) > 2_048n
+        && BigInt(sortOffset) + BigInt(Number(limit)) > SCAN_LIMITS.maxSortWindow
       ) {
         return failure('Sorted row offset plus limit is outside the bounded result window.');
       }
-      if (value.payload.scanBudget !== undefined && !isRowScanBudget(value.payload.scanBudget, context.nowEpochMs)) {
+      if (value.payload.scanBudget !== undefined && !validateScanBudget(value.payload.scanBudget, 'wire', context.nowEpochMs).ok) {
         return failure('Invalid or over-budget row scan allowance.');
       }
       if (value.payload.predicate !== undefined) {
@@ -178,7 +176,7 @@ export function validateWebviewRequest(
       ) {
         return failure('Invalid problem direction.');
       }
-      if (value.payload.scanBudget !== undefined && !isRowScanBudget(value.payload.scanBudget, context.nowEpochMs)) {
+      if (value.payload.scanBudget !== undefined && !validateScanBudget(value.payload.scanBudget, 'wire', context.nowEpochMs).ok) {
         return failure('Invalid or over-budget problem scan allowance.');
       }
       break;
@@ -422,39 +420,6 @@ function isRecordRef(value: unknown): value is RecordRef {
       String(value.parseState),
     )
   );
-}
-
-function isRowScanBudget(value: unknown, nowEpochMs?: number): value is RowScanBudget {
-  if (!isObject(value)) return false;
-  const hasRecords = value.maxExaminedRecords !== undefined;
-  const hasBytes = value.maxExaminedBytes !== undefined;
-  const hasDeadline = value.deadlineEpochMs !== undefined;
-  if (!hasRecords && !hasBytes && !hasDeadline) return false;
-  if (hasRecords && (
-    !Number.isSafeInteger(value.maxExaminedRecords)
-    || Number(value.maxExaminedRecords) < 1
-    || Number(value.maxExaminedRecords) > MAX_SCAN_RECORDS
-  )) return false;
-  if (hasBytes) {
-    let bytes: bigint;
-    try {
-      if (typeof value.maxExaminedBytes === 'bigint') bytes = value.maxExaminedBytes;
-      else if (isDecimalString(value.maxExaminedBytes)) bytes = BigInt(value.maxExaminedBytes);
-      else return false;
-    } catch {
-      return false;
-    }
-    if (bytes < 1n || bytes > BigInt(MAX_SCAN_BYTES)) return false;
-  }
-  if (hasDeadline && (
-    !Number.isSafeInteger(value.deadlineEpochMs)
-    || Number(value.deadlineEpochMs) < 0
-    || (nowEpochMs !== undefined && (
-      !Number.isSafeInteger(nowEpochMs)
-      || Number(value.deadlineEpochMs) > nowEpochMs + MAX_SCAN_AHEAD_MS
-    ))
-  )) return false;
-  return true;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

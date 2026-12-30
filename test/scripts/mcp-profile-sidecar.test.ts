@@ -73,7 +73,12 @@ describe('packaged MCP profile mode', () => {
     const client = new Client({ name: 'profile-sidecar-test', version: '1.0.0' });
     try {
       await client.connect(launch(profileId, sourcePath));
-      expect(client.getServerCapabilities()).toEqual({ tools: {} });
+      expect(client.getServerCapabilities()).toEqual({ tools: {}, resources: {} });
+      const uri = 'jsonlview://guide/query-syntax';
+      expect((await client.listResources()).resources).toMatchObject([{ uri, mimeType: 'application/json' }]);
+      const { contents } = await client.readResource({ uri });
+      expect(contents).toMatchObject([{ uri, text: expect.stringContaining(profileId) }]);
+      expect((await client.listResourceTemplates()).resourceTemplates).toEqual([]);
       const { tools } = await client.listTools();
       expect(tools.map(({ name }) => name)).toEqual(['jsonlview_read_profile']);
       const call = (sourceId: string) => client.callTool({ name: 'jsonlview_read_profile', arguments: {

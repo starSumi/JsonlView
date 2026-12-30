@@ -96,10 +96,11 @@ requests, including resource reads, share bounded admission, cancellation and
 total transport deadlines. The effective deadline is the stricter scanner or
 transport budget. Adapter exceptions never become client-visible diagnostics.
 
-The shipped standalone `dist/mcp-server.cjs` registers exactly
+The shipped `dist/mcp-server.cjs` raw mode registers
 `jsonlview_query_records`, `jsonlview_query_trajectory_slice` and the
 `jsonlview_trajectory_spine` template `jsonlview://source/{sourceId}/spine`.
-`resources/list` is empty; `resources/templates/list` discovers the template.
+`resources/list` exposes the bundled `jsonlview://guide/query-syntax` guide.
+`resources/templates/list` discovers the source-bound spine template.
 The server advertises tools/resources only, reports `JsonlView/0.1.0`, and
 accepts exactly the three protocol versions above. This stdio query adapter
 is distinct from the disabled experimental MCP navigation metadata adapter.

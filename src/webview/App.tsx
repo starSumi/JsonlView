@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useEffectEvent, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
-import { useStudioInspectorActions, type StudioInspectorPresentation, type StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
+import type { StudioInspectorPresentation, StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import { StudioReaderToolsSurface } from '@features/studio-reader/StudioReaderToolsSurface';
 import { currentQueryWorkbenchOwner, useQueryWorkbenchDraft, useReaderOperations } from '@features/app-shell';
 import { queryDraftOwnerProps, type QueryDraftOwner, type RecordQueryControlsProps } from '@features/record-query';
@@ -14,22 +14,19 @@ import type {
   InsightDimension,
   InsightScope,
   RecordRef,
-  RowFilterOperator,
-  SortDirection,
   TemporaryPreviewStatus,
 } from '@shared/types';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH } from '@shared/types';
 import { createProtocolEnvelope } from '@shared/transport';
-import { copyText, DETAIL_DRAWER_ID, type NavigatorBridgeState, useDetailDrawerInteractions, useDetailHydration } from '@widgets/detail-drawer';
-import { recordRefKey, sameRecordRef } from './record-identity';
+import { copyText, DETAIL_DRAWER_ID, type NavigatorBridgeState, useDetailHydration } from '@widgets/detail-drawer';
+import { recordRefKey } from './record-identity';
 import { deferIdle } from './shared/utils/idle';
 import { initialSessionNavigation } from './features/app-shell/session-navigation-bootstrap';
 import { persistStudioWorkspaceTabs } from './features/app-shell/studio-workspace-state';
 import { shouldIssueInsightRequest } from './insight-request';
 import {
-  navigatorUiState,
-  projectionIntentKey,
   acceptedRowsNeedProfileRefresh,
+  projectionIntentKey,
   workspaceDatasetProjectionAvailable,
   workspaceDatasetSummary,
   workspaceBfclSummary,
@@ -38,10 +35,10 @@ import {
   workspacePageRange,
   workspacePartialBannerIdentity,
   workspacePartialScan,
+  workspaceProblems,
   workspaceShowsPageControls,
 } from '@features/workspace/projections';
 import {
-  buildStructuredFilter,
   canRequestSortedPage,
   rowTypeSources,
   compileQueryCondition,
@@ -58,13 +55,14 @@ import { clampQueryStudioSize, QUERY_STUDIO_DEFAULT_SIZE } from '@features/recor
 import type { QueryStudioSize } from '@features/record-query/TopQueryStudio';
 import type { QueryStudioPlacement } from '@features/record-query/query-studio-placement';
 import { useQueryStudioShell } from '@features/record-query/use-query-studio-shell';
+import { useFilterDraft } from '@features/record-query/use-filter-draft';
 import { preferredLeftPaneWidth } from '@features/app-shell/left-pane-width';
 import type { GridFocusBridge } from '@features/record-query/RecordTable';
 import { usePhysicalReveal } from '@features/record-query/use-physical-reveal';
 import type { GridCell } from './use-grid-focus';
 import { legacyRowProjectionPlan, rowProjectionPlanCovers } from '@shared/row-projection';
 import { rowProjectionPlanForView } from '@features/record-query/row-projection-policy';
-import { acceptedProfileSession, profileTransition, type AcceptedProfileSession } from '@features/app-shell/profile-transition';
+import type { AcceptedProfileSession } from '@features/app-shell/profile-transition';
 import { VsCodeMessageClient } from './protocol-client';
 import { RowQueryController, type RowsRequestMetadata, type RowsRequestOptions } from './row-query-controller';
 import { startStartupHandshake, type StartupStage } from './startup-handshake';
@@ -79,8 +77,6 @@ import { useManualTabs } from './shared/hooks/use-manual-tabs';
 import {
   canReadSnapshot,
   createInitialState,
-  nextInvalidationReason,
-  selectProblems,
   selectTimelineRows,
   toPersistedState,
   workspaceReducer,
@@ -104,6 +100,9 @@ import { WorkspaceSurface } from '@features/workspace/WorkspaceSurface';
 import { useWorkspaceColumns } from '@features/workspace/use-workspace-columns';
 import { RecordLineageUiController, type LineageLookupState } from '@features/record-lineage/controller';
 import { useLineageNavigation, type LineageNavigation } from '@features/record-lineage/use-lineage-navigation';
+import { useWorkspaceProtocol } from '@features/app-shell/use-workspace-protocol';
+import { useDocumentNavigation } from '@features/app-shell/use-document-navigation';
+import { useDetailSelection } from '@features/app-shell/use-detail-selection';
 
 const tabs: Array<{
   id: WorkspaceTab;
@@ -115,21 +114,6 @@ const tabs: Array<{
   { id: 'schema', label: 'Schema', icon: Braces },
   { id: 'problems', label: 'Problems', icon: CircleAlert },
   { id: 'insights', label: 'Insights', icon: BarChart3 },
-];
-
-const filterOperators: Array<{ value: RowFilterOperator; label: string; needsValue: boolean }> = [
-  { value: 'contains', label: 'contains', needsValue: true },
-  { value: 'starts_with', label: 'starts with', needsValue: true },
-  { value: 'ends_with', label: 'ends with', needsValue: true },
-  { value: 'eq', label: 'equals', needsValue: true },
-  { value: 'ne', label: 'not equal', needsValue: true },
-  { value: 'lt', label: 'less than', needsValue: true },
-  { value: 'lte', label: 'at most', needsValue: true },
-  { value: 'gt', label: 'greater than', needsValue: true },
-  { value: 'gte', label: 'at least', needsValue: true },
-  { value: 'exists', label: 'exists', needsValue: false },
-  { value: 'is_null', label: 'is null', needsValue: false },
-  { value: 'kind_is', label: 'kind is', needsValue: true },
 ];
 
 export interface AppProps { studio?: StudioUiPort; readerRuntime?: AppRuntime; readerActive?: boolean;
@@ -188,7 +172,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   if (queryDraftScopeRef.current !== queryDraftScope) {
     queryDraftScopeRef.current = queryDraftScope;
   }
-  const detailToggleOpenRef = useRef(state.detailOpen);
   const gridFocusBridgeRef = useRef<GridFocusBridge | undefined>(undefined);
   const studioFocusRef = useRef<GridCell | undefined>(undefined);
   const studioTriggerRef = useRef<HTMLElement | null>(null);
@@ -238,12 +221,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     idPrefix: 'workspace-views',
   });
   const indexingCompleteRef = useRef(false);
-  const [filterColumnId, setFilterColumnId] = React.useState(restored?.filter?.columnId ?? '');
-  const [filterOperator, setFilterOperator] = React.useState<RowFilterOperator>(restored?.filter?.operator ?? 'contains');
-  const [filterValue, setFilterValue] = React.useState(
-    restored?.filter?.value === undefined ? '' : String(restored.filter.value),
-  );
-  const [filterCaseSensitive, setFilterCaseSensitive] = React.useState(restored?.filter?.caseSensitive ?? false);
   const followModeRef = useRef(restored?.followMode ?? false);
   const invalidationRef = useRef<WorkspaceState['invalidationReason']>(undefined);
   // Keep the last accepted snapshot identity synchronously. React's state
@@ -432,6 +409,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const requestRows = useCallback((options?: RowsRequestOptions, metadata: RowsRequestMetadata = {}): void => {
     queryController.requestRows(options, metadata);
   }, [queryController]);
+  const { baseColumns, selectedRecordIds, availableColumns, recordColumnLimit, filterableColumns, tableColumns } = useWorkspaceColumns(state);
+  const filterDraft = useFilterDraft(restored.filter, filterableColumns);
   const operations = useReaderOperations({ workspace: state, currentState: stateRef, client: clientRef.current,
     embedded: readerRuntime !== undefined, dataEnabled: readerDataEnabled, route: studioWorkspace.active, tools: studioTools,
     readable: () => canReadSnapshot(invalidationRef.current), openDrawer: setActiveAppDrawer });
@@ -467,20 +446,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     dispatch({ type: 'REQUEST_SENT', request });
   }, [finishCancelled]);
 
-  const requestProblems = useCallback((options?: {
-    anchorOrdinal?: string;
-    direction?: 'forward' | 'backward';
-  }): void => {
-    if (!canReadSnapshot(invalidationRef.current)) return;
-    const client = clientRef.current;
-    finishCancelled('problems', client.cancel('problems'));
-    const request = client.send('GET_PROBLEMS', {
-      limit: PAGE_SIZE,
-      ...(options?.anchorOrdinal === undefined ? {} : { anchorOrdinal: options.anchorOrdinal }),
-      ...(options?.direction === undefined ? {} : { direction: options.direction }),
-    });
-    dispatch({ type: 'REQUEST_SENT', request });
-  }, [finishCancelled, PAGE_SIZE]);
 
   const requestInsights = useCallback((options?: {
     dimension?: InsightDimension;
@@ -530,25 +495,40 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     dispatch({ type: 'REQUEST_SENT', request });
   }, [finishCancelled, queryController]);
 
-  const requestDetail = useCallback((ref: RecordRef, full = false, select = true): void => {
-    const client = clientRef.current;
-    if (ref.generation !== client.session.generation) return;
-    if (select) inspectorRef.current?.openRecord();
-    detailToggleOpenRef.current = true;
-    if (select) {
-      lineageController.cancel();
-      if (!lineageNavigationRef.current?.isNavigating()) lineageNavigationRef.current?.reset();
-    }
-    if (select) queryController.pauseFollowing();
-    selectedDetailKeyRef.current = recordRefKey(ref);
-    if (select) automaticFullDetailKeyRef.current = undefined;
-    detailIntentRef.current = { ref, full };
-    finishCancelled('detail', client.cancel('detail'));
-    if (select) dispatch({ type: 'SELECT_ROW', ref, ordinal: ref.ordinal });
-    if (!canReadSnapshot(invalidationRef.current)) return;
-    const request = client.send('GET_DETAIL', { ref, ...(full ? { full: true } : {}) });
-    dispatch({ type: 'REQUEST_SENT', request });
-  }, [finishCancelled, lineageController, queryController]);
+  const { requestDetail, closeDetail, detailRails } = useDetailSelection({
+    state,
+    stateRef,
+    client: clientRef.current,
+    inspector: studioInspector,
+    inspectorRef,
+    dispatch,
+    lineageController,
+    lineageNavigationRef,
+    queryController,
+    finishCancelled,
+    invalidationRef,
+    detailIntentRef,
+    selectedDetailKeyRef,
+    automaticFullDetailKeyRef,
+    visible: studioWorkspace.documentVisible && detailActive,
+  });
+  const {
+    requestProblems, setProfile, setFollow, returnToLatest, reportTailVisible, pauseFollowing, reportViewport,
+    resumeFollowingAtTail, selectProblem, continueProblems, nextPage, previousPage, jumpToPage,
+    setSortDirection, rebuild,
+  } = useDocumentNavigation({
+    client: clientRef.current,
+    pageSize: runtime.pageSize,
+    query: queryController,
+    state: stateRef,
+    dispatch,
+    invalidation: invalidationRef,
+    followMode: followModeRef,
+    finishCancelled,
+    invalidateReveal,
+    setFilterValue: filterDraft.controls.onFilterValueChange,
+    requestDetail,
+  });
   const waterfall = usePageWaterfall({ state, runtime, client: clientRef.current, observeMessage: preferenceMessages.observe,
     active: readerActive && studioWorkspace.documentVisible,
     datasetTableLens: datasetTable.enabled, getActionOwner: () => pageActionOwnerRef.current,
@@ -559,24 +539,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     showTable: () => dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' }), showTree: () => dispatch({ type: 'SET_DETAIL_TAB', tab: 'tree' }) });
   lineageNavigationRef.current = lineageNavigation;
 
-  const closeDetail = useCallback((): void => {
-    detailToggleOpenRef.current = false;
-    lineageController.cancel(); lineageNavigationRef.current?.reset();
-    detailIntentRef.current = undefined;
-    finishCancelled('detail', clientRef.current.cancel('detail'));
-    dispatch({ type: inspectorRef.current ? 'HIDE_DETAIL' : 'CLOSE_DETAIL' });
-  }, [finishCancelled, lineageController]);
-
-  useStudioInspectorActions(studioInspector, () => {
-    const current = stateRef.current;
-    if (current.detailOpen) return;
-    if (!current.selectedRef || current.selectedRef.generation !== clientRef.current.session.generation) return;
-    dispatch({ type: 'SELECT_ROW', ref: current.selectedRef });
-    if (!current.pending.detail && !sameRecordRef(current.detail?.ref, current.selectedRef)) requestDetail(current.selectedRef, false, false);
-  }, closeDetail);
-  const detailRails = useDetailDrawerInteractions(state, detailToggleOpenRef, requestDetail, closeDetail,
-    studioWorkspace.documentVisible && detailActive);
-
   const setColumnWidth = useCallback((columnId: string, width: number | undefined): void => {
     dispatch({ type: 'SET_COLUMN_WIDTH', columnId, width });
   }, []);
@@ -584,14 +546,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const setColumnOrder = useCallback((order: string[]): void => {
     dispatch({ type: 'SET_COLUMN_ORDER', order });
   }, []);
-
-  const setSortDirection = useCallback((direction: SortDirection): void => {
-    queryController.requestRowOrder(direction);
-  }, [queryController]);
-
-  const rebuild = useCallback((): void => {
-    queryController.rebuild();
-  }, [queryController]);
 
   useEffect(() => {
     const error = state.error;
@@ -629,163 +583,55 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     }
   }, [readerActive, requestProblems, state.activeTab, state.invalidationReason, state.pending.problems, state.problems, state.summary]);
 
-  const onMessage = useEffectEvent(preferenceMessages.forward(message => {
-      if (operations.receive(message)) return;
-      if (message.type === 'OPEN_NATIVE_DOCUMENT') { if (!readerRuntime) studioWorkspace.receiveNativeActivation?.(message.payload); return; }
-      if (message.type === 'OPEN_EMBEDDED_SESSIONS' && (message.payload.presentation?.section === 'document'
-        || (message.payload.presentation?.section === 'sessions' && message.payload.presentation.tree !== undefined))) {
-        const opened = acceptedSessionRef.current;
-        if (message.payload.intentId === undefined || opened?.documentId !== message.documentId
-          || opened.generation !== message.generation || opened.epoch !== message.epoch) return;
-      }
-      if (message.type === 'OPEN_EMBEDDED_SESSIONS' && message.payload.intentId !== undefined
-        && (navigation !== undefined || message.payload.presentation?.section === 'document')) {
-        const { intentId } = message.payload;
-        const opened = acceptedSessionRef.current;
-        if (intentId === consumedNavigationId || opened?.documentId !== message.documentId
-          || opened.generation !== message.generation || opened.epoch !== message.epoch) return;
-
-        const confirmsSeed = navigation !== undefined && intentId === navigation.intentId;
-        if (confirmsSeed && (!initialNavigationPending.current || Date.now() >= navigation.expiresAt
-          || opened.documentId !== navigation.documentId || opened.generation !== navigation.generation
-          || opened.epoch !== navigation.epoch)) return;
-
-        initialNavigationPending.current = false;
-        // The matching ticket confirms the existing shell. A replacement applies its own layout.
-        embeddedStudio.receive(message, confirmsSeed);
-        setAcceptedNavigationId(intentId);
-        return;
-      }
-      if (embeddedStudio.receive(message)) return;
-      lineageNavigation.receive(message);
-      if (lineageController.receive(message)) return;
-      if (message.type === 'ERROR' && stateRef.current.pending.insights?.id === message.requestId) {
-        setInsightsRequestError(message.payload.message);
-      } else if (message.type === 'INSIGHTS' && stateRef.current.pending.insights?.id === message.requestId) {
-        setInsightsRequestError(undefined);
-      }
-      if (message.type === 'ERROR' && stateRef.current.pending.rows?.id === message.requestId) {
-        failedRowsRequestOptionsRef.current = queryController.retryOptionsFor(message.requestId);
-        setRowsProjectionFailed(true);
-      } else if (message.type === 'ROWS') {
-        failedRowsRequestOptionsRef.current = undefined;
-        setRowsProjectionFailed(false);
-      }
-      if (message.type === 'PREVIEW_STATUS') { setPreviewStatus(message.payload); return; }
-      if (message.type === 'NAVIGATOR_STATUS') setNavigatorBridgeState(navigatorUiState(message.payload));
-      if (message.type === 'ERROR' && stateRef.current.pending.rows?.id === message.requestId) {
-        const failedState = stateRef.current;
-        if (failedState.page !== undefined && failedState.summary !== undefined) {
-          const required = rowProjectionPlanForView(
-            failedState.activeTab,
-            failedState.displayMode,
-            failedState.summary.profileId,
-            datasetTableLensRef.current,
-          );
-          const available = failedState.page.projection ?? legacyRowProjectionPlan(
-            failedState.pageProjectionProfileId ?? failedState.summary.profileId,
-          );
-          if (!rowProjectionPlanCovers(available, required) || acceptedRowsNeedProfileRefresh(failedState)) {
-            projectionRefreshAttemptRef.current = projectionIntentKey(failedState, required);
-          }
-        }
-      }
-      if (message.type === 'ERROR' && acceptedSessionRef.current === undefined
-        && startupReadyIdsRef.current.has(message.requestId)) {
-        startupErrorRef.current = true;
-        startupStopRef.current?.();
-        if (!startupStagesRef.current.error) {
-          startupStagesRef.current.error = true;
-          reportStartupStage('startup-error', bodySession());
-        }
-      }
-      const currentFollowMode = followModeRef.current;
-      const transition = profileTransition(message, acceptedSessionRef.current, stateRef.current.summary);
-      if (transition === undefined) return;
-      const { firstOpenedSession, openedGenerationChanged, openedProjectionChanged } = transition;
-      let projectionHandoff = false;
-      if (message.type === 'SOURCE_INVALIDATED') {
-        invalidationRef.current = nextInvalidationReason(invalidationRef.current, message.payload.reason);
-      } else if (openedGenerationChanged) invalidationRef.current = undefined;
-      if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
-        pageActionOwnerRef.current = {};
-        if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidationRef.current)) queryResultRequestRef.current = undefined;
-        queryDraftScopeRef.current = undefined;
-        queryWorkbench.retire();
-      }
-      if (openedGenerationChanged || message.type === 'DETAIL') {
-        detailIntentRef.current = undefined;
-      }
-      if (openedGenerationChanged || openedProjectionChanged || message.type === 'PROFILE_CHANGED') {
-        selectedDetailKeyRef.current = undefined;
-        automaticFullDetailKeyRef.current = undefined;
-        if (openedProjectionChanged || message.type === 'PROFILE_CHANGED') detailIntentRef.current = undefined;
-      }
-      if (message.type === 'REVEAL') {
-        dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-        queryController.pauseFollowing();
-        dispatch({ type: 'SELECT_ROW', ordinal: message.payload.anchorOrdinal });
-        queueReveal(message);
-        dispatch({ type: 'CLOSE_DETAIL' });
-      } else if (((message.type === 'PROFILE_CHANGED' && message.delivery === 'broadcast') || openedProjectionChanged) && readerActiveRef.current
-        && invalidationRef.current === undefined && message.documentId === clientRef.current.session.documentId
-        && message.generation === clientRef.current.session.generation && message.epoch === clientRef.current.session.epoch) {
-        projectionHandoff = prepareRevealProjection();
-      } else if (message.type === 'SOURCE_INVALIDATED' || openedGenerationChanged || message.type === 'PROFILE_CHANGED') {
-        invalidateReveal();
-      } else if (message.type === 'ROWS') {
-        revealController.rowsAccepted(message.requestId, message.payload);
-      } else if (message.type === 'ERROR') revealController.requestFailed(message.requestId, message.payload.code);
-      if (message.type === 'OPENED') {
-        if (openedGenerationChanged) setSchemaLoadFailed(false);
-        indexingCompleteRef.current = message.payload.indexingComplete;
-        acceptedSessionRef.current = acceptedProfileSession(message.payload);
-        if (firstOpenedSession && !startupStagesRef.current.opened) {
-          startupStopRef.current?.();
-          startupStagesRef.current.opened = true;
-          reportStartupStage('opened-accepted', message.payload.snapshot);
-        }
-      } else if (message.type === 'PROFILE_CHANGED' && acceptedSessionRef.current !== undefined) {
-        acceptedSessionRef.current = { ...acceptedSessionRef.current,
-          profileId: message.payload.profileId, profileVersion: message.payload.profileVersion, profileEpoch: message.payload.profileEpoch };
-      } else if (message.type === 'INDEX_PROGRESS'
-        && acceptedSessionRef.current?.generation === message.generation) {
-        indexingCompleteRef.current = message.payload.indexingComplete;
-      }
-      const followUp = queryController.handleAcceptedMessage(message, { firstOpenedSession, openedGenerationChanged, openedProjectionChanged,
-        retiredDatasetOwner: datasetTable.retireForMessage(message) });
-      if (message.type === 'SCHEMA' && message.requestId === schemaRequestIdRef.current) {
-        setSchemaLoadFailed(false);
-      } else if (message.type === 'ERROR' && message.requestId === schemaRequestIdRef.current) {
-        setSchemaLoadFailed(true);
-      }
-      dispatch({ type: 'MESSAGE_RECEIVED', message });
-      if ((message.type === 'ROWS' || message.type === 'ERROR') && queryResultRequestRef.current !== undefined
-        && message.requestId === queryResultRequestRef.current) {
-        queryResultRequestRef.current = undefined;
-        if (message.type === 'ROWS' && queryOwnerActiveRef.current && canReadSnapshot(invalidationRef.current)
-          && stateRef.current.pending.rows?.id === message.requestId) studioWorkspace.activate('document');
-      }
-      if (message.type === 'SOURCE_INVALIDATED') {
-        if (invalidationRef.current === 'append') {
-          for (const kind of ['profile', 'follow'] as const) finishCancelled(kind, clientRef.current.cancel(kind));
-        } else {
-          cancelReadRequests();
-          for (const kind of ['profile', 'follow'] as const) finishCancelled(kind, clientRef.current.cancel(kind));
-        }
-      }
-      // Reconciliation above updates the query model. A pending physical reveal owns
-      // the replacement page after React commits the new projection, not this generic refresh.
-      if (readerActiveRef.current && !projectionHandoff) followUp();
-      if (readerActiveRef.current && message.type === 'OPENED' && currentFollowMode && openedGenerationChanged) {
-        const request = clientRef.current.send('SET_FOLLOW_MODE', { enabled: true });
-        dispatch({ type: 'REQUEST_SENT', request });
-      }
-  }));
-
-  useEffect(() => {
-    return runtime.subscribe(onMessage);
-  }, [runtime]);
+  useWorkspaceProtocol({
+    runtime,
+    forward: preferenceMessages.forward,
+    readerIsEmbedded: readerRuntime !== undefined,
+    navigation,
+    consumedNavigationId,
+    initialNavigationPending,
+    acceptedNavigationId: setAcceptedNavigationId,
+    state: stateRef,
+    dispatch,
+    client: clientRef.current,
+    operations,
+    studioWorkspace,
+    embeddedStudio,
+    lineageNavigation,
+    lineageController,
+    queryController,
+    datasetTable,
+    reveal: { revealController, queueReveal, prepareRevealProjection, invalidateReveal },
+    acceptedSession: acceptedSessionRef,
+    invalidation: invalidationRef,
+    readerActive: readerActiveRef,
+    followMode: followModeRef,
+    pageActionOwner: pageActionOwnerRef,
+    queryResultRequest: queryResultRequestRef,
+    queryDraftScope: queryDraftScopeRef,
+    queryWorkbench,
+    detailIntent: detailIntentRef,
+    selectedDetailKey: selectedDetailKeyRef,
+    automaticFullDetailKey: automaticFullDetailKeyRef,
+    indexingComplete: indexingCompleteRef,
+    startupReadyIds: startupReadyIdsRef,
+    startupError: startupErrorRef,
+    startupStop: startupStopRef,
+    startupStages: startupStagesRef,
+    queryOwnerActive: queryOwnerActiveRef,
+    schemaRequestId: schemaRequestIdRef,
+    projectionRefreshAttempt: projectionRefreshAttemptRef,
+    datasetTableLens: datasetTableLensRef,
+    readerPageError: setRowsProjectionFailed,
+    insightsError: setInsightsRequestError,
+    schemaError: setSchemaLoadFailed,
+    previewStatus: setPreviewStatus,
+    navigatorState: setNavigatorBridgeState,
+    cancelReadRequests,
+    finishCancelled,
+    bodySession,
+    reportStartupStage,
+  });
 
   const resumedReaderRef = useRef<AppRuntime | undefined>(undefined);
   useEffect(() => {
@@ -906,15 +752,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
 
   const summary = state.summary;
   const profileOptions = profileOptionList(summary?.profileId, summary?.profileSuggestions ?? []);
-  const { baseColumns, selectedRecordIds, availableColumns, recordColumnLimit, filterableColumns, tableColumns } = useWorkspaceColumns(state);
   const timelineRows = selectTimelineRows(state);
-  const problems = selectProblems(state);
-  const problemEntries = state.problems === undefined
-    ? problems
-    : state.problems.items.map((problem) => ({
-      ...problem,
-      ...(problem.ref?.ordinal === undefined ? {} : { ordinal: problem.ref.ordinal }),
-    }));
+  const problemPage = workspaceProblems(state, canReadSnapshot(state.invalidationReason));
   const drawerOpen = state.detailOpen;
   useDetailHydration(state, detailActive, invalidationRef, automaticFullDetailKeyRef, selectedDetailKeyRef, requestDetail);
 
@@ -931,110 +770,14 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     setWidth: setDetailWidth,
     pauseFollowing: () => queryController.pauseFollowing(),
   });
-  const selectedFilterColumn = useMemo(
-    () => filterableColumns.find((column) => column.id === filterColumnId),
-    [filterColumnId, filterableColumns],
-  );
-  const availableFilterOperators = useMemo(
-    () => selectedFilterColumn?.source === 'profile'
-      ? filterOperators.filter((operator) => operator.value !== 'kind_is')
-      : filterOperators,
-    [selectedFilterColumn],
-  );
-
-  useEffect(() => {
-    if (filterableColumns.length === 0) return;
-    if (!filterableColumns.some((column) => column.id === filterColumnId)) {
-      setFilterColumnId(filterableColumns[0]!.id);
-    }
-  }, [filterColumnId, filterableColumns]);
-
-  useEffect(() => {
-    if (availableFilterOperators.some((operator) => operator.value === filterOperator)) return;
-    const fallback = availableFilterOperators[0]?.value;
-    if (fallback !== undefined) setFilterOperator(fallback);
-  }, [availableFilterOperators, filterOperator]);
-
   const submitStructuredFilter = (): void => {
-    const filter = buildStructuredFilter({
-      columnId: filterColumnId,
-      operator: filterOperator,
-      value: filterValue,
-      caseSensitive: filterCaseSensitive,
-      selectedColumn: selectedFilterColumn,
-      filterColumns: filterableColumns,
-    });
+    const filter = filterDraft.buildFilter();
     if (filter === undefined) return;
     queryController.applyFilters([...queryController.filters, filter]);
   };
 
-  const setProfile = (profileId: string): void => {
-    if (invalidationRef.current !== undefined) return;
-    invalidateReveal();
-    queryController.abandonRestore();
-    finishCancelled('insights', clientRef.current.cancel('insights'));
-    finishCancelled('profile', clientRef.current.cancel('profile'));
-    const request = clientRef.current.send('SET_PROFILE', { profileId });
-    dispatch({ type: 'REQUEST_SENT', request });
-  };
 
-  const setFollow = (enabled: boolean): void => {
-    if (invalidationRef.current !== undefined) return;
-    queryController.abandonRestore();
-    followModeRef.current = enabled;
-    dispatch({ type: 'SET_FOLLOW_MODE', enabled });
-    finishCancelled('follow', clientRef.current.cancel('follow'));
-    const request = clientRef.current.send('SET_FOLLOW_MODE', { enabled });
-    dispatch({ type: 'REQUEST_SENT', request });
-    if (enabled) queryController.returnToLatest();
-  };
-
-  const returnToLatest = (): void => {
-    queryController.returnToLatest();
-    dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-    setFilterValue('');
-  };
-
-  const reportTailVisible = useCallback((ref: RecordRef): void => {
-    dispatch({ type: 'TAIL_VISIBLE', generation: ref.generation, ordinal: ref.ordinal, indexedRecords: state.latestSeq });
-  }, [state.latestSeq]);
-
-  const pauseFollowing = useCallback((ref?: RecordRef): void => {
-    queryController.pauseFollowing(ref);
-  }, [queryController]);
-
-  const reportViewport = useCallback((ref: RecordRef): void => {
-    queryController.reportViewport(ref);
-  }, [queryController]);
-
-  const resumeFollowingAtTail = useCallback((ref: RecordRef): boolean => {
-    return queryController.resumeFollowingAtTail(ref);
-  }, [queryController]);
-
-  const selectProblem = (ordinal: string): void => {
-    const problem = state.problems?.items.find((candidate) => candidate.ref?.ordinal === ordinal);
-    const row = state.rows.find((candidate) => candidate.ref.ordinal === ordinal);
-    const ref = problem?.ref ?? row?.ref;
-    if (ref) {
-      dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
-      requestDetail(ref);
-    }
-  };
-
-  const continueProblems = useCallback((): void => {
-    const page = stateRef.current.problems;
-    if (page === undefined || !page.hasAfter || stateRef.current.pending.problems) return;
-    requestProblems({
-      anchorOrdinal: page.scan.cursorOrdinal ?? page.anchorOrdinal,
-      direction: 'forward',
-    });
-  }, [requestProblems]);
-
-  const nextPage = (): void => queryController.nextPage();
-  const previousPage = (): void => queryController.previousPage();
-  const jumpToPage = (): void => queryController.submitPageInput();
-
-  const pageRange = workspacePageRange(state.rows);
+  const pageRange = workspacePageRange(state.rows, state.page?.sort);
   const partialScan = workspacePartialScan(state.page);
   const datasetSummary = useMemo(
     () => workspaceDatasetSummary(state.rows, partialScan),
@@ -1119,15 +862,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     filterActive: state.filters.length > 0,
     filters: state.filters,
     filterableColumns,
-    filterColumnId,
-    filterOperator,
-    filterOperators: availableFilterOperators,
-    filterValue,
-    filterCaseSensitive,
-    onFilterColumnChange: setFilterColumnId,
-    onFilterOperatorChange: setFilterOperator,
-    onFilterValueChange: setFilterValue,
-    onFilterCaseSensitiveChange: setFilterCaseSensitive,
+    ...filterDraft.controls,
     onFilterSubmit: submitStructuredFilter,
     onFilterClear: () => queryController.applyFilters([]),
     onFilterRemove: (index) => queryController.applyFilters(queryController.filters.filter((_, current) => current !== index)),
@@ -1216,8 +951,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     onSearchSubmit: () => queryWorkbench.run(undefined, queryController.queryMode, queryDraftOwner),
     onSearchClear: queryWorkbench.draftChanged,
     onFilterSubmit: () => {
-      const filter = buildStructuredFilter({ columnId: filterColumnId, operator: filterOperator, value: filterValue,
-        caseSensitive: filterCaseSensitive, selectedColumn: selectedFilterColumn, filterColumns: filterableColumns });
+      const filter = filterDraft.buildFilter();
       if (filter !== undefined) queryWorkbench.stageFilters([...queryWorkbench.filters, filter]);
     },
     onFilterClear: () => queryWorkbench.stageFilters([]),
@@ -1335,15 +1069,18 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         tabs={
           <nav {...workspaceTabs.tabListProps} className="workspace-tabs jv-scroll-hover" aria-label="Workspace views">
             {tabs.map(({ id, label, icon: Icon }) => {
-              const count = id === 'timeline' ? timelineRows.length : id === 'problems' ? problemEntries.length : undefined;
+              const count = id === 'timeline' ? timelineRows.length : id === 'problems' ? problemPage.count : undefined;
+              const problemPageScope = problemPage.scope === 'scan-page' ? 'scan page' : 'row page';
+              const countLabel = count === undefined ? '' : id === 'problems'
+                ? `, ${count} ${count === 1 ? 'entry' : 'entries'} on the current ${problemPageScope}` : `, ${count}`;
               return (
                 <button type="button" className={state.activeTab === id ? 'is-active' : ''}
-                  aria-label={label + (count === undefined ? '' : ', ' + String(count) + (id === 'problems' ? ' entries' : ''))}
+                  aria-label={label + countLabel}
                   title={label} {...workspaceTabs.getTabProps(id)} key={id}>
                   <Icon size={14} aria-hidden /><span className="workspace-tab-label">{label}</span>
                   {count !== undefined ? <span className="tab-count" aria-hidden="true"
-                    title={id === 'problems' ? 'Problem entries in the current scan page; the status strip counts distinct problem records observed so far' : undefined}>
-                    {count}{id === 'problems' ? <span className="tab-count-unit">entries</span> : null}
+                    title={id === 'problems' ? `Problem entries on the current ${problemPageScope}. The status strip counts problem records observed during hydration.` : undefined}>
+                    {count}{id === 'problems' ? <span className="tab-count-unit">{problemPageScope}</span> : null}
                   </span> : null}
                 </button>
               );
@@ -1387,7 +1124,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         tableColumns={tableColumns}
         partialBannerIdentity={partialBannerIdentity}
         timelineRows={timelineRows}
-        problemEntries={problemEntries}
+        problemPage={problemPage}
         gridFocusBridgeRef={gridFocusBridgeRef}
         showPrimaryInsights={showPrimaryInsights}
         showInsightsTransitionStatus={showInsightsTransitionStatus}

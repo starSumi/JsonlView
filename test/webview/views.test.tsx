@@ -75,6 +75,7 @@ describe('webview semantic views', () => {
     const visibleProblem = { ...problem, ordinal: '7' };
     const partial = renderToStaticMarkup(<ProblemsView problems={[visibleProblem]} onSelectOrdinal={onSelectOrdinal} complete={false} hasAfter onContinue={onContinue} />);
     expect(partial).toContain('Problem scan is partial');
+    expect(partial).toContain('1 entry in this scan page');
     expect(partial).toContain('Malformed record');
     expect(partial).toContain('#7');
     expect(partial).toContain('Continue scan');
@@ -90,6 +91,13 @@ describe('webview semantic views', () => {
     const { ordinal: _ordinal, ...documentProblemRef } = visibleProblem;
     const documentProblem = renderToStaticMarkup(<ProblemsView problems={[documentProblemRef]} onSelectOrdinal={onSelectOrdinal} complete />);
     expect(documentProblem).toContain('class="problem-row severity-error" disabled=""');
+  });
+
+  it('distinguishes fallback row problems from an accepted scan page', () => {
+    const markup = renderToStaticMarkup(<ProblemsView problems={[]} onSelectOrdinal={vi.fn()} scope="row-page" />);
+
+    expect(markup).toContain('No problems observed in the current row page');
+    expect(markup).toContain('status strip reports problem records observed during hydration for this generation');
   });
 
   it('keeps selected timeline state on the native button', () => {

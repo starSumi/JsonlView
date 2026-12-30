@@ -5,7 +5,6 @@ import type {
   JsonKind,
   RowFilter,
   RowFilterOperator,
-  RowScanBudget,
   RowSort,
   RowProjectionPlan,
   ScanTruncationReason,
@@ -17,13 +16,10 @@ import { parseFilterLiteral, predicateForFilter } from '@webview/query';
 import type { RowTypeSelection } from './query-selection';
 import { compileQueryCondition } from './query-condition';
 import type { QueryMode } from '@webview/state';
+import { defaultScanBudget, SCAN_LIMITS, type WireRowScanBudget } from '@shared/scan-budget';
 
-export const SORT_WINDOW_LIMIT = 2_048n;
+export const SORT_WINDOW_LIMIT = SCAN_LIMITS.maxSortWindow;
 export const SCHEMA_PAGE_SIZE = 250;
-
-const FILTER_SCAN_MAX_RECORDS = 100_000;
-const FILTER_SCAN_MAX_BYTES = 64 * 1024 * 1024;
-const FILTER_SCAN_MAX_MILLISECONDS = 5_000;
 
 export type RowsRequestPayload = Extract<WebviewRequest, { type: 'GET_ROWS' }>['payload'];
 
@@ -40,7 +36,7 @@ export interface RecordQueryRequestOptions {
   direction?: 'forward' | 'backward';
   sort?: RowSort;
   sortOffset?: string;
-  scanBudget?: RowScanBudget;
+  scanBudget?: WireRowScanBudget;
   projection?: RowProjectionPlan;
   now?: number;
 }
@@ -160,11 +156,12 @@ export function buildStructuredFilter(draft: StructuredFilterDraft): RowFilter |
   return predicateForFilter(filter, draft.filterColumns) === undefined ? undefined : filter;
 }
 
-export function createFilterScanBudget(now = Date.now()): Required<RowScanBudget> {
+export function createFilterScanBudget(now = Date.now()): Required<WireRowScanBudget> {
+  const budget = defaultScanBudget(now);
   return {
-    maxExaminedRecords: FILTER_SCAN_MAX_RECORDS,
-    maxExaminedBytes: String(FILTER_SCAN_MAX_BYTES),
-    deadlineEpochMs: now + FILTER_SCAN_MAX_MILLISECONDS,
+    maxExaminedRecords: Number(budget.maxExaminedRecords),
+    maxExaminedBytes: String(budget.maxExaminedBytes),
+    deadlineEpochMs: budget.deadlineEpochMs,
   };
 }
 

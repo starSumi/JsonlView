@@ -57,6 +57,30 @@ function spyOnPositionalReads(engine: JsonlFileEngine): PositionalReadSpy {
 }
 
 describe('JsonlFileEngine indexing and hydration', () => {
+  it('enforces the shared ceilings on explicit physical and ordinal row scan budgets', async () => {
+    const { engine } = await fixture('{"value":1}\n');
+    const sort = { columnId: '$ordinal', direction: 'asc' } as const;
+    await expect(engine.getRows({ limit: 1 })).resolves.not.toHaveProperty('scan');
+    await expect(engine.getRows({ limit: 1, scanBudget: { maxExaminedBytes: 536_870_912n } }))
+      .resolves.toHaveProperty('scan.examinedRecords', '1');
+    await expect(engine.getRows({ scanBudget: { maxExaminedBytes: 536_870_913n } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'row scan byte budget must not exceed 536870912.' });
+    await expect(engine.getRows({ sort, scanBudget: { maxExaminedRecords: 1_000_001 } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'row scan record budget must not exceed 1000000.' });
+  });
+
+  it('keeps field sort and problem scan errors and accepts a deadline-only budget', async () => {
+    const { engine } = await fixture('{"value":1}\n');
+    const sort = { columnId: JSON.stringify(keyPath('value').tokens), direction: 'asc' } as const;
+    const scanBudget = { deadlineEpochMs: 0 };
+    await expect(engine.getRows({ sort, scanBudget })).resolves.toHaveProperty('scan.truncatedReason', 'time_limit');
+    await expect(engine.getProblems({ scanBudget })).resolves.toHaveProperty('scan.truncatedReason', 'time_limit');
+    await expect(engine.getRows({ sort, scanBudget: { deadlineEpochMs: Date.now() + 120_000 } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'sort scan deadline must be within 60 seconds.' });
+    await expect(engine.getProblems({ scanBudget: { deadlineEpochMs: Date.now() + 120_000 } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'problem scan deadline must be within 60000ms.' });
+  });
+
   it('persists and restores exact positions through background indexing with a reopened database', async () => {
     const root = await mkdtemp(join(tmpdir(), 'jsonl-view-background-index-'));
     temporaryDirectories.push(root);
@@ -1434,18 +1458,19 @@ describe('JsonlFileEngine querying and pagination', () => {
 
   it('allows physical ordinal pages beyond the retained field-sort window', async () => {
     const source = Array.from({ length: 2_050 }, (_, ordinal) => JSON.stringify({ ordinal })).join('\n');
-    const { engine } = await fixture(source, { readChunkBytes: 64 });
+    // Keep this a cold, multi-chunk lookup without turning it into a tiny-read stress test.
+    const { engine } = await fixture(source, { readChunkBytes: 16 * 1024 });
     const page = await engine.getRows({
       limit: 20,
       sort: { columnId: '__ordinal', direction: 'desc' },
-      sortOffset: '2040',
+      sortOffset: '2048',
     });
-    expect(page.rows.map((row) => row.ref.ordinal)).toEqual(
-      Array.from({ length: 10 }, (_, index) => String(9 - index)),
-    );
+    expect(page.rows.map((row) => row.ref.ordinal)).toEqual(['1', '0']);
+    expect(page.matchedRecords).toBe('2050');
+    expect(page.scan?.truncatedReason).toBeUndefined();
     expect(page.hasBefore).toBe(true);
     expect(page.hasAfter).toBe(false);
-  }, 15_000);
+  });
 
   for (const direction of ['asc', 'desc'] as const) {
     for (const visibleMatches of [0, 1]) {
@@ -1599,6 +1624,51 @@ describe('JsonlFileEngine querying and pagination', () => {
     });
     expect(second.rows.map((row) => row.ref.ordinal)).toEqual(['2']);
     expect(second.hasAfter).toBe(false);
+  });
+
+  it('pages only the matched prefix for a byte-limited descending field sort', async () => {
+    const prefix = ['{"score":5}', '{"score":-3}', '{"score":5}'];
+    const { engine } = await fixture([...prefix, '{"score":99}'].join('\n'));
+    const sort: RowSort = { columnId: JSON.stringify(keyPath('score').tokens), direction: 'desc' };
+    const predicate: Predicate = { op: 'compare', path: keyPath('score'), cmp: 'gte', value: 0 };
+    const prefixBytes = Buffer.byteLength(prefix.join(''));
+    const query = { limit: 1, sort, predicate, scanBudget: { maxExaminedBytes: BigInt(prefixBytes) } };
+
+    const first = await engine.getRows(query);
+    expect(first.rows.map((row) => row.ref.ordinal)).toEqual(['0']);
+    expect(first).toMatchObject({
+      matchedRecords: '2',
+      hasBefore: false,
+      hasAfter: true,
+      scan: { examinedRecords: '3', examinedBytes: String(prefixBytes), cursorOrdinal: '2', truncatedReason: 'byte_limit' },
+    });
+    expect(first.scan?.direction).toBeUndefined();
+
+    const second = await engine.getRows({ ...query, sortOffset: '1' });
+    expect(second.rows.map((row) => row.ref.ordinal)).toEqual(['2']);
+    expect(second).toMatchObject({ matchedRecords: '2', hasBefore: true, hasAfter: false, scan: first.scan });
+    expect(second.sortNextOffset).toBeUndefined();
+  });
+
+  it('cancels an in-flight descending field sort and allows a fresh retry', async () => {
+    const { engine } = await fixture('{"score":1}\n{"score":2}\n{"score":3}');
+    const sort: RowSort = { columnId: JSON.stringify(keyPath('score').tokens), direction: 'desc' };
+    const controller = new AbortController();
+    const hydrated: string[] = [];
+    await expect(engine.getRows({
+      limit: 3,
+      sort,
+      signal: controller.signal,
+      onHydrated: ({ ref }) => {
+        hydrated.push(ref.ordinal);
+        controller.abort();
+      },
+    })).rejects.toMatchObject({ code: 'ABORTED' });
+    expect(hydrated).toEqual(['0']);
+
+    const retry = await engine.getRows({ limit: 3, sort });
+    expect(retry.rows.map((row) => row.ref.ordinal)).toEqual(['2', '1', '0']);
+    expect(retry.scan?.truncatedReason).toBeUndefined();
   });
 
   it('keeps sorted candidate memory bounded and exposes a hydration continuation', async () => {

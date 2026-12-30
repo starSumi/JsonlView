@@ -252,6 +252,11 @@ You can also open the VS Code Extensions view and search for **JsonlView Data
 Studio**. The extension declares VS Code `^1.136.0` and requires file-backed
 random access. Virtual workspaces are not supported.
 
+If activation reports a conflicting extension, find it by the extension ID in
+the notice. Disable or uninstall the build you do not intend to use, then reload
+the window. The registry builds share the custom editor ID `jsonlView.editor`
+and several commands and settings.
+
 ## A Real Use Path
 
 1. Open a .jsonl or .ndjson file in VS Code. Use **Open With** when another
@@ -390,8 +395,10 @@ without a valid checkpoint, the reader rescans from byte zero and may return
 `scan-budget-exceeded`. The scan budget counts bytes read for the page, not its
 absolute file offset.
 
-`resources/list` is empty because sources are addressed through the template;
-`resources/templates/list` exposes it. These query surfaces are read-only.
+In both modes, call `tools/list` for the server's actual argument schemas and
+`resources/read` with `jsonlview://guide/query-syntax` for the bundled offline
+guide. Discover the guide with `resources/list`. In raw mode,
+`resources/templates/list` exposes the authorized source template.
 There is no HTTP service, background daemon, write tool or implicit source
 discovery. The packaged physical query uses the cancellable portable reader;
 the optional native accelerator is not required.

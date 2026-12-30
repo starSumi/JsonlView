@@ -65,6 +65,27 @@ describe('newline scanner', () => {
     expect(collect(scanNewlinesWithNode(view).batch)).toEqual([1, 3]);
   });
 
+  it.each([
+    { stride: 97, strategy: 'indexOf' },
+    { stride: 2, strategy: 'number-loop' },
+  ] as const)('keeps every LF at the exact view-relative offset using $strategy', ({ stride, strategy }) => {
+    const storage = new Uint8Array(2 * stride + 16_385).fill(0x0d);
+    storage[0] = 0x0a;
+    storage[storage.length - 1] = 0x0a;
+    const view = storage.subarray(stride, storage.length - stride);
+    const expected: number[] = [];
+    for (let offset = 0; offset < view.length; offset += stride) {
+      view[offset] = 0x0a;
+      expected.push(offset);
+    }
+
+    const node = scanNewlinesWithNode(view);
+    const native = createNewlineScanner({ mode: 'native', nativeBinding: validBinding() });
+    expect(node.strategy).toBe(strategy);
+    expect(collect(node.batch)).toEqual(expected);
+    expect(collect(native.scan(view))).toEqual(expected);
+  });
+
   it('uses the bounded owned-result scanLf ABI and follows full-page continuations', () => {
     const scanner = createNewlineScanner({ mode: 'native', nativeBinding: validBinding() });
     const dense = Buffer.alloc(16 * 1024 + 3, 0x0a);

@@ -1320,8 +1320,8 @@
       "revisit": "when a supported producer format changes or cold continuation and storage workloads justify a persistent index",
       "rollback": "disable trajectory tool and resource registration, preserve the physical query tool, and revert the additive scanner and contracts together",
       "summary": "ADR-066: Bounded Trajectory Query Contract",
-      "bytes": 9044,
-      "sha256": "91b9b56ab4e59e71eb21461ca346254955cd8a3a974208a41ebe64ff316d4a63"
+      "bytes": 9103,
+      "sha256": "afcda9bc5e737c5a177784920a48227e0cac4812be220574918e3c2468c34250"
     },
     {
       "id": "067-correlated-internal-reveal",
@@ -2102,8 +2102,8 @@
       "revisit": "when the maintenance or evidence workflow changes",
       "rollback": "supersede this guide with the prior workflow",
       "summary": "Continuous improvement loop",
-      "bytes": 5884,
-      "sha256": "15403d83d5c5854a59d640731dc76ec0e82b4bbfc254dfd619adc558f716b81d"
+      "bytes": 6090,
+      "sha256": "4e5c58b2023c49b3df1a9a6a70046dff14491ff6c412f03e81272dc2cea44615"
     },
     {
       "id": "dataset-intake",
@@ -2692,8 +2692,8 @@
       "revisit": "when new settings are added or defaults change",
       "rollback": "update this reference when settings are deprecated",
       "summary": "Configuration Settings Reference",
-      "bytes": 7619,
-      "sha256": "5d014fd787cfaab3c2f25e4c2c092911935844b2a10bdd887121a2b7940a8376"
+      "bytes": 7937,
+      "sha256": "a4a5daadd4538c90222f83498da2ab8847452cd96a2dc81a967a9808d861db9e"
     },
     {
       "id": "showcase",

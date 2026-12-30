@@ -5,6 +5,7 @@ import { createPortableRawRecordIndex } from '../packages/mcp-server/src/portabl
 import { createTrajectoryPositionIndex } from '../packages/mcp-server/src/trajectory-position-index.js';
 import { createMcpProfileRead, MCP_PROFILE_READ_TOOL, type McpProfileSourceGrant } from '../packages/mcp-server/src/mcp-profile-read.js';
 import { isMcpReadProfileId } from '../packages/mcp-server/src/profiles/mcp-visible-text.js';
+import { MCP_QUERY_GUIDE } from '../packages/mcp-server/src/mcp-query-guide.js';
 import { McpReadOnlyServer } from '@extension/mcp/read-only-server';
 import { createMcpStdioTransport } from '@extension/mcp/stdio-transport';
 import { parseMcpServerLimits, type McpServerLimits } from '@extension/mcp/server-config';
@@ -29,6 +30,7 @@ async function startProfileServer(grant: McpProfileSourceGrant, limits: McpServe
       budgetMs: limits.budgetMs,
       maxConcurrency: limits.maxConcurrency,
       maxQueuedRequests: 8,
+      staticResources: [MCP_QUERY_GUIDE],
       tools: [MCP_PROFILE_READ_TOOL],
       query: reader.query,
       onStop: reader.close,
@@ -85,6 +87,7 @@ function startRawServer(sourceId: string, sourcePath: string, limits: McpServerL
     budgetMs: limits.budgetMs,
     maxConcurrency: limits.maxConcurrency,
     maxQueuedRequests: 8,
+    staticResources: [MCP_QUERY_GUIDE],
     onStop: () => { positionIndex.close(); recordIndex.close(); },
     ...createMcpTrajectoryHandlers({ sources, allowedRoots: [grant.root], positionIndex,
       authorization: (id) => {

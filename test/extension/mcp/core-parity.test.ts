@@ -16,6 +16,9 @@ import * as packageTrajectoryContract from '../../../packages/mcp-server/src/con
 import * as extensionSpine from '../../../src/extension/trajectory/spine';
 import * as packageSpine from '../../../packages/mcp-server/src/contracts/trajectory-spine.js';
 import { createMcpServer } from '../../../packages/mcp-server/src/mcp-server-runtime.js';
+import { MCP_QUERY_GUIDE } from '../../../packages/mcp-server/src/mcp-query-guide.js';
+import { isQueryAstV1 } from '../../../packages/mcp-server/src/contracts/query-ast.js';
+import { MCP_READ_PROFILE_IDS } from '../../../packages/mcp-server/src/profiles/mcp-visible-text.js';
 import { createMcpRustQueryHandler, RustQueryBridge } from '../../../src/extension/rust-query-bridge';
 
 function transport() {
@@ -132,6 +135,7 @@ describe('extension and standalone MCP share one protocol implementation', () =>
           sources, allowedRoots: [root],
           legacyQuery: createMcpRustQueryHandler(new RustQueryBridge({ allowedRoots: [root] }), sources, { preferPortable: true }),
         }),
+        staticResources: [MCP_QUERY_GUIDE],
         transport: transport(), allowedSourceIds: ['synthetic-source'], cancellationMode: 'cooperative',
       });
       const request = async (server: extensionCore.McpReadOnlyServer, id: number, method: string, params: unknown) => {
@@ -157,6 +161,8 @@ describe('extension and standalone MCP share one protocol implementation', () =>
             name: packageTrajectory.MCP_TRAJECTORY_TOOL_NAME,
             arguments: { schema: sharedTrajectory.TRAJECTORY_REQUEST_SCHEMA, requestId: 'synthetic-path', sourceId: 'synthetic-source', predicate: { actor: 'user' }, sourcePath },
           }),
+          await request(server, 6, 'resources/list', {}),
+          await request(server, 7, 'resources/read', { uri: 'jsonlview://guide/query-syntax' }),
         ]);
         server.stop();
         expect(server.started).toBe(false);
@@ -177,6 +183,12 @@ describe('extension and standalone MCP share one protocol implementation', () =>
       expect(extensionResponses[3]).toMatchObject({ error: { code: -32602, data: { code: 'invalid_params' } } });
       expect(extensionResponses[4]).toEqual(packageResponses[4]);
       expect(extensionResponses[4]).toMatchObject({ error: { code: -32602, data: { code: 'invalid_params' } } });
+      expect(extensionResponses.slice(5)).toEqual(packageResponses.slice(5));
+      expect(extensionResponses[5]).toMatchObject({ result: { resources: [{ uri: 'jsonlview://guide/query-syntax' }] } });
+      const guide = (extensionResponses[6] as { result: { contents: { text: string }[] } }).result.contents[0];
+      const parsed = JSON.parse(guide!.text);
+      expect(parsed.exactFileProfileIds).toEqual(MCP_READ_PROFILE_IDS);
+      expect(isQueryAstV1(parsed.queryAst.example)).toBe(true);
     } finally {
       extensionServer?.stop(); packageServer?.stop(); input.destroy(); output.destroy();
       await rm(root, { recursive: true, force: true });

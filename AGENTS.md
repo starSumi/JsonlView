@@ -21,6 +21,18 @@ summaries, timelines, and session catalog rows are disposable projections.
 - src/extension/ owns VS Code lifecycle, commands, source generations,
   cancellation, request handling, path/trust authorization, and delivery to the
   Webview. Pure message-shape and format guards belong to shared/contracts/.
+  JsonlViewDocument owns per-document source reconciliation, follow recovery,
+  and publication of the current snapshot. extension.ts composes documents
+  and retains their public entrypoint. IntegratedJsonlSession remains the only
+  owner that replaces the active engine; ProfileDetection owns bounded
+  profile sampling and local provenance receipts.
+  The document request gate checks the document before accepting a stale
+  generation's cancellation or diagnostic action. Broadcast and correlated
+  reply delivery use typed entry points and retain the v1 envelope.
+  SessionsChangeDelivery owns coalescing, identity-bound retry, and accepted
+  authority publication. Session Catalog location resolution canonicalizes
+  cached relative locations and checks current containment before opening a
+  target.
 - src/extension/acp/ owns ACP sessions, profiles, progress, and operation
   lifetime; raw-export/ owns source export and recovery transactions;
   materials/ owns local History metadata, bounded managed bytes, exact-selected
@@ -48,6 +60,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   and wire-contract implementation shared by the private CLI/library and the
   extension sidecar. Keep product source authorization/query adapters in the
   extension and standalone explicit-file grants in the package runtime.
+  Stdio servers expose a bundled query guide through resources/list and
+  resources/read. Guide reads never consult registered source paths or grants;
+  advertised tool schemas own the accepted tool arguments.
   The package also owns the single portable session-catalog application/engine/
   infrastructure implementation; matching root modules are compatibility facades.
   Host-session grants remain extension-owned and separate from Navigator source
@@ -479,6 +494,8 @@ maintenance, and rollback trade-offs in docs/decisions/.
 
 - Use absolute byte offsets. Serialize values that may exceed safe JavaScript
   integer precision as decimal strings across IPC.
+- Use `src/shared/scan-budget.ts` for row and problem scan limits and
+  validation. Keep deadline clocks and error reporting in the calling adapter.
 - Treat filesystem notifications as invalidation hints and re-check source
   state before incremental work.
 - Keep messages bounded and reject stale generations.

@@ -82,6 +82,12 @@ A source entry uses `provider` and `rootUri`. A Codex entry can also carry `stat
 Both settings are machine-scoped. Workspace settings cannot enable export or override the destination. The older lowercase `jsonlview.telemetry.otlp.enabled` and `jsonlview.telemetry.otlp.endpoint` keys are deprecated and have the same manifest defaults.
 An explicitly configured canonical key takes precedence; its lowercase alias is consulted only when that canonical key is unset.
 
+When reading query timing diagnostics, use `engine_exec_ms` for elapsed engine
+execution time. `read_wait_ms` also includes reads awaited during
+`index_work_ms` and `snapshot_check_ms`, so adding those values would count
+some time twice. `queue_wait_ms` measures the separate interval before engine
+execution starts.
+
 ## ACP integration
 
 | Setting | Default | Effect |

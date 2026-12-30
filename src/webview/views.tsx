@@ -272,6 +272,8 @@ export function SchemaView({ fields, total, loading }: SchemaViewProps): React.J
 interface ProblemsViewProps {
   problems: VisibleProblem[];
   onSelectOrdinal: (ordinal: string) => void;
+  scope?: 'row-page' | 'scan-page';
+  rowsAvailable?: boolean;
   complete?: boolean;
   hasAfter?: boolean;
   onContinue?: () => void;
@@ -284,7 +286,10 @@ function ProblemIcon({ severity }: { severity: VisibleProblem['severity'] }): Re
   return <CircleCheck size={15} aria-hidden />;
 }
 
-export function ProblemsView({ problems, onSelectOrdinal, complete, hasAfter, onContinue, loading }: ProblemsViewProps): React.JSX.Element {
+const OBSERVED_PROBLEM_SCOPE = 'The status strip reports problem records observed during hydration for this generation; it is not a complete-file problem index.';
+
+export function ProblemsView({ problems, onSelectOrdinal, scope = 'scan-page', rowsAvailable = true,
+  complete, hasAfter, onContinue, loading }: ProblemsViewProps): React.JSX.Element {
   const scrollRef = useRef<HTMLDivElement>(null);
   const virtualizer = useVirtualizer({
     count: problems.length,
@@ -294,7 +299,10 @@ export function ProblemsView({ problems, onSelectOrdinal, complete, hasAfter, on
     getItemKey: (index) => `${problems[index]?.ordinal ?? 'document'}:${problems[index]?.code ?? index}:${index}`,
   });
 
+  const scanPage = scope === 'scan-page';
   if (problems.length === 0) {
+    const emptyTitle = scanPage ? 'No problems in this scan page'
+      : rowsAvailable ? 'No problems observed in the current row page' : 'No problem page available';
     return (
       <div className="problems-view">
         {!complete && hasAfter && onContinue ? (
@@ -306,22 +314,20 @@ export function ProblemsView({ problems, onSelectOrdinal, complete, hasAfter, on
         ) : null}
         <EmptyState
           icon={FileWarning}
-          title={loading ? 'Scanning problems…' : 'No problems found in the bounded scan'}
-          detail="The status strip reports problem records observed during hydration for this generation; it is not a complete-file problem index."
+          title={loading ? 'Scanning problems…' : emptyTitle}
+          detail={OBSERVED_PROBLEM_SCOPE}
         />
       </div>
     );
   }
 
+  const entryCount = `${problems.length} ${problems.length === 1 ? 'entry' : 'entries'} in this ${scanPage ? 'scan' : 'row'} page`;
   return (
     <div className="problems-view">
-      {!complete ? (
-        <div className="workspace-banner" role="status">
-          <AlertTriangle size={15} aria-hidden />
-          <span>Problem scan is partial; the entries below are not a complete-file result.</span>
-          {hasAfter && onContinue ? <button type="button" onClick={onContinue} disabled={loading}>Continue scan</button> : null}
-        </div>
-      ) : null}
+      <div className="workspace-banner" role="status">
+        <span title={OBSERVED_PROBLEM_SCOPE}>{entryCount}.{scanPage && !complete ? ' Problem scan is partial.' : ''}</span>
+        {hasAfter && onContinue ? <button type="button" onClick={onContinue} disabled={loading}>Continue scan</button> : null}
+      </div>
       <div className="problems-scroll jv-scroll-pane" ref={scrollRef}>
         <ul className="virtual-space problems-list" style={{ height: virtualizer.getTotalSize() }} aria-label="JSONL problems">
           {virtualizer.getVirtualItems().map((item) => {

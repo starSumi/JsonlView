@@ -4,6 +4,8 @@ import type { OpenTelemetryRecordSummary } from './otel-insights.js';
 export type { OpenTelemetryRecordSummary } from './otel-insights.js';
 import type { NavigatorBridgeResultV1 } from './protocol/navigator-bridge.js';
 import type { SourceRegistrationFactsV1 } from './protocol/source-registration.js';
+import type { WireRowScanBudget } from './scan-budget.js';
+export type { RowScanBudget } from './scan-budget.js';
 
 export const PROTOCOL_VERSION = 1 as const;
 export type ProtocolDirection = 'webview-to-host' | 'host-to-webview';
@@ -262,13 +264,6 @@ export interface ProblemPage {
   scan: RowScanStats;
 }
 
-/** Bounded work allowance for a potentially sparse row/filter scan. */
-export interface RowScanBudget {
-  maxExaminedRecords?: number;
-  maxExaminedBytes?: string | bigint;
-  deadlineEpochMs?: number;
-}
-
 export type ScanTruncationReason =
   | 'record_limit'
   | 'byte_limit'
@@ -468,13 +463,13 @@ export type WebviewRequest =
     projection?: RowProjectionPlan;
     sort?: RowSort;
     sortOffset?: string;
-    scanBudget?: RowScanBudget;
+    scanBudget?: WireRowScanBudget;
   }>
   | ProtocolEnvelope<'GET_PROBLEMS', {
     anchorOrdinal?: string;
     direction?: 'forward' | 'backward';
     limit: number;
-    scanBudget?: RowScanBudget;
+    scanBudget?: WireRowScanBudget;
   }>
   | ProtocolEnvelope<'GET_DETAIL', { ref: RecordRef; full?: boolean }>
   | ProtocolEnvelope<'OPEN_RECORD_TEXT', { ref: RecordRef }>

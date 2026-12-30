@@ -1,5 +1,14 @@
 # JsonlView MCP server package
 
+## Use these docs
+
+Call `tools/list` for the active server's supported tools and exact argument
+schemas. Discover `jsonlview://guide/query-syntax` with `resources/list`, then
+read it with `resources/read` for the query expression vocabulary and supported
+exact-file profile IDs. The guide is bundled and works offline. Tool arguments
+follow the advertised schema. All source operations still require the
+corresponding explicit grant.
+
 `@jsonlview/mcp-server` is the independent, read-only Node.js MCP server and
 library for explicitly granted JSONL files and qualified Codex session roots. The package is currently private;
 this work does not publish or install it. The extension sidecar and this package

@@ -19,9 +19,13 @@ small, observable, and reversible; operational output belongs in the companion
 ## Priority order
 
 1. **P0 — correctness and safety on every change.** Pull requests run the
-   contract check, TypeScript check, unit/integration tests, build, and native
-   Rust checks including `cargo clippy --all-targets --locked -- -D warnings`.
-   A failure blocks promotion. The Windows native job validates
+   contract check, TypeScript check, unit and integration tests with coverage,
+   the build, and native Rust checks including
+   `cargo clippy --all-targets --locked -- -D warnings`. The root Vitest
+   configuration uses at most two isolated thread workers. The quality job
+   also runs npm dependency audits, `pnpm audit:cargo`, and
+   `pnpm check:cargo-policy`. A failure blocks promotion.
+   The Windows native job validates
    the locked Cargo manifest, rebuilds the addon
    from the checked-out Rust source into an isolated runner directory, and
    validates and loads only that rebuilt candidate. The benchmark runs against

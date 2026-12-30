@@ -7,13 +7,14 @@ import type {
   RowSort,
 } from '@shared/types';
 import { isRowProjectionPlan } from '@shared/row-projection';
+import { SCAN_LIMITS, validateScanBudget } from '@shared/scan-budget';
 
 export const RECORD_PAGE_MAX_LIMIT = 500;
-export const RECORD_PAGE_MAX_SORT_WINDOW = 2_048n;
-export const RECORD_PAGE_MAX_SCAN_RECORDS = 1_000_000;
-export const RECORD_PAGE_MAX_SCAN_BYTES = 512n * 1024n * 1024n;
+export const RECORD_PAGE_MAX_SORT_WINDOW = SCAN_LIMITS.maxSortWindow;
+export const RECORD_PAGE_MAX_SCAN_RECORDS = SCAN_LIMITS.hardRecords;
+export const RECORD_PAGE_MAX_SCAN_BYTES = SCAN_LIMITS.hardBytes;
 export const RECORD_PAGE_MAX_RESULT_BYTES = 512n * 1024n * 1024n;
-export const RECORD_PAGE_MAX_SCAN_AHEAD_MS = 60_000;
+export const RECORD_PAGE_MAX_SCAN_AHEAD_MS = SCAN_LIMITS.hardMilliseconds;
 
 export type RecordPageQueueBlocker =
   | 'none'
@@ -117,7 +118,7 @@ export function assertRecordPageRequest(request: RecordPageRequest): void {
     || BigInt(request.maxReturnedBytes) > RECORD_PAGE_MAX_RESULT_BYTES)) {
     fail('Record page result byte budget is outside the bounded result window.');
   }
-  if (request.scanBudget !== undefined && !isScanBudget(request.scanBudget)) {
+  if (request.scanBudget !== undefined && !validateScanBudget(request.scanBudget, 'internal', Date.now()).ok) {
     fail('Record page scan budget is invalid or over budget.');
   }
 }
@@ -140,33 +141,6 @@ function isColumns(value: unknown): value is ColumnSpec[] {
         && column.width >= 1
         && column.width <= 2_000))
   ));
-}
-
-function isScanBudget(value: RowScanBudget): boolean {
-  if (!isObject(value)) return false;
-  const maxExaminedRecords = value.maxExaminedRecords;
-  const maxExaminedBytes = value.maxExaminedBytes;
-  const deadlineEpochMs = value.deadlineEpochMs;
-  const hasRecords = maxExaminedRecords !== undefined;
-  const hasBytes = maxExaminedBytes !== undefined;
-  const hasDeadline = deadlineEpochMs !== undefined;
-  if (!hasRecords && !hasBytes && !hasDeadline) return false;
-  if (hasRecords && (!Number.isSafeInteger(maxExaminedRecords)
-    || Number(maxExaminedRecords) < 1 || Number(maxExaminedRecords) > RECORD_PAGE_MAX_SCAN_RECORDS)) return false;
-  if (hasBytes) {
-    let bytes: bigint;
-    try {
-      bytes = typeof maxExaminedBytes === 'bigint'
-        ? maxExaminedBytes
-        : isDecimalString(maxExaminedBytes) ? BigInt(maxExaminedBytes) : -1n;
-    } catch {
-      return false;
-    }
-    if (bytes < 1n || bytes > RECORD_PAGE_MAX_SCAN_BYTES) return false;
-  }
-  if (hasDeadline && (!Number.isSafeInteger(deadlineEpochMs)
-    || Number(deadlineEpochMs) < 0 || Number(deadlineEpochMs) > Date.now() + RECORD_PAGE_MAX_SCAN_AHEAD_MS)) return false;
-  return true;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

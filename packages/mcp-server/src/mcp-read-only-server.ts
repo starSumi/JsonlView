@@ -74,6 +74,14 @@ export interface McpReadOnlyResourceTemplate {
   readonly mimeType?: string;
 }
 
+interface McpReadOnlyStaticResource {
+  readonly uri: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly mimeType: string;
+  readonly text: string;
+}
+
 export interface McpReadOnlyResourceRequest {
   readonly uri: string;
   readonly requestId: McpJsonRpcId;
@@ -89,6 +97,7 @@ export interface McpReadOnlyServerOptions {
   readonly transport: McpLineTransport;
   readonly query: McpReadOnlyQuery;
   readonly tools?: readonly McpReadOnlyToolDefinition[];
+  readonly staticResources?: readonly McpReadOnlyStaticResource[];
   readonly resourceTemplates?: readonly McpReadOnlyResourceTemplate[];
   readonly readResource?: (request: McpReadOnlyResourceRequest) => Promise<McpReadOnlyResourceResult>;
   /** Optional domain deadline, capped by budgetMs and measured from admission including queue wait. */
@@ -133,7 +142,7 @@ export const MCP_READ_ONLY_TOOL: McpReadOnlyToolDefinition = Object.freeze({
   annotations: Object.freeze({ readOnlyHint: true, destructiveHint: false }),
 });
 
-export type McpReadOnlyServerErrorCode = 'not_initialized' | 'already_initialized' | 'invalid_request' | 'invalid_params' | 'method_not_found' | 'unknown_tool' | 'unsupported_protocol_version' | 'query_failed' | 'query_cancelled' | 'request_timeout' | 'server_busy' | 'response_too_large' | 'line_too_large' | 'server_stopped';
+export type McpReadOnlyServerErrorCode = 'not_initialized' | 'already_initialized' | 'invalid_request' | 'invalid_params' | 'method_not_found' | 'unknown_tool' | 'unsupported_protocol_version' | 'query_failed' | 'query_cancelled' | 'request_timeout' | 'server_busy' | 'response_too_large' | 'line_too_large' | 'server_stopped' | 'resource_not_found';
 
 export class McpReadOnlyServerError extends Error {
   public readonly code: McpReadOnlyServerErrorCode;
@@ -180,6 +189,7 @@ export class McpReadOnlyServer {
   readonly #transport: McpLineTransport;
   readonly #query: McpReadOnlyQuery;
   readonly #tools: readonly McpReadOnlyToolDefinition[];
+  readonly #staticResources: readonly McpReadOnlyStaticResource[];
   readonly #resourceTemplates: readonly McpReadOnlyResourceTemplate[];
   readonly #readResource: McpReadOnlyServerOptions['readResource'];
   readonly #toolBudgetMs: McpReadOnlyServerOptions['toolBudgetMs'];
@@ -216,6 +226,7 @@ export class McpReadOnlyServer {
     this.#transport = options.transport;
     this.#query = options.query;
     this.#tools = freezeTools(options.tools ?? [MCP_READ_ONLY_TOOL]);
+    this.#staticResources = Object.freeze((options.staticResources ?? []).map((resource) => Object.freeze({ ...resource })));
     this.#resourceTemplates = Object.freeze((options.resourceTemplates ?? []).map((template) => Object.freeze({ ...template })));
     this.#readResource = options.readResource;
     this.#toolBudgetMs = options.toolBudgetMs;
@@ -362,10 +373,12 @@ export class McpReadOnlyServer {
     };
     if (method === 'tools/list') return { ...(modern ? { resultType: 'complete', ttlMs: 0, cacheScope: 'private' } : {}), tools: this.#tools };
     if (method === 'tools/call') return this.callTool(id!, params, version);
-    if (this.#readResource !== undefined) {
+    if (this.#staticResources.length > 0 || this.#readResource !== undefined) {
       if (method === 'resources/templates/list') return { ...(modern ? { resultType: 'complete', ttlMs: 0, cacheScope: 'private' } : {}), resourceTemplates: this.#resourceTemplates };
-      // Sources are addressed through templates; an empty concrete-resource list is valid MCP.
-      if (method === 'resources/list') return { ...(modern ? { resultType: 'complete', ttlMs: 0, cacheScope: 'private' } : {}), resources: [] };
+      if (method === 'resources/list') {
+        const resources = this.#staticResources.map(({ uri, name, description, mimeType }) => ({ uri, name, description, mimeType }));
+        return { ...(modern ? { resultType: 'complete', ttlMs: 0, cacheScope: 'private' } : {}), resources };
+      }
       if (method === 'resources/read') {
         if (!isRecord(params) || typeof params.uri !== 'string' || params.uri.length === 0 || params.uri.length > MAX_STRING || Object.keys(params).some((key) => key !== 'uri' && key !== '_meta')) throw new McpReadOnlyServerError('invalid_params', 'resources/read requires only a bounded resource URI.');
         return this.enqueue(id!, { kind: 'resource', uri: params.uri, requestId: id! }, version, this.#budgetMs);
@@ -380,7 +393,7 @@ export class McpReadOnlyServer {
   }
 
   private capabilities(): { tools: object; resources?: object } {
-    return { tools: {}, ...(this.#readResource === undefined ? {} : { resources: {} }) };
+    return { tools: {}, ...(this.#staticResources.length > 0 || this.#readResource !== undefined ? { resources: {} } : {}) };
   }
 
   private requestVersion(params: unknown): McpReadOnlyProtocolVersion {
@@ -490,7 +503,7 @@ export class McpReadOnlyServer {
           cancellationSupported: this.#cancellationMode === 'cooperative',
           deadlineMonoMs: pending.deadlineAt,
         })
-        : await this.#readResource!({ uri: operation.uri, requestId: operation.requestId, protocolVersion: pending.protocolVersion, signal: pending.controller.signal });
+        : await this.readResource({ uri: operation.uri, requestId: operation.requestId, protocolVersion: pending.protocolVersion, signal: pending.controller.signal });
       if (this.expireIfPastDue(pending)) return;
       if (pending.controller.signal.aborted) {
         this.settlePending(pending, pending.timedOut
@@ -514,7 +527,7 @@ export class McpReadOnlyServer {
         // only an explicitly typed code, never its diagnostic message or data.
         this.settlePending(pending, { kind: 'reject', reason: new McpReadOnlyServerError(
           error instanceof McpReadOnlyServerError ? error.code : 'query_failed',
-          'MCP query failed.',
+          error instanceof McpReadOnlyServerError && error.code === 'resource_not_found' ? 'Resource not found.' : 'MCP query failed.',
         ) });
       }
     } finally {
@@ -524,6 +537,16 @@ export class McpReadOnlyServer {
       this.finishStop();
       this.pumpQueue();
     }
+  }
+
+  private async readResource(request: McpReadOnlyResourceRequest): Promise<McpReadOnlyResourceResult> {
+    const resource = this.#staticResources.find(({ uri }) => uri === request.uri);
+    if (resource !== undefined) {
+      const { uri, mimeType, text } = resource;
+      return { contents: [{ uri, mimeType, text }] };
+    }
+    if (this.#readResource === undefined) throw new McpReadOnlyServerError('resource_not_found', 'Resource not found.');
+    return this.#readResource(request);
   }
 
   private timeoutPending(pending: PendingRequest): void {
@@ -666,7 +689,17 @@ function terminalErrorCode(value: unknown): DomainErrorCode {
 function isRecord(value: unknown): value is Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value); }
 function normalizeId(value: unknown): McpJsonRpcId | undefined { return typeof value === 'string' || (typeof value === 'number' && Number.isSafeInteger(value)) ? value : undefined; }
 function requestKey(id: McpJsonRpcId): string { return typeof id + ':' + String(id); }
-function rpcCodeFor(code: McpReadOnlyServerErrorCode, modern = false): number { if (code === 'method_not_found' || code === 'unknown_tool') return -32601; if (code === 'invalid_params') return -32602; if (code === 'unsupported_protocol_version') return -32022; if (code === 'invalid_request') return -32600; if (modern && (code === 'not_initialized' || code === 'already_initialized' || code === 'request_timeout' || code === 'query_cancelled')) return -32603; if (code === 'line_too_large' || code === 'response_too_large') return -32004; if (code === 'server_busy') return -32003; if (code === 'not_initialized' || code === 'already_initialized' || code === 'request_timeout' || code === 'query_cancelled') return -32002; return -32000; }
+function rpcCodeFor(code: McpReadOnlyServerErrorCode, modern = false): number {
+  if (code === 'resource_not_found') return modern ? -32602 : -32002;
+  if (code === 'method_not_found' || code === 'unknown_tool') return -32601;
+  if (code === 'invalid_params') return -32602;
+  if (code === 'unsupported_protocol_version') return -32022;
+  if (code === 'invalid_request') return -32600;
+  if (code === 'line_too_large' || code === 'response_too_large') return -32004;
+  if (code === 'server_busy') return -32003;
+  if (code === 'not_initialized' || code === 'already_initialized' || code === 'request_timeout' || code === 'query_cancelled') return modern ? -32603 : -32002;
+  return -32000;
+}
 function rpcError(id: McpJsonRpcId, code: number, message: string, data?: unknown): string { return JSON.stringify({ jsonrpc: '2.0', id, error: { code, message, ...(data === undefined ? {} : { data }) } }); }
 function safeJson(value: unknown): string { try { const result = JSON.stringify(value); return result === undefined ? 'null' : result; } catch { throw new McpReadOnlyServerError('query_failed', 'MCP result is not JSON serializable.'); } }
 function byteLength(value: string): number { return new TextEncoder().encode(value).byteLength; }

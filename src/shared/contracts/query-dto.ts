@@ -1,6 +1,8 @@
 import type { RowSort, ScanTruncationReason } from './query';
 import { isQueryAstV1, type QueryAstV1 } from './query-ast';
 
+import { SCAN_LIMITS, validateScanBudget } from '../scan-budget';
+
 /** Stable wire discriminator for the bounded query request/result DTO. */
 export const QUERY_DTO_SCHEMA = 'jsonlview.query-dto.v1' as const;
 export const QUERY_DTO_VERSION = 1 as const;
@@ -25,11 +27,11 @@ export const QUERY_DTO_LIMITS: Readonly<{
   maxFingerprintLength: 256,
   maxRequestIdLength: 128,
   maxLimit: 500,
-  maxSortWindow: 2_048,
-  maxExaminedRecords: 1_000_000,
+  maxSortWindow: Number(SCAN_LIMITS.maxSortWindow),
+  maxExaminedRecords: SCAN_LIMITS.hardRecords,
   maxBytes: 512 * 1024 * 1024,
-  maxExaminedBytes: 512 * 1024 * 1024,
-  maxBudgetAheadMs: 60_000,
+  maxExaminedBytes: Number(SCAN_LIMITS.hardBytes),
+  maxBudgetAheadMs: SCAN_LIMITS.hardMilliseconds,
   maxDecimalLength: 20,
 });
 
@@ -259,18 +261,10 @@ function isBudget(value: unknown, nowEpochMs: number): value is QueryBudgetV1 {
     || BigInt(value.maxBytes) < 1n
     || BigInt(value.maxBytes) > BigInt(QUERY_DTO_LIMITS.maxBytes)
     || !Number.isSafeInteger(value.deadlineEpochMs)
-    || Number(value.deadlineEpochMs) < 0
-    || Number(value.deadlineEpochMs) > nowEpochMs + QUERY_DTO_LIMITS.maxBudgetAheadMs) {
+    || (value.maxExaminedBytes !== undefined && !isDecimal(value.maxExaminedBytes))) {
     return false;
   }
-  if (value.maxExaminedRecords !== undefined
-    && (!Number.isSafeInteger(value.maxExaminedRecords)
-      || Number(value.maxExaminedRecords) < 1
-      || Number(value.maxExaminedRecords) > QUERY_DTO_LIMITS.maxExaminedRecords)) return false;
-  return value.maxExaminedBytes === undefined
-    || (isDecimal(value.maxExaminedBytes)
-      && BigInt(value.maxExaminedBytes) >= 1n
-      && BigInt(value.maxExaminedBytes) <= BigInt(QUERY_DTO_LIMITS.maxExaminedBytes));
+  return validateScanBudget(value, 'wire', nowEpochMs).ok;
 }
 
 function isCancellation(value: unknown): value is QueryCancellationV1 {
