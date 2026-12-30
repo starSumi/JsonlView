@@ -3078,6 +3078,24 @@ describe('Session Navigator host lifecycle', () => {
     expect(host.config.get('sessionNavigator.sources')).toEqual([]); expect(host.updates).not.toHaveBeenCalled(); expect(host.scan).not.toHaveBeenCalled();
   });
 
+  it('cancels a queued source grant after disposal without starting its publication', async () => {
+    host.config.set('sessionNavigator.enabled', false); host.config.set('sessionNavigator.sources', []);
+    const active = await savedPreviewGrant(); const queued = await savedPreviewGrant();
+    let finish!: () => void;
+    host.persist.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const activeConfirmation = confirmSavedGrant(active);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const queuedConfirmation = confirmSavedGrant(queued);
+
+    tree.dispose(); finish();
+
+    expect(await activeConfirmation).toMatchObject({ outcome: 'cancelled' });
+    expect(await queuedConfirmation).toMatchObject({ outcome: 'cancelled' });
+    expect(host.config.get('sessionNavigator.sources')).toEqual([]);
+    expect(host.updates).not.toHaveBeenCalled();
+    expect(host.scan).not.toHaveBeenCalled(); expect(host.probe).not.toHaveBeenCalled();
+  });
+
   it('keeps a removed default agent excluded across refresh and authorizes it only after a new SPA grant', async () => {
     const { entity } = await loadedEntity();
     expect(await studioRequest({ type: 'source-remove', selected: { sourceId: entity.sourceId, generation: entity.generation } })).toMatchObject({ type: 'done', outcome: 'accepted' });
