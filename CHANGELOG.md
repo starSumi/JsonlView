@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Pin vulnerable transitive dependencies to patched versions in the workspace lockfile.
 - Deliver commissioned GitHub Release archives from an earlier main commit
   without rebuilding them. Keep maintainer environment approval and allow
   `starSumi` to approve a run they dispatched.
