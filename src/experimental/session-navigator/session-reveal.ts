@@ -32,7 +32,11 @@ export interface SessionRevealDependencies {
 }
 
 export class SessionRevealService {
-  constructor(private readonly dependencies: SessionRevealDependencies) {}
+  private readonly dependencies: SessionRevealDependencies;
+
+  constructor(dependencies: SessionRevealDependencies) {
+    this.dependencies = dependencies;
+  }
 
   public async reveal(
     entity: NavigatorEntity,
