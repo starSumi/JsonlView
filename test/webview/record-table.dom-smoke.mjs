@@ -24,22 +24,39 @@ await build({
     import { createRoot } from 'react-dom/client';
     import { RecordTable } from ${source('src/webview/features/record-query/RecordTable.tsx')};
     import ${source('src/webview/styles.css')};
-    const rows = Array.from({ length: 800 }, (_, index) => ({
+    const createRow = index => ({
       ref: { generation: 'g1', ordinal: String(index), byteStart: String(index * 10),
         byteEndExclusive: String(index * 10 + 9), contentByteLength: '9',
         delimiterByteLength: index === 799 ? 0 : 1, parseState: 'valid' },
       cells: [{ columnId: '__ordinal', value: String(index) }, { columnId: 'value', value: 'row-' + index }],
       genericSummary: 'row-' + index,
-    }));
+      conversation: index % 5 === 1 ? { parts: [{ role: 'assistant', label: 'Assistant',
+        text: 'Variable-height message ' + 'wrap this bounded preview across several lines. '.repeat(14), path: [] }], truncated: false } : undefined,
+    });
+    const rows = Array.from({ length: 800 }, (_, index) => createRow(index));
     const columns = [{ id: '__ordinal', label: '#', source: 'system' },
       { id: 'value', label: 'Value', source: 'record' }];
     window.receipt = { selected: [], anchors: [], tails: [], widthChanges: [] };
     function Fixture() {
       const [selectedOrdinal, setSelectedOrdinal] = useState('0');
+      const [currentRows, setCurrentRows] = useState(rows);
+      const [displayMode, setDisplayMode] = useState('table');
+      const [followMode, setFollowMode] = useState(false);
+      const [latestSeq, setLatestSeq] = useState('800');
+      window.receipt.mode = { displayMode, followMode, latestSeq };
+      window.fixture = {
+        startConversation: () => setDisplayMode('conversation'),
+        startFollowing: () => { setSelectedOrdinal(undefined); setFollowMode(true); },
+        appendRow: () => {
+          setCurrentRows(previous => [...previous, createRow(previous.length)]);
+          setLatestSeq(previous => String(Number(previous) + 1));
+        },
+      };
       return <div id="record-table-fixture"><div style={{ display: 'flex', flexDirection: 'column', height: '360px', width: '720px' }}><RecordTable sessionId="dom-smoke"
-        rows={rows} columns={columns} selectedOrdinal={selectedOrdinal} loading={false}
+        rows={currentRows} columns={columns} displayMode={displayMode} selectedOrdinal={selectedOrdinal} loading={false}
+        followMode={followMode} viewportMode={followMode ? 'following' : 'reading'} latestGeneration="g1" latestSeq={latestSeq}
         onSelect={ref => { window.receipt.selected.push(ref.ordinal); setSelectedOrdinal(ref.ordinal); }}
-        viewportMode="reading" onViewportAnchor={ref => { window.receipt.anchors.push(ref.ordinal); }}
+        onViewportAnchor={ref => { window.receipt.anchors.push(ref.ordinal); }}
         onTailVisible={ref => { window.receipt.tails.push(ref.ordinal); }}
         columnWidths={{ value: 420 }} onColumnWidthChange={(id, width) => { window.receipt.widthChanges.push({ id, width }); }}
         onColumnOrderChange={() => {}} /></div></div>;
@@ -113,7 +130,7 @@ try {
     grid.dispatchEvent(new Event('scroll')); })()`);
   // Establish the physical reading anchor through the real input owner before hiding.
   await click(`document.querySelector('[data-row-ordinal="700"] [role="gridcell"]')`);
-  await until(() => evaluate('window.receipt.anchors.at(-1) === "700" && document.querySelector(".data-grid-scroll").scrollTop === 21007'));
+  await until(() => evaluate('window.receipt.anchors.at(-1) === "700"'));
   const snapshot = () => evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll');
     const viewport=grid.getBoundingClientRect();
     const first=[...grid.querySelectorAll('[data-row-ordinal]')].map(row => ({ row, box:row.getBoundingClientRect() }))
@@ -170,13 +187,47 @@ try {
   assert.deepEqual(afterReveal.scrollCalls, []);
   assert.equal(afterReveal.inputs, 0);
 
-  const receipt = { initial, farRow, hiddenCycle, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
+  await evaluate('window.fixture.startConversation()');
+  await evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll'); grid.scrollTop=0;
+    grid.dispatchEvent(new Event('scroll')); })()`);
+  await until(() => evaluate(`document.querySelector('.data-grid-scroll').getAttribute('data-display-mode') === 'conversation'
+    && document.querySelector('[data-row-ordinal="1"]')?.getBoundingClientRect().height >= 130`));
+  const variableHeights = await evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll');
+    const rows=[...grid.querySelectorAll('[data-row-ordinal]')];
+    return { totalHeight:grid.scrollHeight, measured:rows.slice(0, 10).map(row => ({ ordinal:row.dataset.rowOrdinal, height:row.getBoundingClientRect().height })) }; })()`);
+  assert.ok(variableHeights.totalHeight >= 30_000);
+  assert.ok(variableHeights.measured.some(row => row.height >= 130), 'conversation rows should exercise tall items');
+  assert.ok(variableHeights.measured.some(row => row.height >= 40 && row.height <= 44), 'event rows should exercise short items');
+
+  await evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll'); grid.scrollTop=(grid.scrollHeight-grid.clientHeight)*0.875;
+    grid.dispatchEvent(new Event('scroll')); })()`);
+  await until(() => evaluate(`Boolean(document.querySelector('[data-row-ordinal="700"]'))`));
+  const variableFarRow = await evaluate(`(() => { const row=document.querySelector('[data-row-ordinal="700"]');
+    return { index:row.getAttribute('aria-rowindex'), top:row.getBoundingClientRect().top }; })()`);
+  assert.equal(variableFarRow.index, '702');
+  assert.ok(Number.isFinite(variableFarRow.top));
+  await click(`document.querySelector('[data-row-ordinal="700"] [role="gridcell"]')`);
+  await until(() => evaluate('window.receipt.selected.at(-1) === "700"'));
+
+  await evaluate('window.fixture.startFollowing()');
+  await until(() => evaluate('window.receipt.mode.followMode === true'));
+  await until(() => evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll');
+    return grid.scrollTop+grid.clientHeight >= grid.scrollHeight-2; })()`));
+  await until(() => evaluate('window.receipt.tails.at(-1) === "799"'));
+  await evaluate('window.fixture.appendRow()');
+  await until(() => evaluate('window.receipt.tails.at(-1) === "800" && Boolean(document.querySelector(`[data-row-ordinal="800"]`))'));
+  const followToTail = await evaluate(`(() => { const grid=document.querySelector('.data-grid-scroll');
+    return { lastOrdinal:[...grid.querySelectorAll('[data-row-ordinal]')].at(-1)?.dataset.rowOrdinal,
+      scrollTop:grid.scrollTop, clientHeight:grid.clientHeight, scrollHeight:grid.scrollHeight, tails:window.receipt.tails.slice(-2) }; })()`);
+  assert.equal(followToTail.lastOrdinal, '800');
+  assert.ok(followToTail.scrollTop + followToTail.clientHeight >= followToTail.scrollHeight - 2);
+  const receipt = { initial, farRow, hiddenCycle, variableHeights, variableFarRow, followToTail, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
     scope: 'real React DOM mount with @tanstack/react-virtual; synthetic rows; not a VS Code host acceptance' };
   await writeFile(join(output, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));
 } catch (error) {
   if (client) {
-    const diagnostic = await evaluate(`({ selected:window.receipt?.selected,
+    const diagnostic = await evaluate(`({ selected:window.receipt?.selected, mode:window.receipt?.mode, tails:window.receipt?.tails,
       grid:document.querySelector('.data-grid-scroll')?.outerHTML.slice(0,3000) })`).catch(() => undefined);
     if (diagnostic !== undefined) {
       await writeFile(join(output, 'failure.json'), JSON.stringify(diagnostic, null, 2)).catch(() => {});
