@@ -21,6 +21,9 @@ summaries, timelines, and session catalog rows are disposable projections.
 - src/extension/ owns VS Code lifecycle, commands, source generations,
   cancellation, request handling, path/trust authorization, and delivery to the
   Webview. Pure message-shape and format guards belong to shared/contracts/.
+  The document request gate checks the document before accepting a stale
+  generation's cancellation or diagnostic action. Broadcast and correlated
+  reply delivery use typed entry points and retain the v1 envelope.
 - src/extension/acp/ owns ACP sessions, profiles, progress, and operation
   lifetime; raw-export/ owns source export and recovery transactions;
   materials/ owns local History metadata, bounded managed bytes, exact-selected

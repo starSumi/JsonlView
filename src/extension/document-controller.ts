@@ -35,6 +35,7 @@ import {
 import { createProtocolEnvelope, readProtocolIdentity } from '@shared/transport';
 import { isNavigatorBridgeResult } from '@shared/protocol/navigator-bridge';
 import { validateWebviewRequest } from './message-validation';
+import { documentRequestIdentityError } from './document-request-gate';
 import { RequestRegistry } from './request-registry';
 import type { OperationsConfigurationSnapshot } from '@shared/contracts/operations';
 import { readCurrentOperationsConfiguration } from './operations-controller';
@@ -271,8 +272,14 @@ export class DocumentController {
     const liveSummary = this.session.getSummary();
     const summary = { ...liveSummary, snapshot: { ...liveSummary.snapshot } };
     const acceptedIdentity = captureSnapshotIdentity(summary.snapshot);
-    if (request.documentId !== summary.snapshot.documentId) {
-      await this.postError(request, acceptedIdentity, 'WRONG_DOCUMENT', 'The request belongs to a different document.', false);
+    const identityError = documentRequestIdentityError(request, acceptedIdentity);
+    if (identityError !== undefined) {
+      const messages = {
+        WRONG_DOCUMENT: 'The request belongs to a different document.',
+        STALE_GENERATION: 'The source file changed. Refreshing the current view is required.',
+        STALE_EPOCH: 'The source lifecycle advanced. Refreshing the current view is required.',
+      };
+      await this.postError(request, acceptedIdentity, identityError, messages[identityError], identityError !== 'WRONG_DOCUMENT');
       return;
     }
     // Cancellation is a control message for a request that may belong to the
@@ -289,20 +296,6 @@ export class DocumentController {
       await this.hooks.onDiagnosticError?.(request.payload);
       return;
     }
-    if (request.type !== 'READY' && request.generation !== summary.snapshot.generation) {
-      await this.postError(request, acceptedIdentity, 'STALE_GENERATION', 'The source file changed. Refreshing the current view is required.', true);
-      return;
-    }
-    if (
-      request.type !== 'READY'
-      && request.epoch !== undefined
-      && summary.snapshot.epoch !== undefined
-      && request.epoch !== summary.snapshot.epoch
-    ) {
-      await this.postError(request, acceptedIdentity, 'STALE_EPOCH', 'The source lifecycle advanced. Refreshing the current view is required.', true);
-      return;
-    }
-
     let signal: AbortSignal | undefined;
     let firstRowsRequest = false;
     let queryObservation: QueryObservation | undefined;

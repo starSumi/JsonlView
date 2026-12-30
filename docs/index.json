@@ -1320,8 +1320,8 @@
       "revisit": "when a supported producer format changes or cold continuation and storage workloads justify a persistent index",
       "rollback": "disable trajectory tool and resource registration, preserve the physical query tool, and revert the additive scanner and contracts together",
       "summary": "ADR-066: Bounded Trajectory Query Contract",
-      "bytes": 9044,
-      "sha256": "91b9b56ab4e59e71eb21461ca346254955cd8a3a974208a41ebe64ff316d4a63"
+      "bytes": 9103,
+      "sha256": "afcda9bc5e737c5a177784920a48227e0cac4812be220574918e3c2468c34250"
     },
     {
       "id": "067-correlated-internal-reveal",
