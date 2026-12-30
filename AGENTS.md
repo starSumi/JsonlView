@@ -21,9 +21,18 @@ summaries, timelines, and session catalog rows are disposable projections.
 - src/extension/ owns VS Code lifecycle, commands, source generations,
   cancellation, request handling, path/trust authorization, and delivery to the
   Webview. Pure message-shape and format guards belong to shared/contracts/.
+  JsonlViewDocument owns per-document source reconciliation, follow recovery,
+  and publication of the current snapshot. extension.ts composes documents
+  and retains their public entrypoint. IntegratedJsonlSession remains the only
+  owner that replaces the active engine; ProfileDetection owns bounded
+  profile sampling and local provenance receipts.
   The document request gate checks the document before accepting a stale
   generation's cancellation or diagnostic action. Broadcast and correlated
   reply delivery use typed entry points and retain the v1 envelope.
+  SessionsChangeDelivery owns coalescing, identity-bound retry, and accepted
+  authority publication. Session Catalog location resolution canonicalizes
+  cached relative locations and checks current containment before opening a
+  target.
 - src/extension/acp/ owns ACP sessions, profiles, progress, and operation
   lifetime; raw-export/ owns source export and recovery transactions;
   materials/ owns local History metadata, bounded managed bytes, exact-selected
