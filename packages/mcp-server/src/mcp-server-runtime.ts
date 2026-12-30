@@ -5,6 +5,7 @@ import type { DatabaseSync } from 'node:sqlite';
 import { createMcpRustQueryHandler, RustQueryBridge } from './rust-query-bridge.js';
 import { createMcpStdioTransport } from './mcp-stdio-transport.js';
 import { McpReadOnlyServer } from './mcp-read-only-server.js';
+import { MCP_QUERY_GUIDE } from './mcp-query-guide.js';
 import { createMcpTrajectoryHandlers } from './mcp-trajectory-tools.js';
 import type { McpServerLimits } from './mcp-server-config.js';
 import { createMcpSessionHandlers } from './mcp-session-tools.js';
@@ -113,6 +114,7 @@ async function createServer(options: CreateMcpServerOptions, rawIndexDirectory?:
     const transport = createMcpStdioTransport(options.input, options.output, () => server?.stop());
     server = new McpReadOnlyServer({
       ...(sources.length === 0 ? {} : legacy),
+      staticResources: [MCP_QUERY_GUIDE],
       tools: [...(sources.length === 0 ? [] : legacy.tools ?? []), ...(sessions?.tools ?? []),
         ...(profileRead === undefined ? [] : [MCP_PROFILE_READ_TOOL])],
       ...(sessions?.toolErrorResult === undefined ? {} : { toolErrorResult: sessions.toolErrorResult }),

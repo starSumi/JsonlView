@@ -34,6 +34,32 @@ function modernParams(params: Readonly<Record<string, unknown>> = {}): Record<st
 }
 
 describe('MCP read-only JSON-RPC server', () => {
+  it.each(MCP_READ_ONLY_PROTOCOL_VERSIONS)('lists and reads static resources under %s without invoking a source reader', async (version) => {
+    const uri = 'jsonlview://guide/example';
+    const resource = { uri, name: 'example', mimeType: 'text/plain', text: 'synthetic guidance' };
+    const readResource = vi.fn(async () => ({ contents: [] }));
+    const server = new McpReadOnlyServer({ transport: transport(), query: vi.fn(async () => null),
+      staticResources: [resource], readResource });
+    server.start();
+    try {
+      const modern = version === '2026-07-28';
+      const params = (extra = {}) => modern ? modernParams(extra) : extra;
+      const capabilities = modern
+        ? await request(server, 1, 'server/discover', params())
+        : await request(server, 1, 'initialize', { protocolVersion: version });
+      expect(capabilities.result).toMatchObject({ capabilities: { resources: {} } });
+      const metadata = { uri, name: 'example', mimeType: 'text/plain' };
+      expect((await request(server, 2, 'resources/list', params())).result).toMatchObject({ resources: [metadata] });
+      const result = (await request(server, 3, 'resources/read', params({ uri }))).result;
+      expect(result).toMatchObject({ contents: [{ uri, mimeType: 'text/plain', text: 'synthetic guidance' }] });
+      if (modern) expect(result).toMatchObject({ resultType: 'complete', ttlMs: 0, cacheScope: 'private' });
+      expect(readResource).not.toHaveBeenCalled();
+      const sourceUri = 'jsonlview://source/synthetic/spine';
+      await request(server, 4, 'resources/read', params({ uri: sourceUri }));
+      expect(readResource).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ uri: sourceUri }));
+    } finally { server.stop(); }
+  });
+
   it('does not subscribe until explicitly started and disconnects cleanly', async () => {
     const host = transport();
     const server = new McpReadOnlyServer({ transport: host, query: vi.fn(async () => ({ ok: true })) });

@@ -205,7 +205,7 @@ test('output finish cancels an in-flight profile read and closes its grant after
     server.start();
     input.write(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2025-11-25', capabilities: {} } }) + '\n');
     const [initialized] = await once(output, 'data');
-    assert.deepEqual(JSON.parse(initialized.toString()).result.capabilities, { tools: {} });
+    assert.deepEqual(JSON.parse(initialized.toString()).result.capabilities, { tools: {}, resources: {} });
     input.write(JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: request().toolName, arguments: request().arguments } }) + '\n');
     const handle = await barrier.entered;
     const finished = once(output, 'finish');

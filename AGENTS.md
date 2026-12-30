@@ -48,6 +48,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   and wire-contract implementation shared by the private CLI/library and the
   extension sidecar. Keep product source authorization/query adapters in the
   extension and standalone explicit-file grants in the package runtime.
+  Stdio servers expose a bundled query guide through resources/list and
+  resources/read. Guide reads never consult registered source paths or grants;
+  advertised tool schemas own the accepted tool arguments.
   The package also owns the single portable session-catalog application/engine/
   infrastructure implementation; matching root modules are compatibility facades.
   Host-session grants remain extension-owned and separate from Navigator source
