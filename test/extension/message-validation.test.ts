@@ -29,6 +29,16 @@ describe('webview message validation', () => {
     expect(result.ok).toBe(true);
   });
 
+  it.each([
+    ['GET_ROWS', 'Invalid or over-budget row scan allowance.'],
+    ['GET_PROBLEMS', 'Invalid or over-budget problem scan allowance.'],
+  ])('requires decimal byte budgets on the %s wire request', (type, error) => {
+    expect(validateWebviewRequest(envelope(type, { limit: 1 })).ok).toBe(true);
+    expect(validateWebviewRequest(envelope(type, { limit: 1, scanBudget: { maxExaminedBytes: '536870912' } })).ok).toBe(true);
+    expect(validateWebviewRequest(envelope(type, { limit: 1, scanBudget: { maxExaminedBytes: 536_870_912n } })))
+      .toEqual({ ok: false, error });
+  });
+
   it('accepts an explicit row projection plan and rejects malformed plans', () => {
     expect(validateWebviewRequest(envelope('GET_ROWS', {
       limit: 20,

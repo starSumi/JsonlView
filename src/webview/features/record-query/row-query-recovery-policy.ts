@@ -1,4 +1,5 @@
-import type { RowPage, RowScanBudget, RowSort } from '@shared/types';
+import type { RowPage, RowSort } from '@shared/types';
+import type { WireRowScanBudget } from '@shared/scan-budget';
 import type { QueryMode } from '@webview/state';
 import {
   rowsOptionsAfterEmptyRebuild,
@@ -32,7 +33,7 @@ export interface RecoveryRowsOptions extends Readonly<RebuildRowsOptions> {
   readonly queryMode?: QueryMode;
   readonly navigation?: 'logical' | 'physical';
   readonly sort?: RowSort;
-  readonly scanBudget?: RowScanBudget;
+  readonly scanBudget?: WireRowScanBudget;
   /** Original examined range, independent of each replay's execution deadline. */
   readonly scanWindow?: Readonly<{ records: number; bytes?: string }>;
 }
@@ -110,7 +111,7 @@ function replayScanWindow(scan: RowPage['scan']): RecoveryRowsOptions['scanWindo
   };
 }
 
-export function operationScanBudget(options: RecoveryRowsOptions | undefined, replay: boolean): RowScanBudget | undefined {
+export function operationScanBudget(options: RecoveryRowsOptions | undefined, replay: boolean): WireRowScanBudget | undefined {
   const window = options?.scanWindow;
   if (window !== undefined) {
     // Zero progress is an empty frozen range, not permission to scan anew.

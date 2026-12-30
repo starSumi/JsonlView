@@ -1,6 +1,7 @@
 import type { DocumentGraphReply, GraphRevealReceipt, GraphRevealRequest } from './document-graph';
 import type { LineageLookupReply, LineageLookupRequest } from './lineage';
-import type { AnalysisIntentV1, InsightSummary, Predicate, RowProjectionPlan, RowScanBudget, RowSort } from './query';
+import type { AnalysisIntentV1, InsightSummary, Predicate, RowProjectionPlan, RowSort } from './query';
+import type { WireRowScanBudget } from '../scan-budget';
 import type { ColumnSpec, DocumentSummary, FieldStats, ProblemPage, RecordDetail, RecordRef, RowPage, TemporaryPreviewStatus } from './record';
 import { isProtocolDirection, MAX_PROTOCOL_DOCUMENT_ID_LENGTH, MAX_PROTOCOL_GENERATION_LENGTH, MAX_PROTOCOL_REQUEST_ID_LENGTH,
   PROTOCOL_VERSION, type ProtocolDelivery, type ProtocolDirection, type ProtocolIdentity } from './identity';
@@ -50,9 +51,9 @@ export type WebviewRequest =
   | ProtocolEnvelope<'READY', { restoredState?: unknown }>
   | ProtocolEnvelope<'GET_ROWS', {
     anchorOrdinal?: string; direction?: 'forward' | 'backward'; limit: number; predicate?: Predicate;
-    columns?: ColumnSpec[]; projection?: RowProjectionPlan; sort?: RowSort; sortOffset?: string; scanBudget?: RowScanBudget;
+    columns?: ColumnSpec[]; projection?: RowProjectionPlan; sort?: RowSort; sortOffset?: string; scanBudget?: WireRowScanBudget;
   }>
-  | ProtocolEnvelope<'GET_PROBLEMS', { anchorOrdinal?: string; direction?: 'forward' | 'backward'; limit: number; scanBudget?: RowScanBudget }>
+  | ProtocolEnvelope<'GET_PROBLEMS', { anchorOrdinal?: string; direction?: 'forward' | 'backward'; limit: number; scanBudget?: WireRowScanBudget }>
   | ProtocolEnvelope<'GET_DETAIL', { ref: RecordRef; full?: boolean }>
   | ProtocolEnvelope<'OPEN_RECORD_TEXT', { ref: RecordRef }>
   | ProtocolEnvelope<'GET_SCHEMA', { offset: number; limit: number }>

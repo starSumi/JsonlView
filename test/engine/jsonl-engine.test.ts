@@ -57,6 +57,30 @@ function spyOnPositionalReads(engine: JsonlFileEngine): PositionalReadSpy {
 }
 
 describe('JsonlFileEngine indexing and hydration', () => {
+  it('enforces the shared ceilings on explicit physical and ordinal row scan budgets', async () => {
+    const { engine } = await fixture('{"value":1}\n');
+    const sort = { columnId: '$ordinal', direction: 'asc' } as const;
+    await expect(engine.getRows({ limit: 1 })).resolves.not.toHaveProperty('scan');
+    await expect(engine.getRows({ limit: 1, scanBudget: { maxExaminedBytes: 536_870_912n } }))
+      .resolves.toHaveProperty('scan.examinedRecords', '1');
+    await expect(engine.getRows({ scanBudget: { maxExaminedBytes: 536_870_913n } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'row scan byte budget must not exceed 536870912.' });
+    await expect(engine.getRows({ sort, scanBudget: { maxExaminedRecords: 1_000_001 } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'row scan record budget must not exceed 1000000.' });
+  });
+
+  it('keeps field sort and problem scan errors and accepts a deadline-only budget', async () => {
+    const { engine } = await fixture('{"value":1}\n');
+    const sort = { columnId: JSON.stringify(keyPath('value').tokens), direction: 'asc' } as const;
+    const scanBudget = { deadlineEpochMs: 0 };
+    await expect(engine.getRows({ sort, scanBudget })).resolves.toHaveProperty('scan.truncatedReason', 'time_limit');
+    await expect(engine.getProblems({ scanBudget })).resolves.toHaveProperty('scan.truncatedReason', 'time_limit');
+    await expect(engine.getRows({ sort, scanBudget: { deadlineEpochMs: Date.now() + 120_000 } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'sort scan deadline must be within 60 seconds.' });
+    await expect(engine.getProblems({ scanBudget: { deadlineEpochMs: Date.now() + 120_000 } }))
+      .rejects.toMatchObject({ code: 'INVALID_ARGUMENT', message: 'problem scan deadline must be within 60000ms.' });
+  });
+
   it('persists and restores exact positions through background indexing with a reopened database', async () => {
     const root = await mkdtemp(join(tmpdir(), 'jsonl-view-background-index-'));
     temporaryDirectories.push(root);

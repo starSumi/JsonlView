@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Apply the same scan ceilings to physical, ordinal, and sorted row queries
+  and problem scans. Require decimal strings for Webview scan byte limits.
 - Deliver commissioned GitHub Release archives from an earlier main commit
   without rebuilding them. Keep maintainer environment approval and allow
   `starSumi` to approve a run they dispatched.

@@ -31,6 +31,7 @@ import type {
 import { resolveRowProjectionPlan } from '@shared/row-projection';
 import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
+import { defaultScanBudget, SCAN_LIMITS, validateScanBudget, type NormalizedScanBudget } from '@shared/scan-budget';
 import { JsonlEngineError, isAbortError } from './errors';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
@@ -101,28 +102,9 @@ const DEFAULT_FINGERPRINT_BYTES = 64 * 1024;
 // build it in the background so the first page is not gated by a second full
 // read; a write that overlaps that deferred read is reported as unknown.
 const INLINE_FULL_FINGERPRINT_BYTES = 8n * 1024n * 1024n;
-// Sorting is intentionally a bounded operation until a durable external-sort
-// projection is introduced. The limits keep an accidental click on a huge log
-// from turning the extension host into an unbounded memory/CPU job.
-const DEFAULT_SORT_MAX_EXAMINED_RECORDS = 100_000;
-const DEFAULT_SORT_MAX_EXAMINED_BYTES = 64 * 1024 * 1024;
-const DEFAULT_SORT_MAX_MILLISECONDS = 5_000;
-const HARD_SORT_MAX_EXAMINED_RECORDS = 1_000_000;
-const HARD_SORT_MAX_EXAMINED_BYTES = 512 * 1024 * 1024;
-const HARD_SORT_MAX_MILLISECONDS = 60_000;
-const MAX_SORT_WINDOW = 2_048;
 const FORWARD_PAGE_READ_WINDOW_BYTES = 16 * 1024;
 const FORWARD_PAGE_READ_WINDOW_MIN_LIMIT = 100;
 const BACKGROUND_PROGRESS_THROTTLE_MS = 100;
-// Problems are an independent bounded scan. They are not folded into the
-// row page or DocumentSummary, so an explicit request can disclose progress
-// without retaining the complete source or a global problem array in the UI.
-const DEFAULT_PROBLEM_MAX_EXAMINED_RECORDS = 100_000;
-const DEFAULT_PROBLEM_MAX_EXAMINED_BYTES = 64 * 1024 * 1024;
-const DEFAULT_PROBLEM_MAX_MILLISECONDS = 5_000;
-const HARD_PROBLEM_MAX_EXAMINED_RECORDS = 1_000_000;
-const HARD_PROBLEM_MAX_EXAMINED_BYTES = 512 * 1024 * 1024;
-const HARD_PROBLEM_MAX_MILLISECONDS = 60_000;
 
 interface NormalizedOptions {
   readChunkBytes: number;
@@ -141,12 +123,6 @@ interface NormalizedOptions {
   schemaMaxArrayEntries: number;
   schemaMaxExamples: number;
   newlineScanner: NativeNewlineScannerSetting;
-}
-
-interface NormalizedRowScanBudget {
-  maxExaminedRecords?: bigint;
-  maxExaminedBytes?: bigint;
-  deadlineEpochMs?: number;
 }
 
 interface HydratedRecord {
@@ -618,9 +594,10 @@ export class JsonlFileEngine {
       await withAsyncTrace(timing, 'snapshotCheckMs', checkSnapshot);
       const limit = boundedInteger(options.limit ?? 100, 1, 500, 'limit');
       const direction = options.direction ?? 'forward';
-      const scanBudget = normalizeRowScanBudget(options.scanBudget, direction);
       const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
       const sort = normalizeRowSort(options.sort);
+      const scanBudget = options.scanBudget === undefined ? undefined
+        : validateEngineScanBudget(options.scanBudget, sort !== undefined && !isOrdinalSort(sort) ? 'sort' : 'row', Date.now());
       const projection = resolveRowProjectionPlan(options.projection, options.enricher?.profileId);
       const readWindow = direction === 'forward'
         && limit >= FORWARD_PAGE_READ_WINDOW_MIN_LIMIT
@@ -629,7 +606,6 @@ export class JsonlFileEngine {
         && options.predicate === undefined
         && options.enricher === undefined
         && options.onHydrated === undefined
-        && options.scanBudget === undefined
         && scanBudget === undefined
         ? new ForwardPageReadWindow(
           this.handle,
@@ -646,10 +622,10 @@ export class JsonlFileEngine {
           );
         }
         if (isOrdinalSort(sort) && !physicalCursor) {
-          return this.getOrdinalSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait);
+          return this.getOrdinalSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait, scanBudget);
         }
         if (!isOrdinalSort(sort)) {
-          return this.getSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait);
+          return this.getSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait, scanBudget);
         }
       }
       const anchor = options.anchorOrdinal === undefined
@@ -878,10 +854,10 @@ export class JsonlFileEngine {
     projection: RowProjectionPlan,
     timing: QueryTimingContext,
     onReadWait: ReadWaitObserver | undefined,
+    scanBudget: NormalizedScanBudget | undefined,
   ): Promise<RowPage> {
     const offset = parseNonNegativeBigInt(options.sortOffset ?? '0', 'sortOffset');
     const direction = sort.direction === 'desc' ? 'backward' : 'forward';
-    const scanBudget = normalizeRowScanBudget(options.scanBudget, direction);
     const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
     const selected: Array<{ hydrated: HydratedRecord; profile?: AgentRowProjection }> = [];
     let retainedBytes = 0n;
@@ -1065,16 +1041,17 @@ export class JsonlFileEngine {
     projection: RowProjectionPlan,
     timing: QueryTimingContext,
     onReadWait: ReadWaitObserver | undefined,
+    requestedScanBudget: NormalizedScanBudget | undefined,
   ): Promise<RowPage> {
     const offset = parseNonNegativeBigInt(options.sortOffset ?? '0', 'sortOffset');
     const windowEnd = offset + BigInt(limit);
-    if (windowEnd > BigInt(MAX_SORT_WINDOW)) {
+    if (windowEnd > SCAN_LIMITS.maxSortWindow) {
       throw new JsonlEngineError(
         'INVALID_ARGUMENT',
-        `sortOffset plus limit must not exceed ${String(MAX_SORT_WINDOW)}.`,
+        `sortOffset plus limit must not exceed ${String(SCAN_LIMITS.maxSortWindow)}.`,
       );
     }
-    const scanBudget = normalizeSortScanBudget(options.scanBudget);
+    const scanBudget = requestedScanBudget ?? defaultScanBudget(Date.now());
     const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
     let columns = options.columns === undefined
       ? this.defaultColumns(options.enricher?.columns)
@@ -1215,7 +1192,9 @@ export class JsonlFileEngine {
       await this.assertSnapshotUnchanged(guard);
       const limit = boundedInteger(options.limit ?? 100, 1, 200, 'limit');
       const direction = options.direction ?? 'forward';
-      const scanBudget = normalizeProblemScanBudget(options.scanBudget, direction);
+      const now = Date.now();
+      const scanBudget = options.scanBudget === undefined ? defaultScanBudget(now)
+        : validateEngineScanBudget(options.scanBudget, 'problem', now);
       const anchor = options.anchorOrdinal === undefined
         ? undefined
         : parseNonNegativeBigInt(options.anchorOrdinal, 'anchorOrdinal');
@@ -2034,45 +2013,26 @@ function boundedInteger(value: number, minimum: number, maximum: number, name: s
   return value;
 }
 
-function normalizeRowScanBudget(
-  value: RowScanBudget | undefined,
-  direction: 'forward' | 'backward',
-): NormalizedRowScanBudget | undefined {
-  if (value === undefined) return undefined;
-  const maxExaminedRecords = value.maxExaminedRecords === undefined
-    ? undefined
-    : BigInt(boundedInteger(
-      value.maxExaminedRecords,
-      1,
-      Number.MAX_SAFE_INTEGER,
-      'scanBudget.maxExaminedRecords',
-    ));
-  const maxExaminedBytes = value.maxExaminedBytes === undefined
-    ? undefined
-    : parseNonNegativeBigInt(value.maxExaminedBytes, 'scanBudget.maxExaminedBytes');
-  if (maxExaminedBytes === 0n) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', 'scanBudget.maxExaminedBytes must be greater than zero.');
-  }
-  const deadlineEpochMs = value.deadlineEpochMs === undefined
-    ? undefined
-    : boundedInteger(
-      value.deadlineEpochMs,
-      0,
-      Number.MAX_SAFE_INTEGER,
-      'scanBudget.deadlineEpochMs',
-    );
-  if (
-    maxExaminedRecords === undefined
-    && maxExaminedBytes === undefined
-    && deadlineEpochMs === undefined
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', 'scanBudget must define at least one limit.');
-  }
-  return {
-    ...(maxExaminedRecords === undefined ? {} : { maxExaminedRecords }),
-    ...(maxExaminedBytes === undefined ? {} : { maxExaminedBytes }),
-    ...(deadlineEpochMs === undefined ? {} : { deadlineEpochMs }),
+function validateEngineScanBudget(
+  budget: RowScanBudget,
+  kind: 'row' | 'sort' | 'problem',
+  now: number,
+): NormalizedScanBudget {
+  const result = validateScanBudget(budget, 'internal', now);
+  if (result.ok) return result.value;
+  const messages = {
+    empty: 'scanBudget must define at least one limit.',
+    records: `scanBudget.maxExaminedRecords must be an integer between 1 and ${Number.MAX_SAFE_INTEGER}.`,
+    bytes: 'scanBudget.maxExaminedBytes must be a non-negative decimal integer.',
+    zeroBytes: 'scanBudget.maxExaminedBytes must be greater than zero.',
+    deadline: `scanBudget.deadlineEpochMs must be an integer between 0 and ${Number.MAX_SAFE_INTEGER}.`,
+    recordCeiling: `${kind} scan record budget must not exceed ${SCAN_LIMITS.hardRecords}.`,
+    byteCeiling: `${kind} scan byte budget must not exceed ${SCAN_LIMITS.hardBytes}.`,
+    deadlineCeiling: kind === 'sort'
+      ? `sort scan deadline must be within ${SCAN_LIMITS.hardMilliseconds / 1_000} seconds.`
+      : `${kind} scan deadline must be within ${SCAN_LIMITS.hardMilliseconds}ms.`,
   };
+  throw new JsonlEngineError('INVALID_ARGUMENT', messages[result.issue]);
 }
 
 function normalizeReturnedByteLimit(value: string | bigint | undefined, engineLimit: number): bigint {
@@ -2082,71 +2042,8 @@ function normalizeReturnedByteLimit(value: string | bigint | undefined, engineLi
   return parsed < BigInt(engineLimit) ? parsed : BigInt(engineLimit);
 }
 
-function normalizeProblemScanBudget(
-  value: RowScanBudget | undefined,
-  direction: 'forward' | 'backward',
-): NormalizedRowScanBudget {
-  const normalized = normalizeRowScanBudget(value ?? {
-    maxExaminedRecords: DEFAULT_PROBLEM_MAX_EXAMINED_RECORDS,
-    maxExaminedBytes: BigInt(DEFAULT_PROBLEM_MAX_EXAMINED_BYTES),
-    deadlineEpochMs: Date.now() + DEFAULT_PROBLEM_MAX_MILLISECONDS,
-  }, direction);
-  if (normalized === undefined) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', 'A problem scan requires a bounded scan budget.');
-  }
-  if (
-    normalized.maxExaminedRecords !== undefined
-    && normalized.maxExaminedRecords > BigInt(HARD_PROBLEM_MAX_EXAMINED_RECORDS)
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', `problem scan record budget must not exceed ${String(HARD_PROBLEM_MAX_EXAMINED_RECORDS)}.`);
-  }
-  if (
-    normalized.maxExaminedBytes !== undefined
-    && normalized.maxExaminedBytes > BigInt(HARD_PROBLEM_MAX_EXAMINED_BYTES)
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', `problem scan byte budget must not exceed ${String(HARD_PROBLEM_MAX_EXAMINED_BYTES)}.`);
-  }
-  if (
-    normalized.deadlineEpochMs !== undefined
-    && normalized.deadlineEpochMs > Date.now() + HARD_PROBLEM_MAX_MILLISECONDS
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', `problem scan deadline must be within ${String(HARD_PROBLEM_MAX_MILLISECONDS)}ms.`);
-  }
-  return normalized;
-}
-
-function normalizeSortScanBudget(value: RowScanBudget | undefined): NormalizedRowScanBudget {
-  const normalized = normalizeRowScanBudget(value ?? {
-    maxExaminedRecords: DEFAULT_SORT_MAX_EXAMINED_RECORDS,
-    maxExaminedBytes: BigInt(DEFAULT_SORT_MAX_EXAMINED_BYTES),
-    deadlineEpochMs: Date.now() + DEFAULT_SORT_MAX_MILLISECONDS,
-  }, 'forward');
-  if (normalized === undefined) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', 'A sorted query requires a bounded scan budget.');
-  }
-  if (
-    normalized.maxExaminedRecords !== undefined
-    && normalized.maxExaminedRecords > BigInt(HARD_SORT_MAX_EXAMINED_RECORDS)
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', `sort scan record budget must not exceed ${String(HARD_SORT_MAX_EXAMINED_RECORDS)}.`);
-  }
-  if (
-    normalized.maxExaminedBytes !== undefined
-    && normalized.maxExaminedBytes > BigInt(HARD_SORT_MAX_EXAMINED_BYTES)
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', `sort scan byte budget must not exceed ${String(HARD_SORT_MAX_EXAMINED_BYTES)}.`);
-  }
-  if (
-    normalized.deadlineEpochMs !== undefined
-    && normalized.deadlineEpochMs > Date.now() + HARD_SORT_MAX_MILLISECONDS
-  ) {
-    throw new JsonlEngineError('INVALID_ARGUMENT', 'sort scan deadline must be within 60 seconds.');
-  }
-  return normalized;
-}
-
 function scanLimitBeforeNextRecord(
-  budget: NormalizedRowScanBudget | undefined,
+  budget: NormalizedScanBudget | undefined,
   examinedRecords: bigint,
   examinedBytes: bigint,
 ): ScanTruncationReason | undefined {

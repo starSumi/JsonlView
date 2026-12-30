@@ -1,4 +1,5 @@
 import type { ProblemPage, RowScanBudget } from '@shared/types';
+import { validateScanBudget } from '@shared/scan-budget';
 
 export const PROBLEM_PAGE_MAX_LIMIT = 200;
 
@@ -31,33 +32,9 @@ export function assertProblemPageRequest(request: ProblemPageRequest): void {
   if (request.direction !== undefined && request.direction !== 'forward' && request.direction !== 'backward') {
     fail('Problem page direction is invalid.');
   }
-  if (request.scanBudget !== undefined && !isScanBudget(request.scanBudget)) {
+  if (request.scanBudget !== undefined && !validateScanBudget(request.scanBudget, 'internal', Date.now()).ok) {
     fail('Problem page scan budget is invalid or over budget.');
   }
-}
-
-function isScanBudget(value: RowScanBudget): boolean {
-  if (!isObject(value)) return false;
-  const hasRecords = value.maxExaminedRecords !== undefined;
-  const hasBytes = value.maxExaminedBytes !== undefined;
-  const hasDeadline = value.deadlineEpochMs !== undefined;
-  if (!hasRecords && !hasBytes && !hasDeadline) return false;
-  if (hasRecords && (!Number.isSafeInteger(value.maxExaminedRecords)
-    || Number(value.maxExaminedRecords) < 1 || Number(value.maxExaminedRecords) > 1_000_000)) return false;
-  if (hasBytes) {
-    let bytes: bigint;
-    try {
-      bytes = typeof value.maxExaminedBytes === 'bigint'
-        ? value.maxExaminedBytes
-        : isDecimalString(value.maxExaminedBytes) ? BigInt(value.maxExaminedBytes) : -1n;
-    } catch {
-      return false;
-    }
-    if (bytes < 1n || bytes > 512n * 1024n * 1024n) return false;
-  }
-  if (hasDeadline && (!Number.isSafeInteger(value.deadlineEpochMs)
-    || Number(value.deadlineEpochMs) < 0 || Number(value.deadlineEpochMs) > Date.now() + 60_000)) return false;
-  return true;
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

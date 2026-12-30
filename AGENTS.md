@@ -482,6 +482,8 @@ maintenance, and rollback trade-offs in docs/decisions/.
 
 - Use absolute byte offsets. Serialize values that may exceed safe JavaScript
   integer precision as decimal strings across IPC.
+- Use `src/shared/scan-budget.ts` for row and problem scan limits and
+  validation. Keep deadline clocks and error reporting in the calling adapter.
 - Treat filesystem notifications as invalidation hints and re-check source
   state before incremental work.
 - Keep messages bounded and reject stale generations.
