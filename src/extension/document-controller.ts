@@ -15,8 +15,8 @@ import type {
 import { randomUUID } from 'node:crypto';
 import { isIntakeStatusReply, type IntakeStatusReply, type SourceDropMessage } from '@shared/contracts/intake';
 import { isMaterialWireReply, materialReplyMatchesRequest, type MaterialWireReply, type MaterialWireRequest } from '@shared/contracts/material-wire';
-import { isStudioSessionsReply, studioSessionsChangeReason, mergeStudioSessionsChangeReason,
-  type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionsNavigationPresentation, type StudioSessionsChange, type StudioSessionsChangeReason } from '@shared/contracts/studio-sessions';
+import { isStudioSessionsReply,
+  type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionsNavigationPresentation, type StudioSessionsChange } from '@shared/contracts/studio-sessions';
 import type { StudioResourceNavigationPresentation } from '@shared/contracts/studio-sessions';
 import type { PendingRevealIntent, PresentationOpenResult } from '@experimental/session-navigator/reveal-intents';
 import { ResourcePresentationDelivery } from './resource-presentation-delivery';
@@ -36,6 +36,7 @@ import { createProtocolEnvelope, readProtocolIdentity } from '@shared/transport'
 import { isNavigatorBridgeResult } from '@shared/protocol/navigator-bridge';
 import { validateWebviewRequest } from './message-validation';
 import { documentRequestIdentityError } from './document-request-gate';
+import { SessionsChangeDelivery } from './sessions-change-delivery';
 import { RequestRegistry } from './request-registry';
 import type { OperationsConfigurationSnapshot } from '@shared/contracts/operations';
 import { readCurrentOperationsConfiguration } from './operations-controller';
@@ -55,14 +56,6 @@ type ExtensionMessageByType = {
 type ExtensionPayload<TType extends ExtensionMessage['type']> = ExtensionMessageByType[TType]['payload'];
 type RequestAddress = Pick<WebviewRequest, 'requestId'>;
 type AcceptedRequestIdentity = Readonly<Pick<SnapshotIdentity, 'documentId' | 'generation' | 'epoch'>>;
-interface SessionsChangeDelivery {
-  readonly identity: AcceptedRequestIdentity;
-  pending: StudioSessionsChangeReason | undefined;
-  inFlight: StudioSessionsChangeReason | undefined;
-  delivery: Promise<boolean> | undefined;
-  flight: Promise<void> | undefined;
-}
-
 function sameRawExportProfile(left: DocumentSummary, right: DocumentSummary): boolean {
   return left.profileId === right.profileId && left.profileVersion === right.profileVersion && left.profileEpoch === right.profileEpoch;
 }
@@ -158,7 +151,7 @@ export class DocumentController {
   private readonly lineage: DocumentLineageAuthority;
   private lineageRequestId: string | undefined;
   private disposed = false;
-  private sessionsChanges: SessionsChangeDelivery | undefined;
+  private readonly sessionsChangeDelivery: SessionsChangeDelivery;
   private readySequence = 0;
   private rebuildRequestSequence = 0;
   private firstRowsRequested = false;
@@ -183,6 +176,12 @@ export class DocumentController {
     this.session = session;
     this.channel = channel;
     this.hooks = hooks;
+    this.sessionsChangeDelivery = new SessionsChangeDelivery(
+      () => this.disposed,
+      () => captureSnapshotIdentity(this.session.getSummary().snapshot),
+      identity => this.isCurrentIdentity(identity),
+      (identity, change) => this.broadcastIfCurrent(identity, 'SESSIONS_CHANGED', change),
+    );
     this.queryExecution = new QueryExecutionPort((identity) => {
       const currentIdentity = querySourceIdentity(this.session.getSummary().snapshot);
       if (!sameQuerySourceIdentity(currentIdentity, identity)) return undefined;
@@ -493,7 +492,7 @@ export class DocumentController {
             if (readyCurrent()) {
               const authorityPending = this.sessionsAuthorityPending();
               if (authorityPending) await this.flushSessionsAuthority();
-              else void this.flushSessionsChanged().catch(() => undefined);
+              else void this.sessionsChangeDelivery.flushPending().catch(() => undefined);
             }
             const visible = this.hooks.getNavigatorVisibility?.();
             if (visible !== undefined) {
@@ -744,58 +743,16 @@ export class DocumentController {
     await this.broadcastIfCurrent(identity, 'WATERFALL_PREFERENCE', snapshot);
   }
 
-  public async publishSessionsChanged(change?: StudioSessionsChange | void): Promise<void> {
-    if (this.disposed) return;
-    if (!this.sessionsChanges || !this.isCurrentIdentity(this.sessionsChanges.identity)) this.sessionsChanges = {
-      identity: captureSnapshotIdentity(this.session.getSummary().snapshot), pending: undefined, inFlight: undefined, delivery: undefined, flight: undefined,
-    };
-    this.sessionsChanges.pending = mergeStudioSessionsChangeReason(this.sessionsChanges.pending, studioSessionsChangeReason(change));
-    await this.flushSessionsChanged();
-  }
-
-  private flushSessionsChanged(): Promise<void> {
-    const owner = this.sessionsChanges;
-    if (!owner || this.disposed || !this.isCurrentIdentity(owner.identity)) return Promise.resolve();
-    if (owner.flight) return owner.flight;
-    const current = () => !this.disposed && this.sessionsChanges === owner && this.isCurrentIdentity(owner.identity);
-    let failed = false;
-    const run = async (): Promise<void> => {
-      while (current() && owner.pending) {
-        const reason = owner.pending;
-        owner.pending = undefined;
-        owner.inFlight = reason;
-        const retain = (): void => {
-          if (current()) owner.pending = mergeStudioSessionsChangeReason(owner.pending, reason);
-        };
-        try {
-          owner.delivery = this.broadcastIfCurrent(owner.identity, 'SESSIONS_CHANGED',
-            { version: 1, ...(reason === 'authority' ? {} : { reason }) });
-          const accepted = await owner.delivery;
-          if (!accepted) { failed = true; retain(); return; }
-        } catch (error) { failed = true; retain(); throw error; }
-        finally { owner.inFlight = undefined; owner.delivery = undefined; }
-      }
-    };
-    const flight = run().finally(() => { owner.flight = undefined; })
-      .then(() => { if (!failed && current() && owner.pending) return this.flushSessionsChanged(); });
-    owner.flight = flight;
-    return flight;
+  public async publishSessionsChanged(change?: StudioSessionsChange): Promise<void> {
+    await this.sessionsChangeDelivery.publish(change);
   }
 
   private sessionsAuthorityPending(): boolean {
-    const owner = this.sessionsChanges;
-    return owner !== undefined && this.isCurrentIdentity(owner.identity) && (owner.pending === 'authority' || owner.inFlight === 'authority');
+    return this.sessionsChangeDelivery.authorityPending();
   }
 
   private async flushSessionsAuthority(): Promise<void> {
-    const owner = this.sessionsChanges;
-    const flight = this.flushSessionsChanged();
-    void flight.catch(() => undefined);
-    // A later hint may still be draining after the last authority post was admitted.
-    while (owner && this.sessionsChanges === owner && this.isCurrentIdentity(owner.identity) && this.sessionsAuthorityPending()) {
-      if (!owner.delivery) { await flight; return; }
-      if (!await owner.delivery) return;
-    }
+    await this.sessionsChangeDelivery.flushAuthority();
   }
 
   public publishNativeDocumentActivation(activation: import('@shared/contracts/native-document-navigation').NativeDocumentActivation,
@@ -821,7 +778,7 @@ export class DocumentController {
 
   public dispose(): void {
     this.unsubscribeWaterfall?.();
-    this.sessionsChanges = undefined;
+    this.sessionsChangeDelivery.dispose();
     this.resourcePresentation.cancel('cancelled');
     this.invalidateLineage();
     this.hooks.graph?.invalidate();
