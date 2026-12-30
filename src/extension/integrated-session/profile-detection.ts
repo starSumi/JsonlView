@@ -44,12 +44,19 @@ export interface DetectedProfileState {
 
 export class ProfileDetection {
   private nextOperationId = 0;
+  private readonly filePath: string;
+  private readonly registry: AgentProfileRegistry;
+  private readonly options: ProfileDetectionOptions;
 
   constructor(
-    private readonly filePath: string,
-    private readonly registry: AgentProfileRegistry,
-    private readonly options: ProfileDetectionOptions,
-  ) {}
+    filePath: string,
+    registry: AgentProfileRegistry,
+    options: ProfileDetectionOptions,
+  ) {
+    this.filePath = filePath;
+    this.registry = registry;
+    this.options = options;
+  }
 
   public async detect(
     engine: JsonlFileEngine,

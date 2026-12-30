@@ -180,7 +180,8 @@ export class DocumentController {
       () => this.disposed,
       () => captureSnapshotIdentity(this.session.getSummary().snapshot),
       identity => this.isCurrentIdentity(identity),
-      (identity, change) => this.broadcastIfCurrent(identity, 'SESSIONS_CHANGED', change),
+      (identity, reason) => this.broadcastIfCurrent(identity, 'SESSIONS_CHANGED',
+        { version: 1, ...(reason === 'authority' ? {} : { reason }) }),
     );
     this.queryExecution = new QueryExecutionPort((identity) => {
       const currentIdentity = querySourceIdentity(this.session.getSummary().snapshot);
@@ -743,8 +744,8 @@ export class DocumentController {
     await this.broadcastIfCurrent(identity, 'WATERFALL_PREFERENCE', snapshot);
   }
 
-  public async publishSessionsChanged(change?: StudioSessionsChange): Promise<void> {
-    await this.sessionsChangeDelivery.publish(change);
+  public async publishSessionsChanged(change?: StudioSessionsChange | void): Promise<void> {
+    await this.sessionsChangeDelivery.publish(change || undefined);
   }
 
   private sessionsAuthorityPending(): boolean {

@@ -18,13 +18,22 @@ interface ChangeOwner {
 
 export class SessionsChangeDelivery {
   private owner: ChangeOwner | undefined;
+  private readonly isDisposed: () => boolean;
+  private readonly captureIdentity: () => SessionsChangeIdentity;
+  private readonly isCurrentIdentity: (identity: SessionsChangeIdentity) => boolean;
+  private readonly broadcast: (identity: SessionsChangeIdentity, reason: StudioSessionsChangeReason) => Promise<boolean>;
 
   constructor(
-    private readonly isDisposed: () => boolean,
-    private readonly captureIdentity: () => SessionsChangeIdentity,
-    private readonly isCurrentIdentity: (identity: SessionsChangeIdentity) => boolean,
-    private readonly broadcast: (identity: SessionsChangeIdentity, change: StudioSessionsChange) => Promise<boolean>,
-  ) {}
+    isDisposed: () => boolean,
+    captureIdentity: () => SessionsChangeIdentity,
+    isCurrentIdentity: (identity: SessionsChangeIdentity) => boolean,
+    broadcast: (identity: SessionsChangeIdentity, reason: StudioSessionsChangeReason) => Promise<boolean>,
+  ) {
+    this.isDisposed = isDisposed;
+    this.captureIdentity = captureIdentity;
+    this.isCurrentIdentity = isCurrentIdentity;
+    this.broadcast = broadcast;
+  }
 
   public publish(change?: StudioSessionsChange): Promise<void> {
     if (this.isDisposed()) return Promise.resolve();
@@ -71,8 +80,7 @@ export class SessionsChangeDelivery {
           if (current()) owner.pending = mergeStudioSessionsChangeReason(owner.pending, reason);
         };
         try {
-          const change: StudioSessionsChange = { version: 1, ...(reason === 'authority' ? {} : { reason }) };
-          owner.delivery = this.broadcast(owner.identity, change);
+          owner.delivery = this.broadcast(owner.identity, reason);
           if (!await owner.delivery) { failed = true; retain(); return; }
         } catch (error) { failed = true; retain(); throw error; }
         finally { owner.inFlight = undefined; owner.delivery = undefined; }

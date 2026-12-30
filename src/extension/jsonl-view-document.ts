@@ -47,16 +47,18 @@ export class JsonlViewDocument implements vscode.CustomDocument {
   private revealDeliveryReady: (() => boolean) | undefined;
   private readonly recovery: FollowRecoveryCoordinator;
   private readonly followModeRegistration: { dispose(): void };
+  private readonly getOutput: () => JsonlViewOutputChannel | undefined;
   /** One bounded source-to-Webview trace for the active recovery attempt. */
   private recoveryTrace: CausalLifecycleTrace | undefined;
 
   private constructor(
     uri: vscode.Uri,
     session: IntegratedJsonlSession,
-    private readonly getOutput: () => JsonlViewOutputChannel | undefined = () => undefined,
+    getOutput: () => JsonlViewOutputChannel | undefined = () => undefined,
   ) {
     this.uri = uri;
     this.session = session;
+    this.getOutput = getOutput;
     this.publishedProfileId = session.getSummary().profileId;
     this.publishedProfileVersion = session.getSummary().profileVersion;
     this.publishedProfileEpoch = session.getSummary().profileEpoch;
