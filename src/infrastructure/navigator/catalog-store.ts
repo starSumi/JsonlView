@@ -91,81 +91,17 @@ export class CatalogStore implements SessionCatalogPort {
     await mkdir(dirname(path), { recursive: true });
     const { DatabaseSync } = await import('node:sqlite');
     const db = new DatabaseSync(path, { timeout: 3_000 });
-    db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
-    db.exec(`
-      CREATE TABLE IF NOT EXISTS catalog_meta (
-        key TEXT PRIMARY KEY NOT NULL,
-        value TEXT NOT NULL
-      );
-      CREATE TABLE IF NOT EXISTS sources (
-        source_id TEXT PRIMARY KEY NOT NULL,
-        provider TEXT NOT NULL,
-        label TEXT NOT NULL,
-        root_uri TEXT NOT NULL,
-        generation INTEGER NOT NULL DEFAULT 0,
-        captured_at TEXT,
-        fingerprint TEXT,
-        update_available INTEGER NOT NULL DEFAULT 0 CHECK (update_available IN (0, 1))
-      );
-      CREATE TABLE IF NOT EXISTS entities (
-        source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
-        generation TEXT NOT NULL,
-        native_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        label TEXT NOT NULL,
-        parent_native_id TEXT,
-        updated_at TEXT,
-        status TEXT,
-        confidence TEXT NOT NULL,
-        opaque_ref TEXT,
-        vendor_title TEXT,
-        title_source TEXT,
-        first_message_preview TEXT,
-        started_at TEXT,
-        activity_at TEXT,
-        relationship TEXT NOT NULL DEFAULT 'generic',
-        project TEXT,
-        PRIMARY KEY (source_id, generation, native_id)
-      );
-      CREATE TABLE IF NOT EXISTS entity_labels (
-        source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
-        native_id TEXT NOT NULL,
-        product_title TEXT NOT NULL,
-        updated_at TEXT NOT NULL,
-        PRIMARY KEY (source_id, native_id)
-      );
-      CREATE TABLE IF NOT EXISTS relations (
-        source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
-        generation TEXT NOT NULL,
-        from_native_id TEXT NOT NULL,
-        to_native_id TEXT NOT NULL,
-        kind TEXT NOT NULL,
-        PRIMARY KEY (source_id, generation, from_native_id, to_native_id, kind)
-      );
-      CREATE TABLE IF NOT EXISTS locations (
-        source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
-        generation TEXT NOT NULL,
-        native_id TEXT NOT NULL,
-        relative_path TEXT NOT NULL,
-        row_ordinal TEXT NOT NULL,
-        PRIMARY KEY (source_id, generation, native_id)
-      );
-      CREATE INDEX IF NOT EXISTS entities_parent_idx ON entities(source_id, generation, parent_native_id, label);
-      CREATE INDEX IF NOT EXISTS entities_label_idx ON entities(source_id, generation, label);
-      INSERT OR IGNORE INTO catalog_meta(key, value) VALUES ('schema_version', '2');
-    `);
-    ensureColumn(db, 'entities', 'vendor_title', 'TEXT');
-    ensureColumn(db, 'sources', 'truncated', 'INTEGER NOT NULL DEFAULT 0');
-    ensureColumn(db, 'sources', 'next_cursor', 'TEXT');
-    ensureColumn(db, 'entities', 'title_source', 'TEXT');
-    ensureColumn(db, 'entities', 'first_message_preview', 'TEXT');
-    ensureColumn(db, 'entities', 'started_at', 'TEXT');
-    ensureColumn(db, 'entities', 'activity_at', 'TEXT');
-    ensureColumn(db, 'entities', 'relationship', "TEXT NOT NULL DEFAULT 'generic'");
-    ensureColumn(db, 'entities', 'project', 'TEXT');
-    db.exec('CREATE INDEX IF NOT EXISTS entities_activity_idx ON entities(source_id, generation, activity_at, started_at, native_id);');
-    migrateMetadataPlane(db);
-    return new CatalogStore(path, db);
+    try {
+      db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 3000;');
+      db.exec('BEGIN IMMEDIATE');
+      initializeCatalogSchema(db);
+      db.exec('COMMIT');
+      return new CatalogStore(path, db);
+    } catch (error) {
+      // Close rolls back an active transaction and releases SQLite's locks and journals.
+      db.close();
+      throw error;
+    }
   }
 
   public get path(): string { return this.#path; }
@@ -422,7 +358,7 @@ export class CatalogStore implements SessionCatalogPort {
     assertAppendGuard(source, fingerprint, guard);
     if (source.generation < 1) {
       if (guard !== undefined) throw new Error('Catalog append requires an existing snapshot.');
-      return this.replaceSnapshot(sourceId, page, fingerprint);
+      return this.replaceSnapshot(sourceId, page, fingerprint, { expectedGeneration: generationText(source.generation) });
     }
 
     const previousGeneration = generationText(source.generation);
@@ -435,7 +371,9 @@ export class CatalogStore implements SessionCatalogPort {
     const deleteEntity = this.#db.prepare('DELETE FROM entities WHERE source_id = ? AND generation = ? AND native_id = ?');
     this.#db.exec('BEGIN IMMEDIATE');
     try {
-      assertAppendGuard(this.#sourceRow(sourceId), fingerprint, guard);
+      const lockedSource = this.#sourceRow(sourceId);
+      if (lockedSource?.generation !== source.generation) throw new Error('Catalog page is stale.');
+      assertAppendGuard(lockedSource, fingerprint, guard);
       // Copy the prior generation inside SQLite. This avoids materializing the
       // entire catalog in JS for every continuation page.
       this.#db.prepare(`INSERT INTO entities(
@@ -493,15 +431,16 @@ export class CatalogStore implements SessionCatalogPort {
       this.#db.prepare(`INSERT INTO index_checkpoint(source_id, plane, scan_epoch, config_revision, state, fingerprint, committed_at)
         SELECT source_id, 'entity', ?, config_revision, 'ready', ?, ? FROM source_registry WHERE source_id = ?
         ON CONFLICT(source_id, plane, scan_epoch) DO UPDATE SET state = 'ready', fingerprint = excluded.fingerprint, terminal_code = NULL, committed_at = excluded.committed_at`).run(generation, fingerprint, page.capturedAt, sourceId);
+      this.#verifySnapshotIdentity(sourceId, nextGenerationNumber, fingerprint, page);
+      const stored = this.getSnapshot(sourceId);
+      if (stored === undefined) throw new Error('Catalog snapshot readback mismatch.');
+      const result = Object.freeze({ ...stored, snapshotId: snapshotId(sourceId, generation, stored), locations: Object.freeze(stored.locations.map((location) => Object.freeze({ ...location }))) });
       this.#db.exec('COMMIT');
+      return result;
     } catch (error) {
-      this.#db.exec('ROLLBACK');
+      if (this.#db.isTransaction) this.#db.exec('ROLLBACK');
       throw error;
     }
-
-    const committed = this.getSnapshot(sourceId);
-    if (committed === undefined) throw new Error('Catalog append committed without a readable snapshot.');
-    return Object.freeze({ ...committed, snapshotId: snapshotId(sourceId, generation, committed), locations: Object.freeze(committed.locations.map((location) => Object.freeze({ ...location }))) });
   }
 
   public replaceSnapshot(sourceId: string, snapshot: CatalogSnapshot, fingerprint: string, guard?: CatalogReplaceGuard): CatalogStoredSnapshot {
@@ -545,10 +484,11 @@ export class CatalogStore implements SessionCatalogPort {
       this.#db.prepare(`INSERT INTO index_checkpoint(source_id, plane, scan_epoch, config_revision, state, fingerprint, committed_at)
         SELECT source_id, 'entity', ?, config_revision, 'ready', ?, ? FROM source_registry WHERE source_id = ?
         ON CONFLICT(source_id, plane, scan_epoch) DO UPDATE SET state = 'ready', fingerprint = excluded.fingerprint, terminal_code = NULL, committed_at = excluded.committed_at`).run(generation, fingerprint, nextSnapshot.capturedAt, sourceId);
+      this.#verifySnapshotIdentity(sourceId, nextGeneration, fingerprint, nextSnapshot);
       this.#db.exec('COMMIT');
       return nextSnapshot;
     } catch (error) {
-      this.#db.exec('ROLLBACK');
+      if (this.#db.isTransaction) this.#db.exec('ROLLBACK');
       throw error;
     }
   }
@@ -569,6 +509,15 @@ export class CatalogStore implements SessionCatalogPort {
 
   #sourceRow(sourceId: string): SourceRow | undefined {
     return this.#db.prepare('SELECT * FROM sources WHERE source_id = ?').get(sourceId) as SourceRow | undefined;
+  }
+
+  #verifySnapshotIdentity(sourceId: string, generation: number, fingerprint: string, snapshot: CatalogSnapshot): void {
+    const stored = this.#sourceRow(sourceId);
+    if (stored === undefined || stored.generation !== generation || stored.fingerprint !== fingerprint
+      || stored.captured_at !== snapshot.capturedAt || stored.update_available !== 0
+      || stored.truncated !== (snapshot.truncated ? 1 : 0) || stored.next_cursor !== (snapshot.nextCursor ?? null)) {
+      throw new Error('Catalog snapshot readback mismatch.');
+    }
   }
 }
 
@@ -657,6 +606,82 @@ function assertAppendGuard(source: SourceRow | undefined, fingerprint: string, g
   if (source === undefined || generationText(source.generation) !== guard.expectedGeneration || source.next_cursor !== guard.expectedCursor || (guard.expectedFingerprint !== undefined && source.fingerprint !== guard.expectedFingerprint) || source.fingerprint !== fingerprint) {
     throw new Error('Catalog page is stale.');
   }
+}
+
+function initializeCatalogSchema(db: DatabaseSync): void {
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS catalog_meta (
+      key TEXT PRIMARY KEY NOT NULL,
+      value TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS sources (
+      source_id TEXT PRIMARY KEY NOT NULL,
+      provider TEXT NOT NULL,
+      label TEXT NOT NULL,
+      root_uri TEXT NOT NULL,
+      generation INTEGER NOT NULL DEFAULT 0,
+      captured_at TEXT,
+      fingerprint TEXT,
+      update_available INTEGER NOT NULL DEFAULT 0 CHECK (update_available IN (0, 1))
+    );
+    CREATE TABLE IF NOT EXISTS entities (
+      source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+      generation TEXT NOT NULL,
+      native_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      label TEXT NOT NULL,
+      parent_native_id TEXT,
+      updated_at TEXT,
+      status TEXT,
+      confidence TEXT NOT NULL,
+      opaque_ref TEXT,
+      vendor_title TEXT,
+      title_source TEXT,
+      first_message_preview TEXT,
+      started_at TEXT,
+      activity_at TEXT,
+      relationship TEXT NOT NULL DEFAULT 'generic',
+      project TEXT,
+      PRIMARY KEY (source_id, generation, native_id)
+    );
+    CREATE TABLE IF NOT EXISTS entity_labels (
+      source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+      native_id TEXT NOT NULL,
+      product_title TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      PRIMARY KEY (source_id, native_id)
+    );
+    CREATE TABLE IF NOT EXISTS relations (
+      source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+      generation TEXT NOT NULL,
+      from_native_id TEXT NOT NULL,
+      to_native_id TEXT NOT NULL,
+      kind TEXT NOT NULL,
+      PRIMARY KEY (source_id, generation, from_native_id, to_native_id, kind)
+    );
+    CREATE TABLE IF NOT EXISTS locations (
+      source_id TEXT NOT NULL REFERENCES sources(source_id) ON DELETE CASCADE,
+      generation TEXT NOT NULL,
+      native_id TEXT NOT NULL,
+      relative_path TEXT NOT NULL,
+      row_ordinal TEXT NOT NULL,
+      PRIMARY KEY (source_id, generation, native_id)
+    );
+    CREATE INDEX IF NOT EXISTS entities_parent_idx ON entities(source_id, generation, parent_native_id, label);
+    CREATE INDEX IF NOT EXISTS entities_label_idx ON entities(source_id, generation, label);
+    INSERT OR IGNORE INTO catalog_meta(key, value) VALUES ('schema_version', '2');
+  `);
+  ensureColumn(db, 'entities', 'vendor_title', 'TEXT');
+  ensureColumn(db, 'sources', 'truncated', 'INTEGER NOT NULL DEFAULT 0');
+  ensureColumn(db, 'sources', 'next_cursor', 'TEXT');
+  ensureColumn(db, 'entities', 'title_source', 'TEXT');
+  ensureColumn(db, 'entities', 'first_message_preview', 'TEXT');
+  ensureColumn(db, 'entities', 'started_at', 'TEXT');
+  ensureColumn(db, 'entities', 'activity_at', 'TEXT');
+  ensureColumn(db, 'entities', 'relationship', "TEXT NOT NULL DEFAULT 'generic'");
+  ensureColumn(db, 'entities', 'project', 'TEXT');
+  db.exec('CREATE INDEX IF NOT EXISTS entities_activity_idx ON entities(source_id, generation, activity_at, started_at, native_id);');
+  migrateMetadataPlane(db);
 }
 
 function ensureColumn(db: DatabaseSync, table: string, column: string, definition: string): void {

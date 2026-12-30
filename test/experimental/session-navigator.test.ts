@@ -396,6 +396,52 @@ describe('session navigator source boundary', () => {
     reopened.close();
   });
 
+  it('rolls back catalog schema changes when metadata migration fails', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'jsonlview-session-catalog-migration-failure-'));
+    cleanup.push(root);
+    const dbPath = join(root, 'catalog.sqlite');
+    const { DatabaseSync } = await import('node:sqlite');
+    const legacy = new DatabaseSync(dbPath);
+    try {
+      legacy.exec("CREATE TABLE catalog_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL); INSERT INTO catalog_meta VALUES ('schema_version', '2'); CREATE TABLE source_registry (source_id TEXT PRIMARY KEY NOT NULL);");
+      await expect(CatalogStore.open(dbPath)).rejects.toThrow();
+      expect(legacy.prepare('SELECT name FROM sqlite_schema WHERE type = ? ORDER BY name').all('table'))
+        .toEqual([{ name: 'catalog_meta' }, { name: 'source_registry' }]);
+      expect(legacy.prepare('SELECT value FROM catalog_meta').get()).toEqual({ value: '2' });
+    } finally {
+      legacy.close();
+    }
+  });
+
+  it.each(['replaceSnapshot', 'appendSnapshot'] as const)('rolls back %s when the stored source identity differs', async (writeSnapshot) => {
+    const root = await mkdtemp(join(tmpdir(), 'jsonlview-session-catalog-readback-failure-'));
+    cleanup.push(root);
+    const dbPath = join(root, 'catalog.sqlite');
+    const { DatabaseSync } = await import('node:sqlite');
+    const store = await CatalogStore.open(dbPath);
+    const observer = new DatabaseSync(dbPath);
+    try {
+      const setting = { provider: 'generic', rootUri: pathToFileURL(root).toString() } as const;
+      const sourceId = sourceIdFor(setting);
+      const snapshot = {
+        sourceId, schemaVersion: 1, provider: 'generic', sourceGeneration: 'g-0', snapshotId: 'initial',
+        capturedAt: '2026-10-01T00:00:00.000Z', redaction: 'metadata-only',
+        entities: [], relations: [], locations: [], truncated: false,
+      } as const;
+      store.syncSources([setting]);
+      store.replaceSnapshot(sourceId, snapshot, 'original');
+      observer.exec("CREATE TRIGGER alter_fingerprint AFTER UPDATE OF generation ON sources BEGIN UPDATE sources SET fingerprint = 'unexpected' WHERE source_id = NEW.source_id; END;");
+
+      expect(() => store[writeSnapshot](sourceId, snapshot, 'replacement')).toThrow('Catalog snapshot readback mismatch');
+      expect(store.getSourcePageState(sourceId)).toMatchObject({ generation: 'g-1', fingerprint: 'original' });
+      expect(observer.prepare('SELECT generation, fingerprint FROM sources WHERE source_id = ?').get(sourceId))
+        .toEqual({ generation: 1, fingerprint: 'original' });
+    } finally {
+      observer.close();
+      store.close();
+    }
+  });
+
   it('keeps exact personal files in the metadata plane while Navigator scanning is disabled', async () => {
     const root = await mkdtemp(join(tmpdir(), 'jsonlview-session-catalog-metadata-'));
     cleanup.push(root);

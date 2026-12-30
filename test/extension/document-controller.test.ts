@@ -1323,10 +1323,13 @@ describe('document controller', () => {
       },
     });
 
-    await controller.handleMessage(request('SET_PROFILE', { profileId: 'claude-code-session' }));
+    const selection = request('SET_PROFILE', { profileId: 'claude-code-session' });
+    await controller.handleMessage(selection);
 
     expect(messages[0]).toMatchObject({
       type: 'PROFILE_CHANGED',
+      requestId: selection.requestId,
+      delivery: 'reply',
       payload: { profileId: 'claude-code-session', columns },
     });
     expect(messages[1]).toMatchObject({
