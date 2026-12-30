@@ -3,7 +3,7 @@ import React, { type ComponentType, type ReactElement, type ReactNode } from 're
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { MAX_TABLE_COLUMNS, PROTOCOL_VERSION, keyPath, type ColumnSpec, type DocumentSummary,
-  type ExtensionMessage, type RowPage, type WebviewRequest } from '../../src/shared/types';
+  type ExtensionMessage, type ProblemRef, type RowPage, type WebviewRequest } from '../../src/shared/types';
 import { ColumnChooser, DatasetTableControls, PageWaterfall, RecordPager, RecordQueryControls, RecordTable, TopQueryStudio } from '../../src/webview/features/record-query';
 import { RunQueryAction } from '../../src/webview/features/record-query/RunQueryAction';
 import { DatasetColumnOverview } from '../../src/webview/widgets/insights-panel';
@@ -546,6 +546,28 @@ function chooseWorkspaceTab(label: string): void {
   expect(visit(props(WorkspaceHeader).navigation)).toBe(true);
   commit();
 }
+
+it('keeps Problems tab entry counts separate from generation-wide observed records', () => {
+  const navigation = () => renderToStaticMarkup(<>{props(WorkspaceHeader).navigation}</>);
+  commit();
+  deliver('OPENED', { ...summary, problemRecords: '7' }, last('READY'));
+  expect(navigation()).toContain('aria-label="Problems"');
+
+  deliver('ROWS', page([status, prompt]), last('GET_ROWS'));
+  expect(navigation()).toContain('Problems, 0 entries on the current row page');
+  expect(props(WorkspaceHeader).problemRecords).toBe('7');
+
+  chooseWorkspaceTab('Problems');
+  const problemRef = page([status, prompt]).rows[0]!.ref;
+  const problem: ProblemRef = { code: 'INVALID_JSON', message: 'Malformed record', severity: 'error', ref: problemRef };
+  deliver('PROBLEMS', { items: [problem], anchorOrdinal: '0', hasBefore: false, hasAfter: true,
+    indexedRecords: '80', observedProblemRecords: '8', complete: false,
+    scan: { examinedRecords: '20', examinedBytes: '1000', cursorOrdinal: '19', direction: 'forward' } }, last('GET_PROBLEMS'));
+
+  expect(navigation()).toContain('Problems, 1 entry on the current scan page');
+  expect(props(WorkspaceHeader).problemRecords).toBe('8');
+});
+
 const visibleValues = (): string[] => {
   const table = props(RecordTable);
   return table.columns.map((column) => getColumnText(table.rows[0]!, column.id));

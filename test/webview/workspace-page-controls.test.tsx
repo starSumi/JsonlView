@@ -37,4 +37,12 @@ describe('workspace page controls seam', () => {
   it('keeps hidden page controls unmounted when the workspace projection says so', () => {
     expect(render({ visible: false })).toBe('');
   });
+
+  it('labels truncated field sort navigation as a retained window', () => {
+    const markup = render({ sortScope: 'partial-field' });
+
+    expect(markup).toContain('Partial sort page');
+    expect(markup).toContain('aria-label="Partial sort page number"');
+    expect(markup).toContain('title="Next page within the retained partial sort window"');
+  });
 });

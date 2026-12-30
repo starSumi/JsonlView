@@ -21,6 +21,7 @@ import {
   DatasetTableControls,
   type DatasetTableControlsProps,
   type PageWaterfallBinding,
+  isPhysicalOrdinalSort,
   pageWaterfallEligible,
 } from '@features/record-query';
 import type { GridFocusBridge } from '@features/record-query/RecordTable';
@@ -28,7 +29,8 @@ import type { RevealMessage } from '@features/record-query/reveal-controller';
 import { GRID_HEADER_HEIGHT, GRID_ROW_HEIGHT } from '@features/record-query/viewport-anchor';
 import { WorkspacePageControls } from './WorkspacePageControls';
 import type { DetailSplitterHandlers } from '@features/detail-splitter';
-import type { VisibleProblem, WorkspaceState, WorkspaceTab, DetailTab } from '@webview/state';
+import type { workspaceProblems } from './projections';
+import type { WorkspaceState, WorkspaceTab, DetailTab } from '@webview/state';
 import { ProblemsView, SchemaView, TimelineView } from '@webview/views';
 import { projectRecordLineage } from '@features/record-lineage/model';
 import type { LineageViewProps } from '@features/record-lineage/LineageView';
@@ -56,7 +58,7 @@ export interface WorkspaceSurfaceProps {
   tableColumns: ColumnSpec[];
   partialBannerIdentity: string | undefined;
   timelineRows: RowProjection[];
-  problemEntries: VisibleProblem[];
+  problemPage: ReturnType<typeof workspaceProblems>;
   gridFocusBridgeRef: React.MutableRefObject<GridFocusBridge | undefined>;
   showPrimaryInsights: boolean;
   showInsightsTransitionStatus: boolean;
@@ -138,7 +140,7 @@ export function WorkspaceSurface({
   tableColumns,
   partialBannerIdentity,
   timelineRows,
-  problemEntries,
+  problemPage,
   gridFocusBridgeRef,
   showPrimaryInsights,
   showInsightsTransitionStatus,
@@ -196,6 +198,7 @@ export function WorkspaceSurface({
   onDetailDoubleClick,
 }: WorkspaceSurfaceProps): React.JSX.Element {
   const pageWaterfall = datasetTable?.enabled || !pageWaterfallEligible(state.summary?.profileId) ? undefined : waterfall;
+  const problemScan = snapshotReadable ? state.problems : undefined;
   const detailFocusScope = useRef('');
   // Publish from the parent even when this render removes the Inspector.
   detailFocusScope.current = `${clientDocumentId}:${state.summary?.snapshot.generation ?? ''}`;
@@ -234,7 +237,8 @@ export function WorkspaceSurface({
     >
       <section className="workspace-primary" ref={queryCanvasRef} aria-label={`${state.activeTab} view`}>
         <div {...getPanelProps('table')} className="workspace-tab-panel">
-          {state.activeTab === 'table' ? <RecordQueryBanner scan={state.page?.scan} sort={state.sort} pageIdentity={partialBannerIdentity} /> : null}
+          {state.activeTab === 'table' ? <RecordQueryBanner scan={state.page?.scan} sort={state.page?.sort}
+            matchedRecords={state.page?.matchedRecords} pageIdentity={partialBannerIdentity} /> : null}
           {state.activeTab === 'table' ? (
             <div className={`record-page-body${pageWaterfall ? ' has-page-waterfall' : ''}`}
               style={{ '--record-table-min-height': `${2 * GRID_HEADER_HEIGHT + GRID_ROW_HEIGHT}px` } as React.CSSProperties}>
@@ -303,10 +307,12 @@ export function WorkspaceSurface({
         <div {...getPanelProps('problems')} className="workspace-tab-panel">
           {state.activeTab === 'problems' ? (
             <ProblemsView
-              problems={problemEntries}
+              problems={problemPage.entries}
               onSelectOrdinal={onSelectProblem}
-              complete={state.problems?.complete ?? false}
-              hasAfter={state.problems?.hasAfter ?? false}
+              scope={problemPage.scope}
+              rowsAvailable={problemPage.count !== undefined}
+              complete={problemScan?.complete ?? false}
+              hasAfter={problemScan?.hasAfter ?? false}
               onContinue={onContinueProblems}
               loading={Boolean(state.pending.problems)}
             />
@@ -342,6 +348,8 @@ export function WorkspaceSurface({
           canAdvance={canAdvancePage}
           pageInput={pageInput}
           pageRange={pageRange}
+          sortScope={state.page?.sort === undefined || isPhysicalOrdinalSort(state.page.sort) ? undefined
+            : state.page.scan?.truncatedReason === undefined ? 'field' : 'partial-field'}
           onPrevious={onPreviousPage}
           onNext={onNextPage}
           onJump={onJumpToPage}

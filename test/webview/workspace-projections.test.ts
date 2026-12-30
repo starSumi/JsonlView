@@ -78,6 +78,14 @@ describe('workspace projections', () => {
     expect(workspaceDatasetProjectionAvailable({ page, pageProjectionProfileId: 'codex-rollout', summary: undefined })).toBe(false);
   });
 
+  it('uses a row count for non-contiguous field sort pages and preserves physical row ranges', () => {
+    const rows = [row('55', []), row('0', []), row('12', [])];
+
+    expect(workspacePageRange(rows, { columnId: recordColumn.id, direction: 'desc' })).toBe('3 sorted rows');
+    expect(workspacePageRange([rows[0]!], { columnId: recordColumn.id, direction: 'desc' })).toBe('1 sorted row');
+    expect(workspacePageRange([rows[0]!, rows[2]!], { columnId: '__ordinal', direction: 'desc' })).toBe('Rows #56-#13');
+  });
+
   it('keeps bounded dataset status wording stable', () => {
     expect(datasetProvenanceTooltip({
       version: 1,

@@ -8,8 +8,8 @@ import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { legacyRowProjectionPlan, rowProjectionPlanCovers } from '@shared/row-projection';
 import { summarizeVisibleDatasetRows } from '@webview/dataset-page-analysis';
 import { formatRecordNumber, visibleColumns } from '@webview/format';
-import type { WorkspaceState, WorkspaceTab } from '@webview/state';
-import { configuredRecordColumns, recordColumnOptions } from '../record-query/model';
+import { selectProblems, type VisibleProblem, type WorkspaceState, type WorkspaceTab } from '@webview/state';
+import { configuredRecordColumns, isPhysicalOrdinalSort, recordColumnOptions } from '../record-query/model';
 
 /** Retained rows keep their producer identity until the current profile's replacement is accepted. */
 export function acceptedRowsNeedProfileRefresh(state: Pick<WorkspaceState, 'summary' | 'acceptedRowsIdentity'>): boolean {
@@ -158,7 +158,28 @@ export function workspacePartialBannerIdentity(page: WorkspaceState['page']): st
   ].join('|');
 }
 
-export function workspacePageRange(rows: readonly RowProjection[]): string {
+export function workspaceProblems(state: WorkspaceState, snapshotReadable: boolean): {
+  entries: VisibleProblem[]; scope: 'row-page' | 'scan-page'; count?: number;
+} {
+  if (snapshotReadable && state.problems !== undefined) {
+    const entries = state.problems.items.map((problem) => ({
+      ...problem,
+      ...(problem.ref?.ordinal === undefined ? {} : { ordinal: problem.ref.ordinal }),
+    }));
+    return { entries, scope: 'scan-page', count: entries.length };
+  }
+  const accepted = state.acceptedRowsIdentity;
+  const snapshot = state.summary?.snapshot;
+  if (snapshotReadable && state.page !== undefined && accepted !== undefined && snapshot !== undefined
+    && accepted.documentId === snapshot.documentId && accepted.generation === snapshot.generation && accepted.epoch === snapshot.epoch) {
+    const entries = selectProblems(state);
+    return { entries, scope: 'row-page', count: entries.length };
+  }
+  return { entries: [], scope: 'row-page' };
+}
+
+export function workspacePageRange(rows: readonly RowProjection[], sort?: WorkspaceState['sort']): string {
+  if (sort !== undefined && !isPhysicalOrdinalSort(sort)) return `${rows.length} sorted ${rows.length === 1 ? 'row' : 'rows'}`;
   return rows.length > 0
     ? 'Rows #' + formatRecordNumber(rows[0]!.ref.ordinal) + '-#' + formatRecordNumber(rows.at(-1)!.ref.ordinal)
     : rows.length + ' rows';

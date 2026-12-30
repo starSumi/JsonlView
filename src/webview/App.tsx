@@ -38,6 +38,7 @@ import {
   workspacePageRange,
   workspacePartialBannerIdentity,
   workspacePartialScan,
+  workspaceProblems,
   workspaceShowsPageControls,
 } from '@features/workspace/projections';
 import {
@@ -80,7 +81,6 @@ import {
   canReadSnapshot,
   createInitialState,
   nextInvalidationReason,
-  selectProblems,
   selectTimelineRows,
   toPersistedState,
   workspaceReducer,
@@ -908,13 +908,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const profileOptions = profileOptionList(summary?.profileId, summary?.profileSuggestions ?? []);
   const { baseColumns, selectedRecordIds, availableColumns, recordColumnLimit, filterableColumns, tableColumns } = useWorkspaceColumns(state);
   const timelineRows = selectTimelineRows(state);
-  const problems = selectProblems(state);
-  const problemEntries = state.problems === undefined
-    ? problems
-    : state.problems.items.map((problem) => ({
-      ...problem,
-      ...(problem.ref?.ordinal === undefined ? {} : { ordinal: problem.ref.ordinal }),
-    }));
+  const problemPage = workspaceProblems(state, canReadSnapshot(state.invalidationReason));
   const drawerOpen = state.detailOpen;
   useDetailHydration(state, detailActive, invalidationRef, automaticFullDetailKeyRef, selectedDetailKeyRef, requestDetail);
 
@@ -1034,7 +1028,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const previousPage = (): void => queryController.previousPage();
   const jumpToPage = (): void => queryController.submitPageInput();
 
-  const pageRange = workspacePageRange(state.rows);
+  const pageRange = workspacePageRange(state.rows, state.page?.sort);
   const partialScan = workspacePartialScan(state.page);
   const datasetSummary = useMemo(
     () => workspaceDatasetSummary(state.rows, partialScan),
@@ -1335,15 +1329,18 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         tabs={
           <nav {...workspaceTabs.tabListProps} className="workspace-tabs jv-scroll-hover" aria-label="Workspace views">
             {tabs.map(({ id, label, icon: Icon }) => {
-              const count = id === 'timeline' ? timelineRows.length : id === 'problems' ? problemEntries.length : undefined;
+              const count = id === 'timeline' ? timelineRows.length : id === 'problems' ? problemPage.count : undefined;
+              const problemPageScope = problemPage.scope === 'scan-page' ? 'scan page' : 'row page';
+              const countLabel = count === undefined ? '' : id === 'problems'
+                ? `, ${count} ${count === 1 ? 'entry' : 'entries'} on the current ${problemPageScope}` : `, ${count}`;
               return (
                 <button type="button" className={state.activeTab === id ? 'is-active' : ''}
-                  aria-label={label + (count === undefined ? '' : ', ' + String(count) + (id === 'problems' ? ' entries' : ''))}
+                  aria-label={label + countLabel}
                   title={label} {...workspaceTabs.getTabProps(id)} key={id}>
                   <Icon size={14} aria-hidden /><span className="workspace-tab-label">{label}</span>
                   {count !== undefined ? <span className="tab-count" aria-hidden="true"
-                    title={id === 'problems' ? 'Problem entries in the current scan page; the status strip counts distinct problem records observed so far' : undefined}>
-                    {count}{id === 'problems' ? <span className="tab-count-unit">entries</span> : null}
+                    title={id === 'problems' ? `Problem entries on the current ${problemPageScope}. The status strip counts problem records observed during hydration.` : undefined}>
+                    {count}{id === 'problems' ? <span className="tab-count-unit">{problemPageScope}</span> : null}
                   </span> : null}
                 </button>
               );
@@ -1387,7 +1384,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         tableColumns={tableColumns}
         partialBannerIdentity={partialBannerIdentity}
         timelineRows={timelineRows}
-        problemEntries={problemEntries}
+        problemPage={problemPage}
         gridFocusBridgeRef={gridFocusBridgeRef}
         showPrimaryInsights={showPrimaryInsights}
         showInsightsTransitionStatus={showInsightsTransitionStatus}

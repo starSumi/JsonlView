@@ -31,12 +31,15 @@ describe('record query partial-result banner', () => {
 
   it('keeps the sorted-window warning for field sorts', () => {
     const markup = renderToStaticMarkup(React.createElement(RecordQueryBanner, {
-      scan: { ...hydrationScan, examinedRecords: '7' },
-      sort: { columnId: 'timestamp', direction: 'asc' },
+      scan: { examinedRecords: '7', examinedBytes: '512', cursorOrdinal: '6', truncatedReason: 'byte_limit' },
+      sort: { columnId: 'timestamp', direction: 'desc' },
+      matchedRecords: '5',
       pageIdentity: 'page-2',
     }));
-    expect(markup).toContain('This sorted order is partial');
-    expect(markup).toContain('visible order is guaranteed only within the retained sorted window');
+    expect(markup).toContain('Partial field sort');
+    expect(markup).toContain('7 records examined (512 B)');
+    expect(markup).toContain('5 matching records in the examined range');
+    expect(markup).toContain('Pages navigate the retained sort window');
   });
 
   it('changes the dismissal identity when the page changes', () => {
