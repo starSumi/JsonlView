@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
-import { useStudioInspectorActions, type StudioInspectorPresentation, type StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
+import type { StudioInspectorPresentation, StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import { StudioReaderToolsSurface } from '@features/studio-reader/StudioReaderToolsSurface';
 import { currentQueryWorkbenchOwner, useQueryWorkbenchDraft, useReaderOperations } from '@features/app-shell';
 import { queryDraftOwnerProps, type QueryDraftOwner, type RecordQueryControlsProps } from '@features/record-query';
@@ -18,8 +18,8 @@ import type {
 } from '@shared/types';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH } from '@shared/types';
 import { createProtocolEnvelope } from '@shared/transport';
-import { copyText, DETAIL_DRAWER_ID, type NavigatorBridgeState, useDetailDrawerInteractions, useDetailHydration } from '@widgets/detail-drawer';
-import { recordRefKey, sameRecordRef } from './record-identity';
+import { copyText, DETAIL_DRAWER_ID, type NavigatorBridgeState, useDetailHydration } from '@widgets/detail-drawer';
+import { recordRefKey } from './record-identity';
 import { deferIdle } from './shared/utils/idle';
 import { initialSessionNavigation } from './features/app-shell/session-navigation-bootstrap';
 import { persistStudioWorkspaceTabs } from './features/app-shell/studio-workspace-state';
@@ -102,6 +102,7 @@ import { RecordLineageUiController, type LineageLookupState } from '@features/re
 import { useLineageNavigation, type LineageNavigation } from '@features/record-lineage/use-lineage-navigation';
 import { useWorkspaceProtocol } from '@features/app-shell/use-workspace-protocol';
 import { useDocumentNavigation } from '@features/app-shell/use-document-navigation';
+import { useDetailSelection } from '@features/app-shell/use-detail-selection';
 
 const tabs: Array<{
   id: WorkspaceTab;
@@ -171,7 +172,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   if (queryDraftScopeRef.current !== queryDraftScope) {
     queryDraftScopeRef.current = queryDraftScope;
   }
-  const detailToggleOpenRef = useRef(state.detailOpen);
   const gridFocusBridgeRef = useRef<GridFocusBridge | undefined>(undefined);
   const studioFocusRef = useRef<GridCell | undefined>(undefined);
   const studioTriggerRef = useRef<HTMLElement | null>(null);
@@ -495,25 +495,23 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     dispatch({ type: 'REQUEST_SENT', request });
   }, [finishCancelled, queryController]);
 
-  const requestDetail = useCallback((ref: RecordRef, full = false, select = true): void => {
-    const client = clientRef.current;
-    if (ref.generation !== client.session.generation) return;
-    if (select) inspectorRef.current?.openRecord();
-    detailToggleOpenRef.current = true;
-    if (select) {
-      lineageController.cancel();
-      if (!lineageNavigationRef.current?.isNavigating()) lineageNavigationRef.current?.reset();
-    }
-    if (select) queryController.pauseFollowing();
-    selectedDetailKeyRef.current = recordRefKey(ref);
-    if (select) automaticFullDetailKeyRef.current = undefined;
-    detailIntentRef.current = { ref, full };
-    finishCancelled('detail', client.cancel('detail'));
-    if (select) dispatch({ type: 'SELECT_ROW', ref, ordinal: ref.ordinal });
-    if (!canReadSnapshot(invalidationRef.current)) return;
-    const request = client.send('GET_DETAIL', { ref, ...(full ? { full: true } : {}) });
-    dispatch({ type: 'REQUEST_SENT', request });
-  }, [finishCancelled, lineageController, queryController]);
+  const { requestDetail, closeDetail, detailRails } = useDetailSelection({
+    state,
+    stateRef,
+    client: clientRef.current,
+    inspector: studioInspector,
+    inspectorRef,
+    dispatch,
+    lineageController,
+    lineageNavigationRef,
+    queryController,
+    finishCancelled,
+    invalidationRef,
+    detailIntentRef,
+    selectedDetailKeyRef,
+    automaticFullDetailKeyRef,
+    visible: studioWorkspace.documentVisible && detailActive,
+  });
   const {
     requestProblems, setProfile, setFollow, returnToLatest, reportTailVisible, pauseFollowing, reportViewport,
     resumeFollowingAtTail, selectProblem, continueProblems, nextPage, previousPage, jumpToPage,
@@ -540,24 +538,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     requestDetail, revealOrdinal: (ordinal) => queryController.revealOrdinal(ordinal)?.id, gridFocusBridgeRef,
     showTable: () => dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' }), showTree: () => dispatch({ type: 'SET_DETAIL_TAB', tab: 'tree' }) });
   lineageNavigationRef.current = lineageNavigation;
-
-  const closeDetail = useCallback((): void => {
-    detailToggleOpenRef.current = false;
-    lineageController.cancel(); lineageNavigationRef.current?.reset();
-    detailIntentRef.current = undefined;
-    finishCancelled('detail', clientRef.current.cancel('detail'));
-    dispatch({ type: inspectorRef.current ? 'HIDE_DETAIL' : 'CLOSE_DETAIL' });
-  }, [finishCancelled, lineageController]);
-
-  useStudioInspectorActions(studioInspector, () => {
-    const current = stateRef.current;
-    if (current.detailOpen) return;
-    if (!current.selectedRef || current.selectedRef.generation !== clientRef.current.session.generation) return;
-    dispatch({ type: 'SELECT_ROW', ref: current.selectedRef });
-    if (!current.pending.detail && !sameRecordRef(current.detail?.ref, current.selectedRef)) requestDetail(current.selectedRef, false, false);
-  }, closeDetail);
-  const detailRails = useDetailDrawerInteractions(state, detailToggleOpenRef, requestDetail, closeDetail,
-    studioWorkspace.documentVisible && detailActive);
 
   const setColumnWidth = useCallback((columnId: string, width: number | undefined): void => {
     dispatch({ type: 'SET_COLUMN_WIDTH', columnId, width });
