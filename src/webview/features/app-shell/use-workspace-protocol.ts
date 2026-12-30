@@ -235,4 +235,3 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
     dispatch({ type: 'REQUEST_SENT', request });
   }
 }
-
