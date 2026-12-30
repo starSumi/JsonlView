@@ -1,7 +1,8 @@
 // Real React mount, TanStack virtualizer, measured scroll layout, and native pointer click.
 // node test/webview/record-table.dom-smoke.mjs <chromium-executable> <outside-product-output-directory>
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve, sep } from 'node:path';
@@ -18,7 +19,7 @@ await assertOutsideTree(product, output, 'RecordTable DOM evidence');
 await mkdir(output, { recursive: true });
 const profile = await mkdtemp(join(tmpdir(), 'jsonlview-record-table-browser-'));
 const source = (path) => JSON.stringify(join(product, path).replaceAll('\\', '/'));
-await build({
+const bundled = await build({
   stdin: { resolveDir: product, loader: 'tsx', contents: `
     import React, { useState } from 'react';
     import { createRoot } from 'react-dom/client';
@@ -65,7 +66,7 @@ await build({
   ` },
   bundle: true, platform: 'browser', format: 'iife', jsx: 'automatic',
   define: { 'process.env.NODE_ENV': '"production"' },
-  tsconfig: join(product, 'tsconfig.json'), outfile: join(output, 'fixture.js'),
+  tsconfig: join(product, 'tsconfig.json'), outfile: join(output, 'fixture.js'), metafile: true,
 });
 await writeFile(join(output, 'index.html'), '<!doctype html><html><head><meta charset="utf-8"><style>html,body,#root{height:100%;margin:0}</style><link rel="stylesheet" href="fixture.css"></head><body><div id="root"></div><script src="fixture.js"></script></body></html>');
 
@@ -221,7 +222,20 @@ try {
       scrollTop:grid.scrollTop, clientHeight:grid.clientHeight, scrollHeight:grid.scrollHeight, tails:window.receipt.tails.slice(-2) }; })()`);
   assert.equal(followToTail.lastOrdinal, '800');
   assert.ok(followToTail.scrollTop + followToTail.clientHeight >= followToTail.scrollHeight - 2);
-  const receipt = { initial, farRow, hiddenCycle, variableHeights, variableFarRow, followToTail, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
+  const productRevision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: product, encoding: 'utf8', windowsHide: true }).trim();
+  const sourcePaths = [...new Set([
+    ...Object.keys(bundled.metafile.inputs)
+      .filter((path) => path.replaceAll('\\', '/').startsWith('src/'))
+      .map((path) => path.replaceAll('\\', '/')),
+    'test/webview/record-table.dom-smoke.mjs',
+  ])].sort();
+  const sourceManifest = await Promise.all(sourcePaths.map(async (path) => ({
+    path,
+    sha256: createHash('sha256').update(await readFile(join(product, path))).digest('hex'),
+  })));
+  const sourceManifestSha256 = createHash('sha256').update(JSON.stringify(sourceManifest)).digest('hex');
+  const receipt = { productRevision, sourceManifestSha256, sourceManifest, initial, farRow, hiddenCycle,
+    variableHeights, variableFarRow, followToTail, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
     scope: 'real React DOM mount with @tanstack/react-virtual; synthetic rows; not a VS Code host acceptance' };
   await writeFile(join(output, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));
