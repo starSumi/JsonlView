@@ -341,7 +341,9 @@ clipboard path, and never changes activation safety or includes source data.
   before promotion. Workspace overrides pin audited transitive dependencies to
   patched versions in pnpm-workspace.yaml and pnpm-lock.yaml. Re-run the full
   audit and frozen install whenever override parent packages change. A
-  dependency-only PR still updates this build contract.
+  dependency-only PR still updates this build contract. OTLP metrics uses
+  exporter 0.302.0 with API 1.10.0 and resources and SDK metrics 3.1.2; keep
+  the SDK peer providers aligned on API 1.10.x.
   The native lockfile resolves memchr 2.8.4 within the Cargo.toml 2.8.3
   requirement. Newline scanning uses memchr and memchr_iter; generated notices
   retain that locked crate's COPYING and LICENSE-MIT without an override.
