@@ -9,11 +9,13 @@ import { createSessionNavigatorProvider } from './provider-factory';
 import { discoverDefaultSources, mergeSourceSettings, parseAuthorizedSources, sourceIdFor, sourceLabelFor } from './source-config';
 import type { RevealIntentRegistry } from './reveal-intents';
 import type { RevealOpenResult } from './reveal-intents';
+import { SessionRevealService, type SessionNavigatorValidatedTargetOpener } from './session-reveal';
+export type { SessionNavigatorValidatedTargetOpener, ValidatedSessionOpenTarget } from './session-reveal';
 import { prepareResourcePresentation } from './resource-presentation-open';
 import { isStudioResourceOpenPresentation, type StudioNavigationPresentation, type StudioResourceOpenPresentation } from '@shared/contracts/studio-sessions';
 import { SourceControllerRegistry } from './source-controller-registry';
 import { getSessionCatalogStrategy } from './session-catalog-strategy';
-import { isContainedFile, isRegularFile, resolveSessionLocation, sessionLocationSegments } from './session-location';
+import { isContainedFile, isRegularFile } from './session-location';
 import { isSessionSourceChangedError } from './provider-errors';
 import { rejectSourceAccess, SourcePreviewService, validateLocalSourceUri } from './source-intake';
 import { type SessionPreview, SessionPreviews } from './session-previews';
@@ -40,27 +42,6 @@ const EXCLUDED_SOURCES_KEY = 'sessionNavigator.excludedDefaultSources';
 
 type SourceRefreshOutcome = 'accepted' | 'failed' | 'cancelled';
 type StudioPlatformActionOutcome = 'shown' | 'cancelled' | 'stale' | 'unavailable';
-
-/** Host-only target after catalog, authorization and canonical path validation. */
-export interface ValidatedSessionOpenTarget {
-  readonly uri: vscode.Uri;
-  readonly intent: RevealIntent;
-  readonly signal: AbortSignal;
-  /**
-   * Source authority for accepted attachments, separate from request lifetime.
-   * Also enforce attachment/view ownership. additionalGrant must be source-only.
-   * Neither guard leases the canonical path; reobserve the source on open.
-   */
-  readonly isAuthorized: () => boolean;
-  /** Selection fencing survives an explicit Host handoff, independently of the origin view's request lifetime. */
-  readonly transferSelection: () => { readonly isCurrentAndAuthorized: () => boolean; dispose(): void } | undefined;
-  /** Request admission, attachment commit and reveal ACK must retain this fence. */
-  readonly isCurrentAndAuthorized: () => boolean;
-}
-
-/** Recheck the guard before attachment; resolve shown only after the reader's reveal ACK. */
-export type SessionNavigatorValidatedTargetOpener = (target: ValidatedSessionOpenTarget)
-  => Promise<Extract<RevealOpenResult, { readonly kind: 'session-reveal' }> | undefined>;
 
 interface EmbeddedBrowseFlow {
   readonly token: symbol;
@@ -145,6 +126,7 @@ interface DetectedCodexConsent {
 export class SessionNavigatorService implements vscode.Disposable {
   readonly #context: vscode.ExtensionContext;
   readonly #revealRegistry: RevealIntentRegistry;
+  readonly #sessionReveal: SessionRevealService;
   readonly #changed = new vscode.EventEmitter<StudioSessionsChange | void>();
   readonly #providers = new Map<string, SessionNavigatorProvider>();
   readonly #sourceStatus = new Map<string, SourceStatus>();
@@ -257,7 +239,7 @@ export class SessionNavigatorService implements vscode.Disposable {
         if (!current() || arrival < this.#acceptedOpenArrival) return 'stale';
         this.#acceptedOpenArrival = arrival;
         const sequence = ++this.#revealSequence;
-        return (await this.revealSelected({ entity }, current, openSignal, presentation, undefined, openValidatedTarget, sequence))?.outcome;
+        return (await this.#sessionReveal.reveal(entity, current, openSignal, presentation, undefined, openValidatedTarget, sequence))?.outcome;
       };
     }, onPageCommitted);
   }
@@ -654,7 +636,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     const initial = unavailable();
     if (initial !== undefined) return initial;
     if (action === 'copy-id') { await vscode.env.clipboard.writeText(entity.nativeId); return unavailable() ?? 'shown'; }
-    const uri = await this.entityUri(entity);
+    const uri = await this.#sessionReveal.entityUri(entity);
     const beforeDispatch = unavailable();
     if (beforeDispatch !== undefined) return beforeDispatch;
     if (uri === undefined) return 'unavailable';
@@ -783,6 +765,17 @@ export class SessionNavigatorService implements vscode.Disposable {
   public constructor(context: vscode.ExtensionContext, revealRegistry: RevealIntentRegistry, previews = new SessionPreviews(), catalogOpener: SessionCatalogOpener = defaultCatalogOpener, confirmSplitRoot?: ConfirmSplitRoot) {
     this.#context = context;
     this.#revealRegistry = revealRegistry;
+    this.#sessionReveal = new SessionRevealService({
+      ensureStore: () => this.ensureStore(),
+      settings: () => this.settings(),
+      providerFor: setting => this.providerFor(setting),
+      isEnabled: () => this.isEnabled(),
+      isDisposed: () => this.#disposed,
+      currentSequence: () => this.#revealSequence,
+      revealRegistry: this.#revealRegistry,
+      onCatalogHint: change => this.#changed.fire(change),
+      openWithEditor: uri => vscode.commands.executeCommand('vscode.openWith', uri, 'jsonlView.editor'),
+    });
     this.previews = previews;
     this.catalogOpener = catalogOpener;
     this.#confirmSplitRoot = confirmSplitRoot;
@@ -1239,111 +1232,10 @@ export class SessionNavigatorService implements vscode.Disposable {
     openValidatedTarget?: SessionNavigatorValidatedTargetOpener): Promise<RevealOpenResult | undefined> {
     this.#acceptedOpenArrival = ++this.#openArrival;
     const sequence = ++this.#revealSequence;
-    return this.revealSelected(node, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
-  }
-  private async revealSelected(node: EntitySelection, actionCurrent: () => boolean, signal: AbortSignal,
-    presentation: StudioNavigationPresentation | undefined, additionalGrant: (() => boolean) | undefined,
-    openValidatedTarget: SessionNavigatorValidatedTargetOpener | undefined, sequence: number): Promise<RevealOpenResult | undefined> {
-    this.#revealRegistry.retireUnauthorized('superseded');
-    let dispatched = false;
-    const currentIntent = (): boolean => sequence === this.#revealSequence && !this.#disposed && this.isEnabled() && additionalGrant?.() !== false
-      && (dispatched || (!signal.aborted && actionCurrent()));
-    if (!currentIntent()) return;
-    const store = await this.ensureStore();
-    if (!currentIntent()) return;
-    const location = store.getLocation({
-      sourceId: node.entity.sourceId,
-      generation: node.entity.generation,
-      nativeId: node.entity.nativeId,
-    });
-    const rootUriString = store.getSourceRoot(node.entity.sourceId);
-    if (location === undefined || rootUriString === undefined) {
-      return;
-    }
-    const segments = sessionLocationSegments(location.relativePath);
-    if (segments === undefined) return;
-    const setting = this.settings().find((candidate) => sourceIdFor(candidate) === node.entity.sourceId);
-    if (setting === undefined) {
-      return;
-    }
-    try {
-      const currentFingerprint = await this.providerFor(setting).probe(signal);
-      if (!currentIntent()) return;
-      if (currentFingerprint !== store.getFingerprint(node.entity.sourceId)) {
-        if (!getSessionCatalogStrategy(setting.provider).allowsStaleLocation(location)) {
-          return;
-        }
-        store.markUpdateAvailable(node.entity.sourceId, true);
-        this.#changed.fire({ reason: 'catalog-hint' });
-      }
-    } catch {
-      if (!currentIntent()) return;
-      return;
-    }
-    const canonicalUri = await resolveSessionLocation(rootUriString, setting.provider, location.relativePath, segments, currentIntent);
-    if (canonicalUri === undefined || !currentIntent()
-      || !this.settings().some((current) => sourceIdFor(current) === node.entity.sourceId)
-      || store.getLocation({ sourceId: node.entity.sourceId, generation: node.entity.generation, nativeId: node.entity.nativeId }) === undefined) return;
-    const intent: RevealIntent = {
-      ...(presentation === undefined ? {} : { presentation }),
-      sourceId: node.entity.sourceId,
-      catalogGeneration: node.entity.generation,
-      nativeId: node.entity.nativeId,
-      anchorOrdinal: location.rowOrdinal,
-    };
-    if (openValidatedTarget !== undefined) {
-      const isAuthorized = (): boolean => !this.#disposed && this.isEnabled() && additionalGrant?.() !== false
-        && this.settings().some((current) => sourceIdFor(current) === node.entity.sourceId);
-      const catalogCurrent = (): boolean => store.getLocation({ sourceId: node.entity.sourceId,
-        generation: node.entity.generation, nativeId: node.entity.nativeId }) !== undefined;
-      const isCurrentAndAuthorized = (): boolean => currentIntent() && isAuthorized() && catalogCurrent();
-      let transferred = false;
-      const transferSelection = () => {
-        if (transferred || !isCurrentAndAuthorized()) return undefined;
-        transferred = true;
-        let alive = true;
-        return { isCurrentAndAuthorized: () => alive && sequence === this.#revealSequence && isAuthorized() && catalogCurrent(), dispose: () => { alive = false; } };
-      };
-      if (!isCurrentAndAuthorized()) return;
-      try {
-        const result = await openValidatedTarget({ uri: canonicalUri, intent, signal, isAuthorized, isCurrentAndAuthorized,
-          transferSelection });
-        return isCurrentAndAuthorized() ? result : undefined;
-      } catch {
-        return;
-      }
-    }
-    const ticket = this.#revealRegistry.set(canonicalUri.toString(), intent, () => currentIntent()
-      && this.settings().some((current) => sourceIdFor(current) === node.entity.sourceId)
-      && store.getLocation({ sourceId: node.entity.sourceId, generation: node.entity.generation, nativeId: node.entity.nativeId }) !== undefined);
-    try {
-      // The selection now belongs to the target editor handoff. Opening it may
-      // deactivate the originating panel; catalog/source checks still apply.
-      dispatched = true;
-      await vscode.commands.executeCommand('vscode.openWith', canonicalUri, 'jsonlView.editor');
-    } catch {
-      ticket.clear();
-    }
-    if (!ticket.taken) ticket.clear();
-    const result = await ticket.result;
-    if (!currentIntent()) return result;
-    return result;
+    return this.#sessionReveal.reveal(node.entity, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
   }
 
-  /** Resolve a current, authorized session identity to a contained local file. */
-  private async entityUri(entity: NavigatorEntity): Promise<vscode.Uri | undefined> {
-    if (this.#disposed || !this.isEnabled()) return undefined;
-    const store = await this.ensureStore();
-    const current = store.getEntity(entity.sourceId, entity.nativeId);
-    if (current?.generation !== entity.generation || current.provider !== entity.provider
-      || !this.settings().some(setting => sourceIdFor(setting) === entity.sourceId)) return undefined;
-    const location = store.getLocation({ sourceId: entity.sourceId, generation: entity.generation, nativeId: entity.nativeId });
-    const rootUriString = store.getSourceRoot(entity.sourceId);
-    if (location === undefined || rootUriString === undefined) return undefined;
-    const segments = sessionLocationSegments(location.relativePath);
-    if (segments === undefined) return undefined;
-    return resolveSessionLocation(rootUriString, entity.provider, location.relativePath, segments,
-      undefined, () => store.getEntity(entity.sourceId, entity.nativeId)?.generation === entity.generation);
+    return this.#sessionReveal.reveal(node.entity, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
   }
 
   public dispose(): void {
