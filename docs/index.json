@@ -963,8 +963,8 @@
       "revisit": "when a second wire consumer needs a new direction or protocol version",
       "rollback": "remove the new registry exports and result message cases before consumer rollback",
       "summary": "ADR-049: Shared Protocol Wire Registry",
-      "bytes": 9767,
-      "sha256": "127b3ff3f2b6ca49f474e0b37babc4b32c091f14002d32b5413b082d11969c27"
+      "bytes": 9131,
+      "sha256": "3bd178005ae05a31d2fc458702580fd4fd82614d1ded14263c463836f964ceac"
     },
     {
       "id": "050-navigator-catalog-metadata-plane",

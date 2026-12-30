@@ -165,17 +165,6 @@ and receiver requirements together; do not restore `requestId === ''` as a
 message-kind discriminator. Intake rollback similarly changes both generated
 Webview producers and host guards together.
 
-## Query scan budget ownership
-
-Query scan budgets share one pure limits and validation module across the
-Webview, Host, application readers, engine, and standalone MCP package. The
-implementation lives in the MCP package contract tree so its standalone build
-can emit it, with a facade at `src/shared/scan-budget.ts`. Wire byte budgets
-use decimal strings. Application and engine calls also accept bigint.
-Each adapter owns its error reporting and supplies its clock for deadline
-horizon checks. Omitted and partial budgets retain their existing meaning.
-Revert this consolidation together across the consumers if rollback is needed.
-
 ## Revisit trigger
 
 Revisit when a second wire consumer needs a new direction, when a source or
