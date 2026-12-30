@@ -252,6 +252,11 @@ You can also open the VS Code Extensions view and search for **JsonlView Data
 Studio**. The extension declares VS Code `^1.136.0` and requires file-backed
 random access. Virtual workspaces are not supported.
 
+If activation reports a conflicting extension, find it by the extension ID in
+the notice. Disable or uninstall the build you do not intend to use, then reload
+the window. The registry builds share the custom editor ID `jsonlView.editor`
+and several commands and settings.
+
 ## A Real Use Path
 
 1. Open a .jsonl or .ndjson file in VS Code. Use **Open With** when another
