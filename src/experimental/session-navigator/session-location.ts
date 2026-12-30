@@ -33,7 +33,9 @@ export async function resolveSessionLocation(
   const rootIsFile = await isRegularFile(root.fsPath);
   if (revealCurrent?.() === false) return undefined;
   if (rootIsFile && basename(root.fsPath) !== path) return undefined;
-  if (rootIsFile && revealCurrent === undefined) return root;
+  if (rootIsFile && revealCurrent === undefined) {
+    return directoryCurrent?.() === false ? undefined : root;
+  }
   const target = rootIsFile ? root : vscode.Uri.joinPath(root, ...segments);
   const [canonicalRoot, canonicalTarget] = await Promise.all([
     realpath(root.fsPath).catch(() => undefined),
