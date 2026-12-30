@@ -1,4 +1,4 @@
-import * as vscode from 'vscode';
+import type * as vscode from 'vscode';
 import { getSessionCatalogStrategy } from './session-catalog-strategy';
 import { resolveSessionLocation, sessionLocationSegments } from './session-location';
 import { sourceIdFor } from './source-config';
@@ -16,7 +16,8 @@ export interface ValidatedSessionOpenTarget {
   readonly transferSelection: () => { isCurrentAndAuthorized: () => boolean; dispose: () => void } | undefined;
 }
 
-export type SessionNavigatorValidatedTargetOpener = (target: ValidatedSessionOpenTarget) => Promise<RevealOpenResult>;
+export type SessionNavigatorValidatedTargetOpener = (target: ValidatedSessionOpenTarget) =>
+  Promise<Extract<RevealOpenResult, { readonly kind: 'session-reveal' }> | undefined>;
 
 export interface SessionRevealDependencies {
   readonly ensureStore: () => Promise<SessionCatalogPort>;
@@ -27,7 +28,7 @@ export interface SessionRevealDependencies {
   readonly currentSequence: () => number;
   readonly revealRegistry: RevealIntentRegistry;
   readonly onCatalogHint: (change: StudioSessionsChange) => void;
-  readonly openWithEditor: (uri: vscode.Uri) => Promise<unknown>;
+  readonly openWithEditor: (uri: vscode.Uri) => Thenable<unknown>;
 }
 
 export class SessionRevealService {

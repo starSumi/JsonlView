@@ -19,7 +19,7 @@ import { isContainedFile, isRegularFile } from './session-location';
 import { isSessionSourceChangedError } from './provider-errors';
 import { rejectSourceAccess, SourcePreviewService, validateLocalSourceUri } from './source-intake';
 import { type SessionPreview, SessionPreviews } from './session-previews';
-import { DEFAULT_SESSION_NAVIGATOR_BUDGET, type AuthorizedSourceSetting, type CatalogPageCommit, type CatalogPageLoadResult, type OnCatalogPageCommitted, type NavigatorEntity, type NavigatorSourceSummary, type RevealIntent, type SessionNavigatorProvider, type SessionNavigatorSortKey } from './types';
+import { DEFAULT_SESSION_NAVIGATOR_BUDGET, type AuthorizedSourceSetting, type CatalogPageCommit, type CatalogPageLoadResult, type OnCatalogPageCommitted, type NavigatorEntity, type NavigatorSourceSummary, type SessionNavigatorProvider, type SessionNavigatorSortKey } from './types';
 import type { NavigatorBridgeResultV1 } from '@shared/protocol/navigator-bridge';
 import { createIntakeStatusReply, hasJsonlExtension, type IntakeStatusReply, type SourceDropMessage } from '@shared/contracts/intake';
 import { checkStudioImportText } from '@shared/contracts/studio-import-text';
@@ -1232,9 +1232,6 @@ export class SessionNavigatorService implements vscode.Disposable {
     openValidatedTarget?: SessionNavigatorValidatedTargetOpener): Promise<RevealOpenResult | undefined> {
     this.#acceptedOpenArrival = ++this.#openArrival;
     const sequence = ++this.#revealSequence;
-    return this.#sessionReveal.reveal(node.entity, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
-  }
-
     return this.#sessionReveal.reveal(node.entity, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
   }
 
