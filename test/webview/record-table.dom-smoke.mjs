@@ -207,8 +207,12 @@ try {
     return { index:row.getAttribute('aria-rowindex'), top:row.getBoundingClientRect().top }; })()`);
   assert.equal(variableFarRow.index, '702');
   assert.ok(Number.isFinite(variableFarRow.top));
+  const selectionsBeforeConversationClick = await evaluate('window.receipt.selected.length');
   await click(`document.querySelector('[data-row-ordinal="700"] [role="gridcell"]')`);
-  await until(() => evaluate('window.receipt.selected.at(-1) === "700"'));
+  const conversationSelection = await until(() => evaluate(
+    `window.receipt.selected.length > ${selectionsBeforeConversationClick} && window.receipt.selected.at(-1)`,
+  ));
+  assert.equal(conversationSelection, '700');
 
   await evaluate('window.fixture.startFollowing()');
   await until(() => evaluate('window.receipt.mode.followMode === true'));
@@ -228,14 +232,19 @@ try {
       .filter((path) => path.replaceAll('\\', '/').startsWith('src/'))
       .map((path) => path.replaceAll('\\', '/')),
     'test/webview/record-table.dom-smoke.mjs',
+    'pnpm-lock.yaml',
   ])].sort();
   const sourceManifest = await Promise.all(sourcePaths.map(async (path) => ({
     path,
     sha256: createHash('sha256').update(await readFile(join(product, path))).digest('hex'),
   })));
   const sourceManifestSha256 = createHash('sha256').update(JSON.stringify(sourceManifest)).digest('hex');
-  const receipt = { productRevision, sourceManifestSha256, sourceManifest, initial, farRow, hiddenCycle,
-    variableHeights, variableFarRow, followToTail, selectedOrdinal: '700', browser: await client.send('Browser.getVersion'),
+  const fixtureArtifacts = await Promise.all(['fixture.js', 'fixture.css'].map(async (path) => ({
+    path,
+    sha256: createHash('sha256').update(await readFile(join(output, path))).digest('hex'),
+  })));
+  const receipt = { productRevision, sourceManifestSha256, sourceManifest, fixtureArtifacts, initial, farRow, hiddenCycle,
+    variableHeights, variableFarRow, followToTail, selectedOrdinal: conversationSelection, browser: await client.send('Browser.getVersion'),
     scope: 'real React DOM mount with @tanstack/react-virtual; synthetic rows; not a VS Code host acceptance' };
   await writeFile(join(output, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
   console.log(JSON.stringify(receipt));
