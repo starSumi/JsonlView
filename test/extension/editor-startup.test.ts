@@ -180,7 +180,7 @@ describe('native document activation through the provider and READY lifecycle', 
     expect(activations(a).map(message => message.payload.revision)).toEqual([1]);
     expect(activations(b).map(message => message.payload.revision)).toEqual([1]);
     expect(await a.provider.openEmbeddedSessionsFromNavigator()).toBe('opened');
-    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS' }));
+    expect(b.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS', delivery: 'broadcast' }));
     expect(a.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS' }));
     const groupA = () => { activeTabState.column = 1; select(tabA); };
     const panelsA = () => { b.changeState(false, true); a.changeState(true, true); };
@@ -188,7 +188,7 @@ describe('native document activation through the provider and READY lifecycle', 
     expect(activations(a).map(message => message.payload.revision)).toEqual([1]);
     expect(activations(b).map(message => message.payload.revision)).toEqual([1]);
     expect(await a.provider.openStudioDrawer('mcp')).toBe('opened');
-    expect(a.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_STUDIO_MCP' }));
+    expect(a.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_STUDIO_MCP', delivery: 'broadcast' }));
     expect(b.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_STUDIO_MCP' }));
     a.dispose(); b.dispose();
   });
@@ -462,7 +462,9 @@ describe('panel-local GET_ROWS output correlation', () => {
     activeTabState.tab = { input: new vscode.TabInputCustom(fixture.document.uri as vscode.Uri, 'jsonlView.editor') };
     expect(await fixture.provider.openStudioDrawer('mcp')).toBe('opened');
     const client = new VsCodeMessageClient({ postMessage() {} }, fixture.snapshot);
-    expect(client.accept(fixture.postMessage.mock.lastCall?.[0])).toMatchObject({ type: 'OPEN_STUDIO_MCP', payload: { version: 1 } });
+    expect(client.accept(fixture.postMessage.mock.lastCall?.[0])).toMatchObject({
+      type: 'OPEN_STUDIO_MCP', delivery: 'broadcast', payload: { version: 1 },
+    });
     fixture.postMessage.mockResolvedValueOnce(false);
     expect(await fixture.provider.openStudioDrawer('mcp')).toBe('delivery-failed');
     fixture.dispose(); expect(await fixture.provider.openStudioDrawer('mcp')).toBe('no-active-editor');
@@ -481,7 +483,7 @@ describe('panel-local GET_ROWS output correlation', () => {
     expect(await route.call(fixture.provider)).toBe('no-active-editor');
     activeTabState.tab = { input: new vscode.TabInputCustom(fixture.document.uri as vscode.Uri, 'jsonlView.editor') };
     expect(await route.call(fixture.provider)).toBe('opened');
-    expect(fixture.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS' }));
+    expect(fixture.postMessage).toHaveBeenCalledWith(expect.objectContaining({ type: 'OPEN_EMBEDDED_SESSIONS', delivery: 'broadcast' }));
     fixture.postMessage.mockResolvedValueOnce(false);
     expect(await route.call(fixture.provider)).toBe('delivery-failed');
     fixture.dispose();

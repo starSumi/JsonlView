@@ -776,7 +776,7 @@ export class DocumentController {
     if (this.disposed || !isCurrent()) return Promise.resolve(false);
     const identity = captureSnapshotIdentity(this.session.getSummary().snapshot);
     const type = drawer === 'mcp' ? 'OPEN_STUDIO_MCP' : 'OPEN_EMBEDDED_SESSIONS';
-    return this.postIfCurrent({ requestId: '' }, identity, type, { version: 1 }, 'broadcast');
+    return this.broadcastIfCurrent(identity, type, { version: 1 });
   }
 
   /** Same target panel and document identity as the following physical reveal. */
