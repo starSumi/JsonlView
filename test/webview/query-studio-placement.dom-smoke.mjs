@@ -103,6 +103,9 @@ await writeFile(join(output, 'index.html'), `<!doctype html><html><head><meta ch
     setTimeout(()=>window.hostReply?.(message),0);}};</script><script src="fixture.js"></script></body></html>`);
 
 const profile = await mkdtemp(join(tmpdir(), 'jsonlview-query-placement-browser-'));
+if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-query-placement-browser-`)) {
+  throw new Error('Unexpected browser profile path');
+}
 const browser = spawn(browserPath, ['--headless=new', '--no-first-run', '--no-default-browser-check',
   '--remote-debugging-port=0', '--remote-debugging-address=127.0.0.1', `--user-data-dir=${profile}`, 'about:blank'],
 { windowsHide: true, stdio: 'ignore' });
@@ -141,7 +144,7 @@ const queryCanvas = '#studio-workspace-panel-query';
 const fits = () => evaluate(`(() => {const q=document.querySelector('#query-studio').getBoundingClientRect();
   const c=document.querySelector('${queryCanvas}').getBoundingClientRect();return q.left>=c.left-1 && q.top>=c.top-1
     && q.right<=c.right+1 && q.bottom<=c.bottom+1 && q.width>0 && q.height>0;})()`);
-const escape = (isComposing = false) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
+const pressEscape = (isComposing = false) => evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown',
   {key:'Escape',bubbles:true,cancelable:true,isComposing:${isComposing}}))`);
 try {
   const activePort = await until(async () => (await readFile(join(profile, 'DevToolsActivePort'), 'utf8')).split('\n')[0]);
@@ -252,7 +255,7 @@ try {
   record('focused heading supports arrow-key movement', await evaluate(`Math.abs(document.querySelector('#query-studio').getBoundingClientRect().x-${beforeKey - 16})<1`));
   await screenshot('query-floating-pending-1440.png');
   await evaluate(`document.querySelector('#query-studio #studio-query-text').focus()`);
-  await escape();
+  await pressEscape();
   await until(() => evaluate(`Boolean(document.querySelector('#query-studio [aria-label="Run query"]'))`));
   record('pending Escape keeps the panel open and cancels its exact request', await fits() && await cancelCount() === 1 && await evaluate(`(() => {
     const rows=window.receipt.sent.filter(m=>m.type==='GET_ROWS').at(-1);const cancel=window.receipt.sent.filter(m=>m.type==='CANCEL').at(-1);
@@ -276,9 +279,9 @@ try {
   await click(queryTrigger);
   await until(fits);
   await evaluate(`document.querySelector('#query-studio #studio-query-text').focus()`);
-  await escape(true);
+  await pressEscape(true);
   record('composing Escape leaves the panel open', await fits());
-  await escape();
+  await pressEscape();
   await until(() => evaluate(`document.querySelector('${queryCanvas}').hidden`));
   record('idle Escape closes Query and moves focus outside the hidden workspace', await evaluate(
     `!document.querySelector('${queryCanvas}').contains(document.activeElement)`));
@@ -344,10 +347,10 @@ try {
   record('reopening retains attached draft and pending request', await evaluate(`
     document.activeElement===window.attachedInput&&window.attachedInput.value==='attached only'`)
     && (await attachedRequests('GET_ROWS')).length === submitted.length && (await attachedRequests('CANCEL')).length === 0);
-  await escape();
+  await pressEscape();
   await until(async () => (await attachedRequests('CANCEL')).some(request => request.payload.targetRequestId === submitted.at(-1).requestId));
   await until(() => evaluate(`Boolean(document.querySelector('${queryCanvas} [aria-label="Run query"]'))`));
-  await escape();
+  await pressEscape();
   record('idle Escape closes attached Query with visible workspace focus', await evaluate(`
     document.querySelector('${queryCanvas}').hidden&&document.activeElement.id==='studio-workspace-tab-document'`));
   record('both mounted readers have distinct view and Inspector IDs with local ARIA targets', await evaluate(`(() => {
@@ -390,6 +393,5 @@ try {
   if (client) { await client.send('Browser.close').catch(() => {}); client.close(); }
   if (browser.exitCode === null) await Promise.race([new Promise((done) => browser.once('exit', done)), new Promise((done) => setTimeout(done, 3000))]);
   if (browser.exitCode === null) browser.kill();
-  if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-query-placement-browser-`)) throw new Error('Unexpected browser profile path');
   await rm(profile, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 }
