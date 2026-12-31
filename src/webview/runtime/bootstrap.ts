@@ -1,6 +1,7 @@
 import { EXECUTION_IDENTITY, isRuntimeExecutionIdentity, UNKNOWN_RUNTIME_IDENTITY } from '@shared/execution-identity';
 import type { LegacyDocumentBootstrap } from './types';
 import { readWaterfallPreferenceBootstrap } from '@shared/contracts/waterfall-preference';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 
 export function readLegacyDocumentBootstrap(
   dataset: Readonly<Record<string, string | undefined>>,
@@ -13,7 +14,8 @@ export function readLegacyDocumentBootstrap(
       generation: dataset.generation ?? 'bootstrap',
       ...(parsedEpoch !== undefined && Number.isSafeInteger(parsedEpoch) && parsedEpoch >= 0 ? { epoch: parsedEpoch } : {}),
     }),
-    pageSize: Number.isSafeInteger(configuredPageSize) ? Math.min(500, Math.max(20, configuredPageSize)) : 100,
+    pageSize: Number.isSafeInteger(configuredPageSize)
+      ? Math.min(RECORD_PAGE_LIMITS.maxRowsPerPage, Math.max(20, configuredPageSize)) : 100,
     rowOrder: dataset.rowOrder === 'desc' ? 'desc' : 'asc',
     startupId: dataset.startupId ?? '',
     waterfallPreference: readWaterfallPreferenceBootstrap(dataset.waterfallPreference),

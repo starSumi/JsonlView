@@ -712,33 +712,24 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     if (!readerActive || !state.page || state.pending.rows || revealController.pending || queuedReveal !== undefined || !state.summary
       || !canReadSnapshot(state.invalidationReason)
       || state.summary.snapshot.generation !== clientRef.current.session.generation) return;
-    const selected = selectedRecordColumns(state.columns, state.schema, state.columnVisibility);
-    if (!selected?.some((column) => state.columnVisibility[column.id] === true
-      && !state.columns.some((current) => current.id === column.id))) return;
-    const viewport = queryController.currentViewportOptions();
-    requestRows({ ...viewport, columns: selected }, { preserveOnRebuild: true });
-  }, [readerActive, requestRows, queuedReveal, revealController.pending, state.columnVisibility, state.columns, state.invalidationReason,
-    state.page, state.pending.rows, state.schema, state.summary, queryController.currentViewportOptions]);
-
-  useEffect(() => {
-    if (!readerActive || !state.page || state.pending.rows || revealController.pending || queuedReveal !== undefined || !state.summary
-      || !canReadSnapshot(state.invalidationReason)
-      || state.summary.snapshot.generation !== clientRef.current.session.generation) return;
     const required = rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary.profileId, datasetTable.enabled);
     const available = state.page.projection ?? legacyRowProjectionPlan(
       state.pageProjectionProfileId ?? state.summary.profileId,
     );
-    if (rowProjectionPlanCovers(available, required) && !acceptedRowsNeedProfileRefresh(state)) {
-      projectionRefreshAttemptRef.current = '';
+    const intent = rowProjectionPlanCovers(available, required) && !acceptedRowsNeedProfileRefresh(state)
+      ? '' : projectionIntentKey(state, required);
+    const refreshProjection = intent !== '' && projectionRefreshAttemptRef.current !== intent;
+    projectionRefreshAttemptRef.current = intent;
+    if (refreshProjection) {
+      // The viewport query already requests the selected columns with the new projection.
+      requestRows(queryController.currentViewportOptions(), { preserveOnRebuild: true });
       return;
     }
-    const intent = projectionIntentKey(state, required);
-    if (projectionRefreshAttemptRef.current === intent) return;
-    projectionRefreshAttemptRef.current = intent;
-    requestRows(queryController.currentViewportOptions(), { preserveOnRebuild: true });
-  }, [datasetTable.enabled, readerActive, requestRows, queuedReveal, revealController.pending, state.activeTab, state.displayMode, state.filters, state.invalidationReason,
-    state.page, state.pageProjectionProfileId, state.pending.rows, state.query, state.rowTypes, state.sort, state.summary,
-    queryController.currentViewportOptions, state]);
+    const selected = selectedRecordColumns(state.columns, state.schema, state.columnVisibility);
+    if (!selected?.some((column) => state.columnVisibility[column.id] === true
+      && !state.columns.some((current) => current.id === column.id))) return;
+    requestRows({ ...queryController.currentViewportOptions(), columns: selected }, { preserveOnRebuild: true });
+  }, [datasetTable.enabled, readerActive, requestRows, queuedReveal, revealController.pending, queryController, state]);
 
   useEffect(() => {
     if (!readerActive) return;

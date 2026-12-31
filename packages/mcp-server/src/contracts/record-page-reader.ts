@@ -8,12 +8,13 @@ import type {
 } from './types.js';
 import { isRowProjectionPlan } from '../shared-row-projection.js';
 import { SCAN_LIMITS, validateScanBudget } from './scan-budget.js';
+import { RECORD_PAGE_LIMITS } from './record-page-limits.js';
 
-export const RECORD_PAGE_MAX_LIMIT = 500;
+export const RECORD_PAGE_MAX_LIMIT = RECORD_PAGE_LIMITS.maxRowsPerPage;
 export const RECORD_PAGE_MAX_SORT_WINDOW = SCAN_LIMITS.maxSortWindow;
 export const RECORD_PAGE_MAX_SCAN_RECORDS = SCAN_LIMITS.hardRecords;
 export const RECORD_PAGE_MAX_SCAN_BYTES = SCAN_LIMITS.hardBytes;
-export const RECORD_PAGE_MAX_RESULT_BYTES = 512n * 1024n * 1024n;
+export const RECORD_PAGE_MAX_RESULT_BYTES = RECORD_PAGE_LIMITS.maxReturnedBytes;
 export const RECORD_PAGE_MAX_SCAN_AHEAD_MS = SCAN_LIMITS.hardMilliseconds;
 
 export type RecordPageQueueBlocker =

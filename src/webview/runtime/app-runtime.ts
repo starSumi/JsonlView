@@ -4,6 +4,7 @@ import type { StartupStage } from '@shared/contracts/errors';
 import type { ExtensionMessage } from '@shared/types';
 import { createStartupStageReceipt } from '@webview/startup-handshake';
 import { readWaterfallPreferenceBootstrap, type WaterfallPreferenceSnapshot } from '@shared/contracts/waterfall-preference';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 
 export interface AppRuntime {
   readonly api: { getState(): PersistedWorkspaceState | undefined; setState(state: PersistedWorkspaceState): unknown; postMessage(message: unknown): void };
@@ -55,7 +56,8 @@ export function nativeAppRuntime(): AppRuntime {
     session: { documentId: document.body.dataset.documentId ?? document.body.dataset.uri ?? 'jsonl-view-bootstrap',
       generation: document.body.dataset.generation ?? 'bootstrap',
       ...(document.body.dataset.epoch !== undefined && Number.isSafeInteger(epoch) && epoch >= 0 ? { epoch } : {}) },
-    startupId: document.body.dataset.startupId ?? '', pageSize: Number.isSafeInteger(configuredPageSize) ? Math.min(500, Math.max(20, configuredPageSize)) : 100,
+    startupId: document.body.dataset.startupId ?? '', pageSize: Number.isSafeInteger(configuredPageSize)
+      ? Math.min(RECORD_PAGE_LIMITS.maxRowsPerPage, Math.max(20, configuredPageSize)) : 100,
     subscribe: listener => { window.addEventListener('message', listener); return () => window.removeEventListener('message', listener); },
   };
 }

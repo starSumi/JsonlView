@@ -40,6 +40,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   adapter composes existing trust, source grants, dialogs and document lifetime;
   material metadata never grants source access. Embedded Sessions reuse the
   Navigator's catalog, refresh flights and polling owner.
+  experimental/session-navigator/source-authorization-transactions.ts owns
+  serialized source authorization and removal publication, compensation, and
+  metadata-only admission. SessionNavigatorService retains discovery and
+  refresh orchestration.
   views/sessions-workbench-provider.ts owns the singleton Studio panel,
   consumer and selected-target handoff; views/studio-reader-attachments.ts owns
   at most one active real-URI reader and one supersedable pending open. Reuse
@@ -60,6 +64,14 @@ summaries, timelines, and session catalog rows are disposable projections.
   and wire-contract implementation shared by the private CLI/library and the
   extension sidecar. Keep product source authorization/query adapters in the
   extension and standalone explicit-file grants in the package runtime.
+  contracts/record-page-limits.ts owns the shared row-count and returned-byte
+  ceilings; src/shared/record-page-limits.ts is its product-side facade. Keep
+  scan-consumption byte budgets separate from returned-page bytes.
+  contracts/scan-budget.ts owns the pure next-record scan-byte admission check;
+  src/shared/scan-budget.ts remains its product-side facade.
+  contracts/record-page-reader.ts owns shared page request validation and
+  errors. The application port re-exports those contracts and keeps the
+  product RowPage response type.
   Stdio servers expose a bundled query guide through resources/list and
   resources/read. Guide reads never consult registered source paths or grants;
   advertised tool schemas own the accepted tool arguments.
@@ -74,9 +86,13 @@ summaries, timelines, and session catalog rows are disposable projections.
   query execution. It never writes the source file.
 - src/profiles/ owns additive Agent and dataset semantics. Profiles preserve
   unknown records and expose evidence paths for derived fields; bounded dataset
-  adapters keep JSONL physical rows and raw values authoritative. Keep producer
-  schema recognition separate from bounded semantic projection within this
-  owner, and preserve unknown or malformed records for generic inspection.
+  adapters keep JSONL physical rows and raw values authoritative. The matching
+  dataset-adapter and shape-discovery implementations under
+  packages/mcp-server/src/profiles/ are canonical; product modules re-export
+  that implementation so both entry paths share one owner. Provider-specific
+  profile behavior remains in src/profiles/. Keep producer schema recognition
+  separate from bounded semantic projection within this owner, and preserve
+  unknown or malformed records for generic inspection.
   The explicit-only `dataset@1` profile uses neutral `other` projections with
   bounded summaries with evidence at the record root and inferred columns. Arbitrary
   role/model/tool fields never become Agent identities under that profile.

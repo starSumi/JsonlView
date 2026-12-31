@@ -2,15 +2,16 @@
 
 ## Unreleased
 
-- Export raw data from the visible session reader and restore MCP Operations in
-  attached readers.
 - Reload the Agent Sessions list from the Sessions workbench overview.
 - Restore the native document when its editor is selected again, and finish
   refreshing the Sessions list even when a session is opening.
 - Keep attached sessions independent in split editors. Route export, Query
-  Studio, and MCP operations to the session shown in the active split.
+  Studio, and MCP Operations to the session shown in the active split.
+- Share the dataset adapter and shape discovery implementation across product and MCP imports.
 - Apply the same scan ceilings to physical, ordinal, and sorted row queries
   and problem scans. Require decimal strings for Webview scan byte limits.
+- Share row-page limits and scan-byte checks, and centralize source
+  authorization transactions.
 - Pin vulnerable transitive dependencies to patched versions in the workspace lockfile.
 - Deliver commissioned GitHub Release archives from an earlier main commit
   without rebuilding them. Keep maintainer environment approval and allow

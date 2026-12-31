@@ -3613,6 +3613,42 @@ describe('App column presentation and projection boundary', () => {
     expect(props(DatasetInsights).summary).toMatchObject({ scope: 'visible-page', scenes: { qa: 20 } });
   });
 
+  it('refreshes missing columns and dataset scenes together for the current page', () => {
+    boot();
+    props(RecordQueryControls).onSearchChange('keep');
+    props(RecordQueryControls).onSearchSubmit();
+    commit();
+    deliver('ROWS', page([status, prompt]), last('GET_ROWS'));
+    props(ColumnChooser).onVisibilityChange(prompt, false);
+    commit();
+    props(RecordPager).onNext();
+    commit();
+    const next = last('GET_ROWS');
+    expect(next.payload.columns?.map((column) => column.id)).toEqual([status.id]);
+
+    props(ColumnChooser).onVisibilityChange(prompt, true);
+    commit();
+    chooseWorkspaceTab('Insights');
+    expect(last('GET_ROWS').requestId).toBe(next.requestId);
+    const before = rowRequests().length;
+    const messagesBeforeRefresh = sent.length;
+    deliver('ROWS', { ...page([status], 20), projection: { conversation: false, dataset: false } }, next);
+
+    expect(rowRequests()).toHaveLength(before + 1);
+    const refresh = last('GET_ROWS');
+    expect(refresh.payload).toMatchObject({
+      anchorOrdinal: '19', direction: 'forward', predicate: next.payload.predicate,
+      projection: { conversation: false, dataset: true },
+    });
+    expect(refresh.payload.columns?.map((column) => column.id)).toEqual([status.id, prompt.id]);
+    expect(sent.slice(messagesBeforeRefresh).some(request => request.type === 'CANCEL')).toBe(false);
+    deliver('ROWS', { ...page([status, prompt], 20), projection: refresh.payload.projection! }, refresh);
+    expect(rowRequests()).toHaveLength(before + 1);
+    chooseWorkspaceTab('Table');
+    expect(props(RecordPager).pageInput).toBe('2');
+    expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
+  });
+
   it('does not present missing dataset scenes as empty and retries only after a new view intent', () => {
     commit();
     deliver('OPENED', { ...summary, profileVersion: '1' }, last('READY'));

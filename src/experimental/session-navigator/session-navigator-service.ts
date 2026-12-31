@@ -26,8 +26,13 @@ import { checkStudioImportText } from '@shared/contracts/studio-import-text';
 import { runStudioIntake, type StudioIntakeCallbacks } from './studio-intake';
 import { EmbeddedSessions, type EmbeddedRefreshOutcome, type EmbeddedSessionsPort } from './embedded-sessions';
 import { STUDIO_SESSION_PROVIDERS, type StudioSessionAction, type StudioSessionProvider, type StudioSessionScope, type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionsChange, type StudioSessionsFailureReason } from '@shared/contracts/studio-sessions';
+import {
+  EXCLUDED_SOURCES_KEY,
+  SOURCES_SETTING,
+  SourceAuthorizationTransactions,
+  type DetectedCodexConsent,
+} from './source-authorization-transactions';
 
-const SOURCES_SETTING = 'sessionNavigator.sources';
 const ENABLED_SETTING = 'sessionNavigator.enabled';
 const SORT_SETTING = 'sessionNavigator.sort';
 const PROBE_INTERVAL_MS = 30_000;
@@ -38,7 +43,6 @@ interface InlinePreviewReceipt {
   completedAt?: number;
   previewId?: string;
 }
-const EXCLUDED_SOURCES_KEY = 'sessionNavigator.excludedDefaultSources';
 
 type SourceRefreshOutcome = 'accepted' | 'failed' | 'cancelled';
 type StudioPlatformActionOutcome = 'shown' | 'cancelled' | 'stale' | 'unavailable';
@@ -118,11 +122,6 @@ type SessionCatalogOpener = (path: string) => Promise<SessionCatalogPort>;
 const defaultCatalogOpener: SessionCatalogOpener = (path) => CatalogStore.open(path);
 export type ConfirmSplitRoot = (roots: { readonly rootUri: string; readonly stateRootUri: string; readonly replacesLegacy?: true }) => Promise<boolean>;
 
-interface DetectedCodexConsent {
-  readonly rootUri: string;
-  readonly previous: readonly AuthorizedSourceSetting[];
-}
-
 export class SessionNavigatorService implements vscode.Disposable {
   readonly #context: vscode.ExtensionContext;
   readonly #revealRegistry: RevealIntentRegistry;
@@ -134,6 +133,7 @@ export class SessionNavigatorService implements vscode.Disposable {
   readonly #intake: SourcePreviewService;
   readonly #collections: CollectionsMetadataService;
   readonly #previewRegistration: vscode.Disposable;
+  readonly #sourceAuthorization: SourceAuthorizationTransactions;
   #store: SessionCatalogPort | undefined;
   #openingStore: Promise<SessionCatalogPort> | undefined;
   #refreshing: Promise<ReadonlyMap<string, SourceRefreshOutcome>> | undefined;
@@ -160,15 +160,12 @@ export class SessionNavigatorService implements vscode.Disposable {
   #initialized = false;
   // A saved-file Collection action grants a source without starting background
   // work. Explicit Refresh (or a new extension session) admits these sources.
-  readonly #metadataOnlySourceIds = new Map<string, symbol>();
   readonly #pendingStudioSourceGrants = new Map<string, PendingStudioSourceGrant>();
   readonly #inlinePreviewOperations = new Map<string, InlinePreviewReceipt>();
   readonly #completedStudioSourceGrants = new Map<string, { readonly owner: string; readonly grantId: string; readonly providerId: StudioSessionProvider; readonly sourceId: string; readonly resumeIntakeId?: string; readonly context?: LocalStudioGrantContext }>();
   readonly #confirmingStudioSourceGrants = new Set<string>();
   readonly #studioIntakeOwners = new Map<string, string>();
   readonly #pendingStudioIntakes = new Map<string, PendingStudioIntake>();
-  #sourceMutationTail: Promise<unknown> = Promise.resolve();
-  #metadataOnlySourceSettings: readonly AuthorizedSourceSetting[] | undefined;
   readonly #embeddedBrowseFlows = new Map<string, EmbeddedBrowseFlow>();
   #deferredEmbeddedSourceSettingsChange = false;
   #deferredEmbeddedEnabledChange = false;
@@ -670,50 +667,7 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   private removeSourceById(sourceId: string, cancelled: () => boolean): Promise<boolean> {
-    return this.serializeSourceMutation(() => this.publishSourceRemoval(sourceId, cancelled));
-  }
-
-  private async publishSourceRemoval(sourceId: string, cancelled: () => boolean): Promise<boolean> {
-    if (this.#disposed || cancelled()) return false;
-    const publication = this.configurationMutation(SOURCES_SETTING);
-    const current = parseAuthorizedSources(vscode.workspace.getConfiguration('jsonlView').get<unknown>(SOURCES_SETTING, []));
-    const removed = this.registeredSettings().find((setting) => sourceIdFor(setting) === sourceId);
-    const sameDefault = removed === undefined ? undefined : discoverDefaultSources().find((setting) =>
-      sourceIdFor({ provider: setting.provider, rootUri: setting.rootUri }) === sourceIdFor({ provider: removed.provider, rootUri: removed.rootUri }),
-    );
-    this.#scanController?.abort();
-    this.invalidateSource(sourceId);
-    const excluded = this.#context.globalState.get<string[]>(EXCLUDED_SOURCES_KEY, []);
-    const nextExcluded = [...new Set([...excluded, sourceId, ...(sameDefault === undefined ? [] : [sourceIdFor(sameDefault)])])];
-    const restoreExclusions = async (): Promise<void> => {
-      const acquired = new Set(nextExcluded.filter(id => !excluded.includes(id)));
-      const effective = this.#context.globalState.get<string[]>(EXCLUDED_SOURCES_KEY, []);
-      const restored = effective.filter(id => !acquired.has(id));
-      if (restored.length !== effective.length) await this.#context.globalState.update(EXCLUDED_SOURCES_KEY, restored);
-    };
-    const next = current.filter((setting) => sourceIdFor(setting) !== sourceId);
-    const rollback = async (): Promise<void> => {
-      try {
-        if (publication.matches(next)) await publication.update(publication.previous);
-      } finally { await restoreExclusions(); }
-    };
-    try {
-      await this.#context.globalState.update(EXCLUDED_SOURCES_KEY, nextExcluded);
-      if (this.#disposed || cancelled() || !publication.current() || !sameSourceSettings(this.configuredSources(), current)) {
-        await restoreExclusions(); return false;
-      }
-      await publication.update(next);
-      if (this.#disposed || cancelled()) { await rollback(); return false; }
-      if (!publication.current() || this.configuredSources().some(setting => sourceIdFor(setting) === sourceId)) throw new Error('Source removal was not confirmed by the effective VS Code settings.');
-    } catch (error) {
-      await rollback();
-      throw error;
-    }
-    this.#store?.syncSources(this.registeredSettings());
-    this.#providers.delete(sourceId);
-    this.#sourceStatus.delete(sourceId);
-    this.#changed.fire(undefined);
-    return true;
+    return this.serializeSourceMutation(() => this.#sourceAuthorization.removeSource(sourceId, cancelled));
   }
 
   public setEmbeddedPanelState(viewId: string, active: boolean, visible: boolean): void {
@@ -795,6 +749,45 @@ export class SessionNavigatorService implements vscode.Disposable {
     this.previews = previews;
     this.catalogOpener = catalogOpener;
     this.#confirmSplitRoot = confirmSplitRoot;
+    this.#sourceAuthorization = new SourceAuthorizationTransactions({
+      context,
+      isDisposed: () => this.#disposed,
+      configuredSources: () => this.configuredSources(),
+      registeredSettings: () => this.registeredSettings(),
+      configurationMutation: (setting, target) => this.configurationMutation(setting, target),
+      sameSourceSettings,
+      sameConsentSourceSettings,
+      sameLocalPath,
+      validateSetting: async (setting, sourceKind) => {
+        const canonical = await recheckStudioSource(validateLocalSourceUri(setting.rootUri));
+        if (canonical.toString(true) !== setting.rootUri) throw new StudioSourceUnavailableError();
+        if (sourceKind !== undefined) {
+          const details = await recheckStudioSource(lstat(canonical.fsPath));
+          if (sourceKind === 'file' ? !details.isFile()
+            : sourceKind === 'folder' ? !details.isDirectory()
+              : !details.isFile() && !details.isDirectory()) throw new StudioSourceUnavailableError();
+        }
+        if (setting.stateRootUri !== undefined) {
+          const state = await recheckStudioSource(validateLocalSourceUri(setting.stateRootUri));
+          if (state.toString(true) !== setting.stateRootUri
+            || !(await recheckStudioSource(lstat(state.fsPath))).isDirectory()) throw new StudioSourceUnavailableError();
+        }
+      },
+      abortAndInvalidate: sourceId => {
+        this.#scanController?.abort();
+        this.invalidateSource(sourceId);
+      },
+      afterRemovalCommitted: sourceId => {
+        this.#store?.syncSources(this.registeredSettings());
+        this.#providers.delete(sourceId);
+        this.#sourceStatus.delete(sourceId);
+        this.#changed.fire(undefined);
+      },
+      registerSavedFileMetadata: () => this.registerSavedFileMetadata(),
+      fireChanged: () => this.#changed.fire(),
+      isEnabled: () => this.isEnabled(),
+      refresh: () => this.refresh(),
+    });
     const embeddedPort: EmbeddedSessionsPort = {
       isDisposed: () => this.#disposed,
       isEnabled: () => this.isEnabled(),
@@ -811,8 +804,7 @@ export class SessionNavigatorService implements vscode.Disposable {
           if (flow !== undefined && this.clearEmbeddedBrowseFlow(viewId, flow.token)) this.handleSessionVisibility(false);
           return 'unavailable';
         }
-        this.#metadataOnlySourceIds.delete(sourceId);
-        this.#metadataOnlySourceSettings = undefined;
+        this.#sourceAuthorization.admitMetadataOnly(sourceId);
         try { return await this.refreshSource(sourceId); }
         finally {
           if (flow?.sourceId === sourceId && this.clearEmbeddedBrowseFlow(viewId, flow.token)) {
@@ -879,7 +871,7 @@ export class SessionNavigatorService implements vscode.Disposable {
         const sourceSettingsChanged = event.affectsConfiguration('jsonlView.' + SOURCES_SETTING);
         const enabledChanged = event.affectsConfiguration('jsonlView.' + ENABLED_SETTING);
         if (this.#embeddedBrowseFlows.size > 0 && (sourceSettingsChanged || enabledChanged)) {
-          if (sourceSettingsChanged) this.#metadataOnlySourceSettings = undefined;
+          if (sourceSettingsChanged) this.#sourceAuthorization.noteSourceSettingsChanged();
           this.#deferredEmbeddedSourceSettingsChange ||= sourceSettingsChanged;
           this.#deferredEmbeddedEnabledChange ||= enabledChanged;
           this.#changed.fire();
@@ -896,9 +888,8 @@ export class SessionNavigatorService implements vscode.Disposable {
     if (this.#disposed || !this.isEnabled()) return;
     for (const setting of this.settings()) this.#pollingSources.add(sourceIdFor(setting));
     this.handleSessionVisibility(false);
-    if (includeMetadataOnlySources && this.#metadataOnlySourceIds.size > 0) {
-      this.#metadataOnlySourceIds.clear();
-      this.#metadataOnlySourceSettings = undefined;
+    if (includeMetadataOnlySources && this.#sourceAuthorization.metadataOnlySourceCount > 0) {
+      this.#sourceAuthorization.clearMetadataOnly();
       // The active pass may have captured its source list before onboarding.
       // Keep its callers waiting for a new pass that admits the saved file.
       if (this.#refreshing !== undefined) this.#refreshAgain = true;
@@ -1091,7 +1082,7 @@ export class SessionNavigatorService implements vscode.Disposable {
       for (const id of this.#providers.keys()) if (!activeSourceIds.has(id)) this.#providers.delete(id);
       for (const id of this.#transientEmptyScans.keys()) if (!activeSourceIds.has(id)) this.#transientEmptyScans.delete(id);
       for (const id of this.#observedFingerprints.keys()) if (!activeSourceIds.has(id)) this.#observedFingerprints.delete(id);
-      const scanSettings = settings.filter((setting) => !this.#metadataOnlySourceIds.has(sourceIdFor(setting))
+      const scanSettings = settings.filter((setting) => !this.#sourceAuthorization.isMetadataOnly(sourceIdFor(setting))
         && (onlySourceIds === undefined || onlySourceIds === null || onlySourceIds.has(sourceIdFor(setting))));
       for (const setting of scanSettings) this.#sourceStatus.set(sourceIdFor(setting), { phase: 'loading' });
       this.#changed.fire({ reason: 'catalog-refresh' });
@@ -1410,118 +1401,24 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   private authorizeSourceSetting(setting: AuthorizedSourceSetting, cancelled = () => false, refreshAfterAuthorization = true, metadataOnly = false): Promise<boolean> {
-    return this.authorizeSourceSettings([setting], cancelled, refreshAfterAuthorization, metadataOnly);
+    return this.serializeSourceMutation(() => this.#sourceAuthorization.authorizeSourceSetting(
+      setting, cancelled, refreshAfterAuthorization, metadataOnly,
+    ));
   }
 
   private serializeSourceMutation<T>(action: () => Promise<T>): Promise<T> {
-    const next = this.#sourceMutationTail.then(action);
-    this.#sourceMutationTail = next.catch(() => undefined);
-    return next;
+    return this.#sourceAuthorization.serialize(action);
   }
 
   private configuredCodexSourcesForRoot(rootUri: string, settings = this.configuredSources()): readonly AuthorizedSourceSetting[] {
-    const path = vscode.Uri.parse(rootUri).fsPath;
-    return settings.filter(setting => setting.provider === 'codex' && sameLocalPath(vscode.Uri.parse(setting.rootUri).fsPath, path));
+    return this.#sourceAuthorization.configuredCodexSourcesForRoot(rootUri, settings);
   }
 
   /** Validate every selection first, then publish one effective configuration write. */
   private authorizeSourceSettings(settings: readonly AuthorizedSourceSetting[], cancelled: () => boolean, refreshAfterAuthorization: boolean, metadataOnly: boolean, sourceKind?: PendingStudioSourceGrant['sourceKind'], consent?: DetectedCodexConsent, settingsTarget?: vscode.ConfigurationTarget): Promise<boolean> {
-    return this.serializeSourceMutation(() => this.publishSourceSettings(settings, cancelled, refreshAfterAuthorization, metadataOnly, sourceKind, consent, settingsTarget));
-  }
-
-  private async publishSourceSettings(settings: readonly AuthorizedSourceSetting[], cancelled: () => boolean, refreshAfterAuthorization: boolean, metadataOnly: boolean, sourceKind?: PendingStudioSourceGrant['sourceKind'], consent?: DetectedCodexConsent, settingsTarget?: vscode.ConfigurationTarget): Promise<boolean> {
-    const samePublicationSettings = consent === undefined ? sameSourceSettings : sameConsentSourceSettings;
-    const consentCurrent = () => consent === undefined || sameConsentSourceSettings(this.configuredCodexSourcesForRoot(consent.rootUri), consent.previous);
-    if (this.#disposed || cancelled() || !consentCurrent()) return false;
-    for (const setting of settings) {
-      const canonical = await recheckStudioSource(validateLocalSourceUri(setting.rootUri));
-      if (canonical.toString(true) !== setting.rootUri) throw new StudioSourceUnavailableError();
-      if (sourceKind !== undefined) {
-        const details = await recheckStudioSource(lstat(canonical.fsPath));
-        if (sourceKind === 'file' ? !details.isFile() : sourceKind === 'folder' ? !details.isDirectory() : !details.isFile() && !details.isDirectory()) throw new StudioSourceUnavailableError();
-      }
-      if (setting.stateRootUri !== undefined) {
-        const state = await recheckStudioSource(validateLocalSourceUri(setting.stateRootUri));
-        if (state.toString(true) !== setting.stateRootUri || !(await recheckStudioSource(lstat(state.fsPath))).isDirectory()) throw new StudioSourceUnavailableError();
-      }
-      if (this.#disposed || cancelled() || !consentCurrent()) return false;
-    }
-    const sourceIds = new Set(settings.map(sourceIdFor));
-    const publication = this.configurationMutation(SOURCES_SETTING, settingsTarget);
-    const current = this.configuredSources();
-    const removedLegacy = consent?.previous.filter(setting => setting.stateRootUri === undefined) ?? [];
-    const removedKeys = new Set(removedLegacy.map(consentSourceSettingKey));
-    const addedKeys = new Set(settings.filter(setting => !current.some(previous => consentSourceSettingKey(previous) === consentSourceSettingKey(setting))).map(consentSourceSettingKey));
-    const next = parseAuthorizedSources([...current.filter(setting => setting.stateRootUri !== undefined || !removedKeys.has(consentSourceSettingKey(setting))), ...settings]);
-    const previousMetadataOnlySettings = this.#metadataOnlySourceSettings;
-    const metadataOwner = Symbol('source authorization');
-    const restoreMetadataOnly = async (): Promise<void> => {
-      if (!metadataOnly) return;
-      const effective = this.configuredSources();
-      const effectiveIds = new Set(effective.map(sourceIdFor));
-      // A rejected compensating write may leave permission effective. Retain
-      // its suppression, but never recreate a marker retired by explicit refresh.
-      for (const id of sourceIds) if (this.#metadataOnlySourceIds.get(id) === metadataOwner && !effectiveIds.has(id)) this.#metadataOnlySourceIds.delete(id);
-      if (this.#metadataOnlySourceSettings === next) this.#metadataOnlySourceSettings = sameSourceSettings(effective, current) ? previousMetadataOnlySettings : effective;
-      if ([...sourceIds].some(id => effectiveIds.has(id))) {
-        // Failed/cancelled is the operation outcome; expose retained permission
-        // separately through the existing catalog, without reading source bytes.
-        try { await this.registerSavedFileMetadata(); } finally { this.#changed.fire(); }
-      }
-    };
-    if (![...sourceIds].every(id => next.some(setting => sourceIdFor(setting) === id))) throw new Error('Source authorization exceeded the configured source bound.');
-    const excluded = this.#context.globalState.get<string[]>(EXCLUDED_SOURCES_KEY, []);
-    const nextExcluded = excluded.filter(id => !sourceIds.has(id));
-    const removedExclusions = excluded.filter(id => sourceIds.has(id));
-    const rollbackExclusions = async (): Promise<void> => {
-      const effective = this.#context.globalState.get<string[]>(EXCLUDED_SOURCES_KEY, []);
-      const restored = [...effective, ...removedExclusions.filter(id => !effective.includes(id))];
-      if (restored.length !== effective.length) await this.#context.globalState.update(EXCLUDED_SOURCES_KEY, restored);
-    };
-    const rollbackSettings = async (): Promise<void> => {
-      // VS Code settings have no CAS API. Compensate our exact write once;
-      // otherwise merge only the removals owned by this disclosed replacement.
-      const effective = parseAuthorizedSources(publication.read());
-      if (publication.matches(next)) {
-        await publication.update(publication.previous);
-        if (consent !== undefined && removedLegacy.length > 0 && !sameConsentSourceSettings(this.configuredCodexSourcesForRoot(consent.rootUri, parseAuthorizedSources(publication.read())), this.configuredCodexSourcesForRoot(consent.rootUri, current))) throw new Error('Legacy Codex source restoration was not confirmed.');
-      } else if (consent !== undefined && removedLegacy.length > 0) {
-        // A same-root competitor is ambiguous; preserve it and fail the grant.
-        if (!sameConsentSourceSettings(this.configuredCodexSourcesForRoot(consent.rootUri, effective), this.configuredCodexSourcesForRoot(consent.rootUri, next))) throw new Error('Concurrent Codex settings prevent legacy source restoration.');
-        const restored = parseAuthorizedSources([...effective.filter(setting => !addedKeys.has(consentSourceSettingKey(setting))), ...removedLegacy]);
-        await publication.update(restored);
-        if (!sameConsentSourceSettings(this.configuredCodexSourcesForRoot(consent.rootUri, parseAuthorizedSources(publication.read())), this.configuredCodexSourcesForRoot(consent.rootUri, current))) throw new Error('Legacy Codex source restoration was not confirmed.');
-      }
-    };
-    await this.#context.globalState.update(EXCLUDED_SOURCES_KEY, nextExcluded);
-    if (this.#disposed || cancelled() || !publication.current() || !consentCurrent() || !samePublicationSettings(this.configuredSources(), current)) {
-      await rollbackExclusions();
-      return false;
-    }
-    if (metadataOnly) {
-      for (const id of sourceIds) if (!this.#metadataOnlySourceIds.has(id)) this.#metadataOnlySourceIds.set(id, metadataOwner);
-      this.#metadataOnlySourceSettings = next;
-    }
-    let committed = false;
-    try {
-      await publication.update(next);
-      const effective = this.configuredSources();
-      if (this.#disposed || cancelled()) return false;
-      if (!publication.current() || ![...next].every(setting => effective.some(candidate => sourceIdFor(candidate) === sourceIdFor(setting)))) throw new Error('Source authorization was not confirmed by the effective VS Code settings.');
-      if (consent !== undefined && !sameConsentSourceSettings(this.configuredCodexSourcesForRoot(consent.rootUri, effective), this.configuredCodexSourcesForRoot(consent.rootUri, next))) throw new Error('Codex source settings changed during confirmation.');
-      committed = true;
-    } finally {
-      if (!committed) {
-        try {
-          await rollbackSettings();
-        } finally {
-          try { await rollbackExclusions(); } finally { await restoreMetadataOnly(); }
-        }
-      }
-    }
-    this.#changed.fire();
-    if (refreshAfterAuthorization && this.isEnabled()) await this.refresh();
-    return true;
+    return this.serializeSourceMutation(() => this.#sourceAuthorization.authorizeSourceSettings(
+      settings, cancelled, refreshAfterAuthorization, metadataOnly, sourceKind, consent, settingsTarget,
+    ));
   }
 
   private handleSessionVisibility(visible: boolean): void {
@@ -1587,9 +1484,8 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   private handleSessionNavigatorConfigurationChange(sourceSettingsChanged: boolean, enabledChanged: boolean): void {
-    if (sourceSettingsChanged && !enabledChanged && this.#metadataOnlySourceSettings !== undefined
-      && sameSourceSettings(this.configuredSources(), this.#metadataOnlySourceSettings)) return;
-    if (sourceSettingsChanged) this.#metadataOnlySourceSettings = undefined;
+    if (sourceSettingsChanged && !enabledChanged && this.#sourceAuthorization.metadataOnlySettingsMatch(this.configuredSources())) return;
+    if (sourceSettingsChanged) this.#sourceAuthorization.noteSourceSettingsChanged();
     this.invalidateAllSources();
     if (sourceSettingsChanged || enabledChanged) {
       this.#scanController?.abort();
@@ -1729,7 +1625,7 @@ export class SessionNavigatorService implements vscode.Disposable {
         if (signal.aborted || !this.isSessionPollingEligible()) return;
         const sourceId = sourceIdFor(setting);
         if (!pollingSourceIds.has(sourceId)) continue;
-        if (this.#metadataOnlySourceIds.has(sourceId)) continue;
+        if (this.#sourceAuthorization.isMetadataOnly(sourceId)) continue;
         const provider = this.providerFor(setting);
         try {
           const fingerprint = await provider.probe(signal);
