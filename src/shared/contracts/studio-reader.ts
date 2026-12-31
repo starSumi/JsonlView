@@ -4,6 +4,7 @@ import { isStartupStageReceipt } from './errors';
 import type { HostExtensionMessage } from './envelope';
 import type { StudioSessionSelection } from './studio-sessions';
 import { isWaterfallPreferenceSnapshot, type WaterfallPreferenceSnapshot } from './waterfall-preference';
+import { RECORD_PAGE_LIMITS } from '../record-page-limits';
 
 export const STUDIO_READER_VERSION = 1 as const;
 export interface StudioReaderAddress {
@@ -73,7 +74,8 @@ export function isStudioReaderEnvelope(value: unknown): value is StudioReaderReq
     && typeof source.documentId === 'string' && source.documentId.length > 0 && source.documentId.length <= 256
     && typeof source.generation === 'string' && source.generation.length > 0 && source.generation.length <= 256
     && (source.epoch === undefined || (Number.isSafeInteger(source.epoch) && Number(source.epoch) >= 0))
-    && Number.isSafeInteger(source.pageSize) && Number(source.pageSize) >= 20 && Number(source.pageSize) <= 500
+    && Number.isSafeInteger(source.pageSize) && Number(source.pageSize) >= 20
+    && Number(source.pageSize) <= RECORD_PAGE_LIMITS.maxRowsPerPage
     && (source.waterfallPreference === undefined || isWaterfallPreferenceSnapshot(source.waterfallPreference))
     && Object.keys(source).every(key => ['uri', 'documentId', 'generation', 'epoch', 'pageSize', 'waterfallPreference'].includes(key));
 }

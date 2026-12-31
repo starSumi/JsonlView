@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { posix } from 'node:path';
 import type * as vscode from 'vscode';
 import type { SnapshotIdentity } from '@shared/types';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 import type { StudioNavigationBootstrap } from '@shared/contracts/studio-sessions';
 import {
   JSONLVIEW_DIAGNOSTIC_PROTOCOL_VERSION,
@@ -48,7 +49,7 @@ export function getWebviewHtml(
   data-runtime-identity="${escapeAttribute(JSON.stringify(runtimeIdentity))}"
   ${snapshot.epoch === undefined ? '' : `data-epoch="${String(snapshot.epoch)}"`}
   data-uri="${escapeAttribute(snapshot.uri)}"
-  data-page-size="${String(Math.min(500, Math.max(20, Math.trunc(pageSize))))}"
+  data-page-size="${String(Math.min(RECORD_PAGE_LIMITS.maxRowsPerPage, Math.max(20, Math.trunc(pageSize))))}"
   data-row-order="${rowOrder}"
   ${navigation === undefined ? '' : `data-session-navigation="${escapeAttribute(JSON.stringify(navigation))}"`}
 >

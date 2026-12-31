@@ -1190,6 +1190,14 @@ describe('JsonlFileEngine indexing and hydration', () => {
 });
 
 describe('JsonlFileEngine querying and pagination', () => {
+  it('accepts the maximum row page and rejects one row above it', async () => {
+    const { engine } = await fixture('{"id":1}\n');
+
+    const page = await engine.getRows({ limit: 500 });
+    expect(page.rows).toHaveLength(1);
+    await expect(engine.getRows({ limit: 501 })).rejects.toMatchObject({ code: 'INVALID_ARGUMENT' });
+  });
+
   it('evaluates typed predicates without coercion', () => {
     const value = { count: 5, label: 'Alpha', nested: { enabled: true }, empty: null };
     expect(evaluatePredicate({ op: 'compare', path: keyPath('count'), cmp: 'eq', value: 5 }, value)).toBe(true);

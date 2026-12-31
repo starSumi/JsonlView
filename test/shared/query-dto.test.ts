@@ -7,11 +7,21 @@ import {
   serializeQueryRequestDtoV1,
   serializeQuerySettlementDtoV1,
   QUERY_DTO_SCHEMA,
+  QUERY_DTO_LIMITS,
   type QueryRequestDtoV1,
 } from '../../src/shared/query-dto';
-import { isQueryRequestDtoV1 as isMcpQueryRequest } from '../../packages/mcp-server/src/contracts/query-dto.js';
-import { assertRecordPageRequest, RecordPageRequestError } from '../../src/application/ports/record-page-reader';
+import {
+  isQueryRequestDtoV1 as isMcpQueryRequest,
+  QUERY_DTO_LIMITS as MCP_QUERY_DTO_LIMITS,
+} from '../../packages/mcp-server/src/contracts/query-dto.js';
+import {
+  assertRecordPageRequest,
+  RECORD_PAGE_MAX_LIMIT,
+  RECORD_PAGE_MAX_RESULT_BYTES,
+  RecordPageRequestError,
+} from '../../src/application/ports/record-page-reader';
 import { assertProblemPageRequest, ProblemPageRequestError } from '../../src/application/ports/problem-page-reader';
+import { RECORD_PAGE_LIMITS } from '../../src/shared/record-page-limits';
 import {
   assertRecordPageRequest as assertMcpRecordPageRequest,
   RecordPageRequestError as McpRecordPageRequestError,
@@ -33,6 +43,55 @@ function request(overrides: Partial<QueryRequestDtoV1> = {}): QueryRequestDtoV1 
 }
 
 describe('versioned query DTO', () => {
+  it('shares record page row and returned-byte ceilings across product boundaries', () => {
+    expect(RECORD_PAGE_LIMITS.maxRowsPerPage).toBe(500);
+    expect(RECORD_PAGE_LIMITS.maxReturnedBytes).toBe(512n * 1024n * 1024n);
+    expect(RECORD_PAGE_MAX_LIMIT).toBe(RECORD_PAGE_LIMITS.maxRowsPerPage);
+    expect(RECORD_PAGE_MAX_RESULT_BYTES).toBe(RECORD_PAGE_LIMITS.maxReturnedBytes);
+    expect(QUERY_DTO_LIMITS.maxLimit).toBe(RECORD_PAGE_LIMITS.maxRowsPerPage);
+    expect(MCP_QUERY_DTO_LIMITS.maxLimit).toBe(RECORD_PAGE_LIMITS.maxRowsPerPage);
+    expect(QUERY_DTO_LIMITS.maxBytes).toBe(Number(RECORD_PAGE_LIMITS.maxReturnedBytes));
+    expect(MCP_QUERY_DTO_LIMITS.maxBytes).toBe(Number(RECORD_PAGE_LIMITS.maxReturnedBytes));
+  });
+
+  it('accepts the exact returned-byte ceiling and rejects one byte above in both DTOs', () => {
+    const maximum = String(RECORD_PAGE_LIMITS.maxReturnedBytes);
+    const overMaximum = String(RECORD_PAGE_LIMITS.maxReturnedBytes + 1n);
+    const atLimit = request({ budget: { limit: 1, maxBytes: maximum, deadlineEpochMs: Date.now() + 5_000 } });
+    const aboveLimit = request({ budget: { limit: 1, maxBytes: overMaximum, deadlineEpochMs: Date.now() + 5_000 } });
+
+    expect(isQueryRequestDtoV1(atLimit)).toBe(true);
+    expect(isMcpQueryRequest(atLimit)).toBe(true);
+    expect(isQueryRequestDtoV1(aboveLimit)).toBe(false);
+    expect(isMcpQueryRequest(aboveLimit)).toBe(false);
+  });
+
+  it('accepts the maximum query page and rejects one row above in both DTOs', () => {
+    const atLimit = request({ budget: { limit: RECORD_PAGE_LIMITS.maxRowsPerPage, maxBytes: '1048576', deadlineEpochMs: Date.now() + 5_000 } });
+    const aboveLimit = request({ budget: { limit: RECORD_PAGE_LIMITS.maxRowsPerPage + 1, maxBytes: '1048576', deadlineEpochMs: Date.now() + 5_000 } });
+
+    expect(isQueryRequestDtoV1(atLimit)).toBe(true);
+    expect(isMcpQueryRequest(atLimit)).toBe(true);
+    expect(isQueryRequestDtoV1(aboveLimit)).toBe(false);
+    expect(isMcpQueryRequest(aboveLimit)).toBe(false);
+  });
+
+  it('enforces the returned-byte ceiling at application and MCP record-page boundaries', () => {
+    const maximum = String(RECORD_PAGE_LIMITS.maxReturnedBytes);
+    const overMaximum = String(RECORD_PAGE_LIMITS.maxReturnedBytes + 1n);
+    const atLimit = { limit: 1, maxReturnedBytes: maximum };
+    const aboveLimit = { limit: 1, maxReturnedBytes: overMaximum };
+
+    expect(() => assertRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage })).not.toThrow();
+    expect(() => assertMcpRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage })).not.toThrow();
+    expect(() => assertRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage + 1 })).toThrow(RecordPageRequestError);
+    expect(() => assertMcpRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage + 1 })).toThrow(McpRecordPageRequestError);
+    expect(() => assertRecordPageRequest(atLimit)).not.toThrow();
+    expect(() => assertMcpRecordPageRequest(atLimit)).not.toThrow();
+    expect(() => assertRecordPageRequest(aboveLimit)).toThrow(RecordPageRequestError);
+    expect(() => assertMcpRecordPageRequest(aboveLimit)).toThrow(McpRecordPageRequestError);
+  });
+
   it('keeps the same scan ceilings and mandatory deadline in both query DTOs', () => {
     const budget = { limit: 1, maxBytes: '1', deadlineEpochMs: 61_000 };
     for (const validate of [isQueryRequestDtoV1, isMcpQueryRequest]) {

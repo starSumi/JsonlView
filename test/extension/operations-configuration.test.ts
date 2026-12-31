@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { readFileSync } from 'node:fs';
 import {
   readOperationsConfiguration,
   type OperationsConfigurationInspection,
@@ -10,6 +11,7 @@ import {
   type OperationsConfigurationKey,
   type OperationsConfigurationSnapshot,
 } from '../../src/shared/contracts/operations';
+import { RECORD_PAGE_LIMITS } from '../../src/shared/record-page-limits';
 
 function entry(snapshot: OperationsConfigurationSnapshot, key: OperationsConfigurationKey) {
   const result = snapshot.entries.find((candidate) => candidate.key === key);
@@ -18,6 +20,15 @@ function entry(snapshot: OperationsConfigurationSnapshot, key: OperationsConfigu
 }
 
 describe('bounded operations configuration inspection', () => {
+  it('keeps the manifest page-size maximum aligned with the record-page contract', () => {
+    const manifest = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8')) as {
+      contributes: { configuration: { properties: Record<string, { maximum?: number }> } };
+    };
+
+    expect(manifest.contributes.configuration.properties['jsonlView.pageSize']?.maximum)
+      .toBe(RECORD_PAGE_LIMITS.maxRowsPerPage);
+  });
+
   it('inspects the fixed key set and only emits guard-valid scope projections', () => {
     const inspect = vi.fn<OperationsConfigurationInspector>(() => undefined);
     const snapshot = readOperationsConfiguration(inspect);
@@ -80,7 +91,7 @@ describe('bounded operations configuration inspection', () => {
   });
 
   it.each([
-    ['jsonlView.pageSize', 20, 500],
+    ['jsonlView.pageSize', 20, RECORD_PAGE_LIMITS.maxRowsPerPage],
     ['jsonlView.hydration.maxBytes', 65_536, 4_194_304],
     ['jsonlView.hydration.fullMaxBytes', 1_048_576, 268_435_456],
     ['jsonlView.hydration.pageMaxBytes', 1_048_576, 268_435_456],
