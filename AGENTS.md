@@ -85,6 +85,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   Code APIs, Webview code, or provider-private storage.
 - src/engine/ owns bounded reads, byte/record indexes, parsing, schema, and
   query execution. It never writes the source file.
+  `snapshot-validation.ts` owns baseline fingerprints, read checks, refresh
+  classification, and the metadata-only index commit check. The engine retains
+  queue scheduling and closes its source handle after queued work settles.
 - src/profiles/ owns additive Agent and dataset semantics. Profiles preserve
   unknown records and expose evidence paths for derived fields; bounded dataset
   adapters keep JSONL physical rows and raw values authoritative. The matching

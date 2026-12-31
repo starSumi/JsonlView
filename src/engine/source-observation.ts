@@ -1,49 +1,6 @@
-import { stat, type FileHandle } from 'node:fs/promises';
 import { JsonlEngineError } from './errors';
 import type { GetRowsOptions } from './jsonl-engine-types';
-import { fingerprintWholeRange, type FullSourceFingerprint, type ReadWaitObserver } from './snapshot-fingerprint';
-
-interface ObservedSource {
-  filePath: string;
-  handle: FileHandle;
-  device: bigint;
-  inode: bigint;
-  size: bigint;
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-  isInvalidated(): boolean;
-}
-
-/** Stat-only observation; never establishes content equality or starts a hash. */
-export async function validateSourceObservation(source: ObservedSource, guard: () => void): Promise<boolean> {
-  try {
-    guard();
-    if (source.isInvalidated() || source.device === 0n || source.inode === 0n) return false;
-    const states = await Promise.all([
-      stat(source.filePath, { bigint: true }), source.handle.stat({ bigint: true }),
-    ]);
-    guard();
-    return !source.isInvalidated() && states.every((state) => state.isFile()
-      && state.dev === source.device && state.ino === source.inode
-      && state.size === source.size && state.mtimeNs === source.mtimeNs && state.ctimeNs === source.ctimeNs);
-  } catch { return false; }
-}
-
-export async function preservesObservedPrefix(
-  current: ObservedSource, previous: ObservedSource,
-  readPreviousFingerprint: () => Promise<FullSourceFingerprint | undefined>, guard: () => void,
-): Promise<boolean> {
-  if (current.device === 0n || current.inode === 0n
-    || current.device !== previous.device || current.inode !== previous.inode
-    || current.size < previous.size) return false;
-  if (current.size === previous.size && current.mtimeNs === previous.mtimeNs
-    && current.ctimeNs === previous.ctimeNs) return validateSourceObservation(current, guard);
-  const original = await readPreviousFingerprint();
-  if (original === undefined) return false;
-  const prefix = await fingerprintWholeRange(current.handle, previous.size, undefined, guard);
-  return prefix.hash === original.hash && prefix.length === original.length
-    && await validateSourceObservation(current, guard);
-}
+import type { ReadWaitObserver } from './snapshot-fingerprint';
 
 /** Restrict this opt-in path to physical forward pages with a caller-owned deadline. */
 export function observedRowQueryGuard(options: GetRowsOptions, guard: () => void): () => void {

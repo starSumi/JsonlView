@@ -1,6 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { BigIntStats } from 'node:fs';
-import { open, stat, type FileHandle } from 'node:fs/promises';
+import { open, type FileHandle } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { DEFAULT_HYDRATION_LIMITS, MAX_HYDRATION_LIMITS } from '@shared/hydration-limits';
 import { pathToFileURL } from 'node:url';
@@ -32,7 +31,7 @@ import {
   type NormalizedScanBudget,
 } from '@shared/scan-budget';
 import { JsonlEngineError, isAbortError } from './errors';
-import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
+import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
 import { createNewlineScanner } from './newline-scanner';
 import { evaluatePredicate } from './predicate';
@@ -88,22 +87,9 @@ export type {
   SourceRefreshKind,
   SourceRefreshResult,
 } from './jsonl-engine-types';
-import {
-  fingerprintRange,
-  fingerprintStableRange,
-  fingerprintWholeRange,
-  assertBoundaryFingerprints,
-  formatFingerprint,
-  type FullSourceFingerprint,
-  type ReadWaitObserver,
-  type SourceFingerprint,
-} from './snapshot-fingerprint';
+import type { ReadWaitObserver } from './snapshot-fingerprint';
+import { SnapshotValidation } from './snapshot-validation';
 
-const DEFAULT_FINGERPRINT_BYTES = 64 * 1024;
-// Small documents can establish an exact baseline during open. Larger files
-// build it in the background so the first page is not gated by a second full
-// read; a write that overlaps that deferred read is reported as unknown.
-const INLINE_FULL_FINGERPRINT_BYTES = 8n * 1024n * 1024n;
 const FORWARD_PAGE_READ_WINDOW_BYTES = 16 * 1024;
 const FORWARD_PAGE_READ_WINDOW_MIN_LIMIT = 100;
 const BACKGROUND_PROGRESS_THROTTLE_MS = 100;
@@ -142,16 +128,7 @@ export class JsonlFileEngine {
   private readonly handle: FileHandle;
   private readonly fileSize: bigint;
   private readonly options: NormalizedOptions;
-  private readonly sourceDevice: bigint;
-  private readonly sourceInode: bigint;
-  private readonly sourceMtimeMs: number;
-  private readonly sourceMtimeNs: bigint;
-  private readonly sourceCtimeNs: bigint;
-  private readonly prefixFingerprint: SourceFingerprint;
-  private readonly tailFingerprint: SourceFingerprint;
-  private fullFingerprint: Promise<FullSourceFingerprint | undefined> | undefined;
-  private fullFingerprintKnown: boolean;
-  private readonly fingerprintAbort: AbortController;
+  private readonly snapshotValidation: SnapshotValidation;
 
   private readonly executor: SerialExecutor;
   private readonly lifecycleAbort = new AbortController();
@@ -162,7 +139,6 @@ export class JsonlFileEngine {
   private readonly hydrator: RecordHydrator;
   private closing = false;
   private closed = false;
-  private invalidated = false;
 
   private constructor(
     filePath: string,
@@ -170,32 +146,14 @@ export class JsonlFileEngine {
     fileSize: bigint,
     snapshot: SnapshotIdentity,
     options: NormalizedOptions,
-    sourceDevice: bigint,
-    sourceInode: bigint,
-    sourceMtimeMs: number,
-    sourceMtimeNs: bigint,
-    sourceCtimeNs: bigint,
-    prefixFingerprint: SourceFingerprint,
-    tailFingerprint: SourceFingerprint,
-    fullFingerprint: Promise<FullSourceFingerprint | undefined> | undefined,
-    fullFingerprintKnown: boolean,
-    fingerprintAbort: AbortController,
+    snapshotValidation: SnapshotValidation,
   ) {
     this.filePath = filePath;
     this.snapshot = snapshot;
     this.handle = handle;
     this.fileSize = fileSize;
     this.options = options;
-    this.sourceDevice = sourceDevice;
-    this.sourceInode = sourceInode;
-    this.sourceMtimeMs = sourceMtimeMs;
-    this.sourceMtimeNs = sourceMtimeNs;
-    this.sourceCtimeNs = sourceCtimeNs;
-    this.prefixFingerprint = prefixFingerprint;
-    this.tailFingerprint = tailFingerprint;
-    this.fullFingerprint = fullFingerprint;
-    this.fullFingerprintKnown = fullFingerprintKnown;
-    this.fingerprintAbort = fingerprintAbort;
+    this.snapshotValidation = snapshotValidation;
     this.executor = new SerialExecutor(options.maxQueuedOperations);
     this.index = new AdaptiveSegmentIndex(handle, fileSize, {
       readChunkBytes: options.readChunkBytes,
@@ -204,7 +162,7 @@ export class JsonlFileEngine {
       exactCacheSegments: options.exactCacheSegments,
       maxRecordBytes: options.maxRecordBytes,
       newlineScanner: createNewlineScanner({ mode: scannerMode(options.newlineScanner) }),
-      validateSnapshot: () => this.assertSnapshotMetadataUnchanged(),
+      validateSnapshot: () => this.snapshotValidation.assertIndexCommitMetadata(),
     });
     this.schema = new ProgressiveSchemaTracker({
       maxFields: options.schemaMaxFields,
@@ -222,7 +180,7 @@ export class JsonlFileEngine {
     const normalized = normalizeOptions(options);
     const absolutePath = resolve(filePath);
     const handle = await open(absolutePath, 'r');
-    const fingerprintAbort = new AbortController();
+    let snapshotValidation: SnapshotValidation | undefined;
     try {
       const sourceStat = await handle.stat({ bigint: true });
       const expected = options.expectedFileIdentity;
@@ -240,29 +198,8 @@ export class JsonlFileEngine {
         );
       }
 
-      const prefixLength = Number(sourceStat.size < BigInt(DEFAULT_FINGERPRINT_BYTES)
-        ? sourceStat.size
-        : BigInt(DEFAULT_FINGERPRINT_BYTES));
-      const tailLength = prefixLength;
-      const prefixFingerprint = await fingerprintRange(handle, 0n, prefixLength);
-      const tailFingerprint = await fingerprintRange(handle, sourceStat.size - BigInt(tailLength), tailLength);
-      // Small files establish a baseline on the open path. Large logs defer
-      // the O(n) digest until a refresh or snapshot guard needs an exact
-      // append decision, keeping first-page work bounded.
-      let fullFingerprint: Promise<FullSourceFingerprint | undefined> | undefined;
-      let fullFingerprintKnown = false;
-      let baseline: FullSourceFingerprint | undefined;
-      if (sourceStat.size <= INLINE_FULL_FINGERPRINT_BYTES) {
-        baseline = await fingerprintStableRange(
-          handle,
-          sourceStat.size,
-          sourceStat.mtimeNs,
-          sourceStat.ctimeNs,
-          fingerprintAbort.signal,
-        );
-        fullFingerprint = Promise.resolve(baseline);
-        fullFingerprintKnown = baseline !== undefined;
-      }
+      const captured = await SnapshotValidation.capture(absolutePath, handle, sourceStat);
+      snapshotValidation = captured.validation;
       const generation = options.generation ?? randomUUID();
       const documentId = options.documentId ?? randomUUID();
       const mtimeMs = Number(sourceStat.mtimeMs);
@@ -274,36 +211,20 @@ export class JsonlFileEngine {
         scheme: options.uri === undefined ? 'file' : safeScheme(options.uri),
         sizeBytes: sourceStat.size.toString(),
         mtimeMs,
-        prefixFingerprint: formatFingerprint(prefixFingerprint),
+        prefixFingerprint: snapshotValidation.formattedPrefix,
         observedAt: new Date().toISOString(),
       };
       if (sourceStat.dev !== 0n) snapshot.device = sourceStat.dev.toString();
       if (sourceStat.ino !== 0n) snapshot.inode = sourceStat.ino.toString();
 
-      const engine = new JsonlFileEngine(
-        absolutePath,
-        handle,
-        sourceStat.size,
-        snapshot,
-        normalized,
-        sourceStat.dev,
-        sourceStat.ino,
-        mtimeMs,
-        sourceStat.mtimeNs,
-        sourceStat.ctimeNs,
-        prefixFingerprint,
-        tailFingerprint,
-        fullFingerprint,
-        fullFingerprintKnown,
-        fingerprintAbort,
-      );
+      const engine = new JsonlFileEngine(absolutePath, handle, sourceStat.size, snapshot, normalized, snapshotValidation);
       if (options.exactSnapshotIndex !== undefined) {
-        engine.exactSnapshotIndexWork = createExactSnapshotIndexWork(options.exactSnapshotIndex, baseline, handle,
+        engine.exactSnapshotIndexWork = createExactSnapshotIndexWork(options.exactSnapshotIndex, captured.inlineBaseline, handle,
           absolutePath, sourceStat, normalized, engine.index, () => engine.validateObservedSource());
       }
       return engine;
     } catch (error) {
-      fingerprintAbort.abort();
+      snapshotValidation?.cancelFingerprint();
       await handle.close();
       throw error;
     }
@@ -338,11 +259,11 @@ export class JsonlFileEngine {
     return this.enqueue('index_more', async () => {
       const guard = this.makeGuard(options);
       guard();
-      await this.assertSnapshotUnchanged(guard);
+      await this.snapshotValidation.assertUnchanged(guard);
       const exactIndex = useExactSnapshotIndex ? this.exactSnapshotIndexWork : undefined;
       if (exactIndex) await exactIndex.restore(guard);
       await this.index.indexMore(options.maxBytes ?? this.options.readChunkBytes, guard);
-      await this.assertSnapshotUnchanged(guard);
+      await this.snapshotValidation.assertUnchanged(guard);
       if (exactIndex) await exactIndex.save(guard);
       return this.getSummary();
     });
@@ -352,10 +273,10 @@ export class JsonlFileEngine {
     return this.enqueue('finish_indexing', async () => {
       const guard = this.makeGuard(context);
       guard();
-      await this.assertSnapshotUnchanged(guard);
+      await this.snapshotValidation.assertUnchanged(guard);
       if (this.exactSnapshotIndexWork) await this.exactSnapshotIndexWork.restore(guard);
       await this.index.finish(guard);
-      await this.assertSnapshotUnchanged(guard);
+      await this.snapshotValidation.assertUnchanged(guard);
       if (this.exactSnapshotIndexWork) await this.exactSnapshotIndexWork.save(guard);
       return this.getSummary();
     });
@@ -470,7 +391,7 @@ export class JsonlFileEngine {
       if (observedSourceOnly) onReadWait = observedReadAllowance(options, guard, onReadWait);
       const checkSnapshot = () => observedSourceOnly
         ? assertSourceObservation(() => this.validateObservedSource(options), guard)
-        : this.assertSnapshotUnchanged(guard, onReadWait);
+        : this.snapshotValidation.assertUnchanged(guard, onReadWait);
       guard();
       await withAsyncTrace(timing, 'snapshotCheckMs', checkSnapshot);
       const limit = boundedInteger(options.limit ?? 100, 1, RECORD_PAGE_LIMITS.maxRowsPerPage, 'limit');
@@ -812,7 +733,7 @@ export class JsonlFileEngine {
     // A scan limit establishes an incomplete result, not another logical page.
     // Restarting a rank-based request cannot continue beyond that same budget.
     const hasAfter = hydrationTruncated || hasMoreMatches;
-    await withAsyncTrace(timing, 'snapshotCheckMs', () => this.assertSnapshotUnchanged(guard, onReadWait));
+    await withAsyncTrace(timing, 'snapshotCheckMs', () => this.snapshotValidation.assertUnchanged(guard, onReadWait));
 
     return {
       rows,
@@ -965,7 +886,7 @@ export class JsonlFileEngine {
     const sortNextOffset = selected.length < selectedCandidates.length
       ? offset + BigInt(selected.length)
       : undefined;
-    await withAsyncTrace(timing, 'snapshotCheckMs', () => this.assertSnapshotUnchanged(guard, onReadWait));
+    await withAsyncTrace(timing, 'snapshotCheckMs', () => this.snapshotValidation.assertUnchanged(guard, onReadWait));
 
     return {
       rows,
@@ -1000,7 +921,7 @@ export class JsonlFileEngine {
     return this.enqueue('get_problems', async () => {
       const guard = this.makeGuard(options);
       guard();
-      await this.assertSnapshotUnchanged(guard);
+      await this.snapshotValidation.assertUnchanged(guard);
       const limit = boundedInteger(options.limit ?? 100, 1, 200, 'limit');
       const direction = options.direction ?? 'forward';
       const now = Date.now();
@@ -1014,7 +935,7 @@ export class JsonlFileEngine {
         options: { anchor, direction, limit, scanBudget },
         guard,
         hydrate: (internal, currentGuard) => this.hydrator.hydrate(internal, currentGuard),
-        assertSnapshot: (currentGuard) => this.assertSnapshotUnchanged(currentGuard),
+        assertSnapshot: (currentGuard) => this.snapshotValidation.assertUnchanged(currentGuard),
         observedProblemRecords: () => this.schema.problemRecordCount,
         scanLimitBeforeNextRecord,
       });
@@ -1037,7 +958,7 @@ export class JsonlFileEngine {
       const profile = hydrated.value === undefined
         ? undefined
         : options.enricher?.project(hydrated.value, hydrated.ref);
-      await this.assertSnapshotUnchanged(guard);
+      await this.snapshotValidation.assertUnchanged(guard);
       return {
         ref: hydrated.ref,
         rawPreview: hydrated.rawPreview,
@@ -1069,7 +990,7 @@ export class JsonlFileEngine {
       if (internal.contentByteLength > BigInt(limit)) {
         return { sourceGeneration: this.snapshot.generation, text: '', complete: false };
       }
-      await assertBoundaryFingerprints(this.handle, this.fileSize, this.prefixFingerprint, this.tailFingerprint, guard);
+      await this.snapshotValidation.assertTextBoundaries(guard);
       const bytes = await this.hydrator.readExactly(internal.byteStart, Number(internal.contentByteLength), guard);
       let text: string;
       try {
@@ -1077,7 +998,7 @@ export class JsonlFileEngine {
       } catch {
         throw new JsonlEngineError('INVALID_ARGUMENT', 'Read-only record text requires valid UTF-8.');
       }
-      await assertBoundaryFingerprints(this.handle, this.fileSize, this.prefixFingerprint, this.tailFingerprint, guard);
+      await this.snapshotValidation.assertTextBoundaries(guard);
       if (!await this.validateObservedSource({ generation: ref.generation })) {
         throw new JsonlEngineError('SOURCE_CHANGED', 'The source changed during the bounded text read.');
       }
@@ -1107,124 +1028,15 @@ export class JsonlFileEngine {
    * No queue mutation is involved, so callers may use it inside an engine task.
    */
   async validateObservedSource(context: JsonlOperationContext = {}): Promise<boolean> {
-    return validateSourceObservation(this.sourceObservation(), this.makeGuard(context));
-  }
-
-  private sourceObservation() {
-    return {
-      filePath: this.filePath, handle: this.handle, isInvalidated: () => this.invalidated,
-      device: this.sourceDevice, inode: this.sourceInode, size: this.fileSize,
-      mtimeNs: this.sourceMtimeNs, ctimeNs: this.sourceCtimeNs,
-    };
+    return this.snapshotValidation.observe(this.makeGuard(context));
   }
 
   preservesSnapshotPrefix(previous: JsonlFileEngine, signal: AbortSignal): Promise<boolean> {
-    return preservesObservedPrefix(this.sourceObservation(), previous.sourceObservation(),
-      async () => previous.canValidateOriginalSnapshot ? previous.getFullFingerprint() : undefined, this.makeGuard({ signal }));
+    return this.snapshotValidation.preservesPrefixOf(previous.snapshotValidation, this.makeGuard({ signal }));
   }
 
   classifyRefresh(context: JsonlOperationContext = {}): Promise<SourceRefreshResult> {
-    return this.enqueue('classify_refresh', async () => {
-      const guard = this.makeGuard(context);
-      guard();
-      const observedAt = new Date().toISOString();
-      let currentStat: BigIntStats;
-      try {
-        currentStat = await stat(this.filePath, { bigint: true });
-      } catch (error) {
-        if (isNodeError(error) && error.code === 'ENOENT') {
-          return { kind: 'delete', previousSizeBytes: this.fileSize.toString(), observedAt };
-        }
-        throw error;
-      }
-      guard();
-      const currentSize = currentStat.size;
-      const base = {
-        previousSizeBytes: this.fileSize.toString(),
-        currentSizeBytes: currentSize.toString(),
-        observedAt,
-      };
-
-      if (!currentStat.isFile()) {
-        return { kind: 'replace', ...base };
-      }
-      const sourceIdentityAvailable = this.sourceDevice !== 0n
-        && this.sourceInode !== 0n
-        && currentStat.dev !== 0n
-        && currentStat.ino !== 0n;
-      if (!sourceIdentityAvailable) {
-        return { kind: 'unknown', ...base };
-      }
-      if (currentStat.dev !== this.sourceDevice || currentStat.ino !== this.sourceInode) {
-        return { kind: 'replace', ...base };
-      }
-      if (currentSize < this.fileSize) {
-        return { kind: 'truncate', ...base };
-      }
-
-      let currentHandle: FileHandle;
-      try {
-        currentHandle = await open(this.filePath, 'r');
-      } catch (error) {
-        if (isNodeError(error) && error.code === 'ENOENT') {
-          return { kind: 'delete', ...base };
-        }
-        // The path changed between stat and open. Do not turn a transient
-        // writer/replace race into an unstructured reconcile error.
-        return { kind: 'unknown', ...base };
-      }
-      try {
-        const prefix = await fingerprintRange(currentHandle, 0n, this.prefixFingerprint.length);
-        guard();
-        if (prefix.hash !== this.prefixFingerprint.hash || prefix.length !== this.prefixFingerprint.length) {
-          return { kind: 'replace', ...base };
-        }
-
-        const oldTailStart = this.fileSize - BigInt(this.tailFingerprint.length);
-        const oldTail = await fingerprintRange(currentHandle, oldTailStart, this.tailFingerprint.length);
-        guard();
-        if (oldTail.hash !== this.tailFingerprint.hash || oldTail.length !== this.tailFingerprint.length) {
-          return { kind: 'replace', ...base };
-        }
-
-        const original = await this.getFullFingerprint();
-        if (original === undefined) return { kind: 'unknown', ...base };
-        const currentOldRange = await fingerprintWholeRange(currentHandle, this.fileSize, undefined, guard);
-        if (currentOldRange.hash !== original.hash || currentOldRange.length !== original.length) {
-          return { kind: 'replace', ...base };
-        }
-
-        // A writer can advance the file after the range hash was read. Do not
-        // publish an append/unchanged classification for that moving target;
-        // the next debounced probe will observe a stable generation.
-        let latestStat: BigIntStats;
-        try {
-          latestStat = await stat(this.filePath, { bigint: true });
-        } catch (error) {
-          if (isNodeError(error) && error.code === 'ENOENT') {
-            return { kind: 'delete', ...base };
-          }
-          throw error;
-        }
-        if (!latestStat.isFile()) {
-          return { kind: 'replace', ...base };
-        }
-        if (
-          latestStat.dev !== this.sourceDevice
-          || latestStat.ino !== this.sourceInode
-            || latestStat.size !== currentSize
-            || latestStat.mtimeNs !== currentStat.mtimeNs
-            || latestStat.ctimeNs !== currentStat.ctimeNs
-        ) {
-          return { kind: 'unknown', ...base };
-        }
-      } finally {
-        await currentHandle.close();
-      }
-
-      if (currentSize > this.fileSize) return { kind: 'append', ...base };
-      return { kind: 'unchanged', ...base };
-    });
+    return this.enqueue('classify_refresh', () => this.snapshotValidation.classifyRefresh(this.makeGuard(context)));
   }
 
   /**
@@ -1234,7 +1046,7 @@ export class JsonlFileEngine {
    * validate a newly opened candidate as a full resync.
    */
   get canValidateOriginalSnapshot(): boolean {
-    return this.fullFingerprintKnown;
+    return this.snapshotValidation.canValidateOriginalSnapshot;
   }
 
   async dispose(): Promise<void> {
@@ -1242,7 +1054,7 @@ export class JsonlFileEngine {
     if (!this.closing) {
       this.closing = true;
       this.lifecycleAbort.abort();
-      this.fingerprintAbort.abort();
+      this.snapshotValidation.cancelFingerprint();
       for (const controller of this.backgroundControllers) controller.abort();
       this.backgroundControllers.clear();
     }
@@ -1283,159 +1095,6 @@ export class JsonlFileEngine {
     };
   }
 
-  private async assertSnapshotUnchanged(
-    guard?: () => void,
-    onReadWait?: ReadWaitObserver,
-  ): Promise<void> {
-    guard?.();
-    if (this.invalidated) {
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source no longer matches this snapshot.');
-    }
-    let pathState: BigIntStats;
-    try {
-      pathState = await stat(this.filePath, { bigint: true });
-    } catch {
-      this.invalidateSnapshot();
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source path no longer identifies this snapshot.');
-    }
-    if (
-      this.sourceDevice !== 0n
-      && this.sourceInode !== 0n
-      && (pathState.dev !== this.sourceDevice || pathState.ino !== this.sourceInode)
-    ) {
-      this.invalidateSnapshot();
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source path now identifies a different file.');
-    }
-    const current = await this.handle.stat({ bigint: true });
-    guard?.();
-    if (
-      current.size === this.fileSize
-      && current.mtimeNs === this.sourceMtimeNs
-      && current.ctimeNs === this.sourceCtimeNs
-    ) return;
-    if (current.size < this.fileSize) {
-      this.invalidateSnapshot();
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source was truncated after this snapshot opened.');
-    }
-    if (current.size > this.fileSize) {
-      const prefix = await fingerprintRange(this.handle, 0n, this.prefixFingerprint.length, onReadWait);
-      guard?.();
-      const oldTail = await fingerprintRange(
-        this.handle,
-        this.fileSize - BigInt(this.tailFingerprint.length),
-        this.tailFingerprint.length,
-        onReadWait,
-      );
-      guard?.();
-      if (
-        prefix.hash === this.prefixFingerprint.hash
-        && prefix.length === this.prefixFingerprint.length
-        && oldTail.hash === this.tailFingerprint.hash
-        && oldTail.length === this.tailFingerprint.length
-      ) {
-        const original = await this.getFullFingerprint(onReadWait);
-        if (original === undefined) {
-          throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source has no stable baseline; rebuild after the writer settles.', { sourceUpdating: true });
-        }
-        const currentOldRange = await fingerprintWholeRange(this.handle, this.fileSize, undefined, guard, onReadWait);
-        if (currentOldRange.hash !== original.hash || currentOldRange.length !== original.length) {
-          this.invalidateSnapshot();
-          throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed inside the open snapshot range.');
-        }
-        const latest = await this.handle.stat({ bigint: true });
-        guard?.();
-        if (
-          latest.size === current.size
-          && latest.mtimeNs === current.mtimeNs
-          && latest.ctimeNs === current.ctimeNs
-          && latest.dev === current.dev
-          && latest.ino === current.ino
-        ) return;
-        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed while the snapshot was being checked.', { sourceUpdating: true });
-      }
-      this.invalidateSnapshot();
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed at the beginning of the snapshot range.');
-    }
-    if (
-      current.size === this.fileSize
-      && (current.mtimeNs !== this.sourceMtimeNs || current.ctimeNs !== this.sourceCtimeNs)
-    ) {
-      const original = await this.getFullFingerprint(onReadWait);
-      if (original === undefined) {
-        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source has no stable baseline; rebuild after the writer settles.', { sourceUpdating: true });
-      }
-      const currentRange = await fingerprintWholeRange(this.handle, this.fileSize, undefined, guard, onReadWait);
-      if (currentRange.hash !== original.hash || currentRange.length !== original.length) {
-        this.invalidateSnapshot();
-        throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed inside the open snapshot range.');
-      }
-      const latest = await this.handle.stat({ bigint: true });
-      guard?.();
-      if (
-        latest.size === current.size
-        && latest.mtimeNs === current.mtimeNs
-        && latest.ctimeNs === current.ctimeNs
-        && latest.dev === current.dev
-        && latest.ino === current.ino
-      ) return;
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed while the snapshot was being checked.', { sourceUpdating: true });
-    }
-    this.invalidateSnapshot();
-    throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed after this snapshot opened.');
-  }
-
-  private async assertSnapshotMetadataUnchanged(): Promise<void> {
-    let pathState: BigIntStats;
-    try {
-      pathState = await stat(this.filePath, { bigint: true });
-    } catch {
-      this.invalidateSnapshot();
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source path no longer identifies this snapshot.');
-    }
-    const handleState = await this.handle.stat({ bigint: true });
-    const sameIdentity = pathState.dev === this.sourceDevice && pathState.ino === this.sourceInode;
-    const sameOpenFile = pathState.dev === handleState.dev && pathState.ino === handleState.ino;
-    const truncated = pathState.size < this.fileSize || handleState.size < this.fileSize;
-    const divergentSize = pathState.size !== handleState.size;
-    const equalLengthRewrite = handleState.size === this.fileSize
-      && (handleState.mtimeNs !== this.sourceMtimeNs || handleState.ctimeNs !== this.sourceCtimeNs);
-    if (!sameIdentity || !sameOpenFile || truncated || divergentSize || equalLengthRewrite) {
-      if (sameIdentity && sameOpenFile && !truncated && divergentSize && handleState.size > this.fileSize) {
-        // Appenders may advance the physical file while this generation is
-        // still serving cached/indexed rows. Keep the old boundary readable;
-        // stable recovery owns admission of the appended range.
-        return;
-      }
-      this.invalidateSnapshot();
-      throw new JsonlEngineError('SOURCE_CHANGED', 'The JSONL source changed before staged index data could commit.');
-    }
-  }
-
-  private getFullFingerprint(onReadWait?: ReadWaitObserver): Promise<FullSourceFingerprint | undefined> {
-    if (this.fullFingerprint === undefined) {
-      // Large files do not pay this O(n) read during open/first-page work. The
-      // first refresh or snapshot guard that needs an exact baseline starts it
-      // once and shares the result with concurrent callers.
-      this.fullFingerprint = Promise.resolve()
-        .then(() => fingerprintStableRange(
-          this.handle,
-          this.fileSize,
-          this.sourceMtimeNs,
-          this.sourceCtimeNs,
-          this.fingerprintAbort.signal,
-          onReadWait,
-        ))
-        .then((result) => {
-          this.fullFingerprintKnown = result !== undefined;
-          return result;
-        });
-    }
-    return this.fullFingerprint;
-  }
-
-  private invalidateSnapshot(): void {
-    this.invalidated = true;
-  }
 
   private observe(internal: InternalRecordRef, state: 'valid' | 'problem', value?: unknown): void {
     const location = this.index.locate(internal.ordinal);
@@ -1593,8 +1252,4 @@ function sameCoordinates(internal: InternalRecordRef, ref: RecordRef, generation
   } catch {
     return false;
   }
-}
-
-function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error && 'code' in error;
 }
