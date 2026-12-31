@@ -435,8 +435,9 @@ Use narrower gates when appropriate:
   preflights before retaining release artifacts.
 - Windows PR coverage and npm release checks preserve checkout line endings,
   require Git history for revision checks, and resolve the runner temporary
-  directory to its native filesystem path. The PR job verifies coverage
-  without uploading release artifacts or publishing packages.
+  directory to its native filesystem path. Source CI verifies coverage,
+  native builds, and provenance. The manually dispatched extension workflow
+  owns npm and VSIX candidate creation and pair verification.
 - Keep showcase image and format-document paths relative in the source README
   and package-local artifacts. Both registry VSIXs share one README projection:
   allowlisted images use GitHub Raw URLs and the retained format document uses
