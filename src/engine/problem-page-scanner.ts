@@ -1,6 +1,6 @@
 import type { ProblemPage, ProblemRef, ScanTruncationReason } from '@shared/types';
 import type { HydratedRecord } from './record-hydrator';
-import type { NormalizedScanBudget } from '@shared/scan-budget';
+import { exceedsScanByteBudget, type NormalizedScanBudget } from '@shared/scan-budget';
 import type { InternalRecordRef } from './segment-index';
 
 interface ProblemScanIndex {
@@ -58,10 +58,7 @@ export async function scanProblemPage(dependencies: ProblemScanDependencies): Pr
       reachedBoundary = true;
       break;
     }
-    if (
-      scanBudget.maxExaminedBytes !== undefined
-      && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-    ) {
+    if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget.maxExaminedBytes)) {
       truncatedReason = 'byte_limit';
       break;
     }

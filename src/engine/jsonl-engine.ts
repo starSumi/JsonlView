@@ -24,7 +24,13 @@ import { resolveRowProjectionPlan } from '@shared/row-projection';
 import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
 import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
-import { defaultScanBudget, SCAN_LIMITS, validateScanBudget, type NormalizedScanBudget } from '@shared/scan-budget';
+import {
+  defaultScanBudget,
+  exceedsScanByteBudget,
+  SCAN_LIMITS,
+  validateScanBudget,
+  type NormalizedScanBudget,
+} from '@shared/scan-budget';
 import { JsonlEngineError, isAbortError } from './errors';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
@@ -539,10 +545,7 @@ export class JsonlFileEngine {
             examinedBytes,
           );
           if (scanTruncatedReason !== undefined) break;
-          if (
-            scanBudget?.maxExaminedBytes !== undefined
-            && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-          ) {
+          if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
             scanTruncatedReason = 'byte_limit';
             break;
           }
@@ -602,10 +605,7 @@ export class JsonlFileEngine {
             examinedBytes,
           );
           if (scanTruncatedReason !== undefined) break;
-          if (
-            scanBudget?.maxExaminedBytes !== undefined
-            && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-          ) {
+          if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
             scanTruncatedReason = 'byte_limit';
             break;
           }
@@ -773,10 +773,7 @@ export class JsonlFileEngine {
         if (internal === undefined) break;
         truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
         if (truncatedReason !== undefined) break;
-        if (
-          scanBudget?.maxExaminedBytes !== undefined
-          && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-        ) {
+        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
           truncatedReason = 'byte_limit';
           break;
         }
@@ -810,10 +807,7 @@ export class JsonlFileEngine {
         if (truncatedReason !== undefined) break;
         const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
         if (internal === undefined) break;
-        if (
-          scanBudget?.maxExaminedBytes !== undefined
-          && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-        ) {
+        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
           truncatedReason = 'byte_limit';
           break;
         }
@@ -964,10 +958,7 @@ export class JsonlFileEngine {
       if (internal === undefined) break;
       truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
       if (truncatedReason !== undefined) break;
-      if (
-        scanBudget.maxExaminedBytes !== undefined
-        && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-      ) {
+      if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget.maxExaminedBytes)) {
         truncatedReason = 'byte_limit';
         break;
       }
