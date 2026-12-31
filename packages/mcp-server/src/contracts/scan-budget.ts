@@ -33,6 +33,15 @@ export interface NormalizedScanBudget {
   deadlineEpochMs?: number;
 }
 
+/** Returns whether admitting the next record would exceed the scan-byte allowance. */
+export function exceedsScanByteBudget(
+  examinedBytes: bigint,
+  nextRecordBytes: bigint,
+  maxExaminedBytes: bigint | undefined,
+): boolean {
+  return maxExaminedBytes !== undefined && examinedBytes + nextRecordBytes > maxExaminedBytes;
+}
+
 export function defaultScanBudget(nowEpochMs: number): Required<NormalizedScanBudget> {
   return {
     maxExaminedRecords: BigInt(SCAN_LIMITS.defaultRecords),

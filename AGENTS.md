@@ -67,6 +67,8 @@ summaries, timelines, and session catalog rows are disposable projections.
   contracts/record-page-limits.ts owns the shared row-count and returned-byte
   ceilings; src/shared/record-page-limits.ts is its product-side facade. Keep
   scan-consumption byte budgets separate from returned-page bytes.
+  contracts/scan-budget.ts owns the pure next-record scan-byte admission check;
+  src/shared/scan-budget.ts remains its product-side facade.
   Stdio servers expose a bundled query guide through resources/list and
   resources/read. Guide reads never consult registered source paths or grants;
   advertised tool schemas own the accepted tool arguments.
