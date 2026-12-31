@@ -23,7 +23,14 @@ import type {
 import { resolveRowProjectionPlan } from '@shared/row-projection';
 import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
-import { defaultScanBudget, SCAN_LIMITS, validateScanBudget, type NormalizedScanBudget } from '@shared/scan-budget';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
+import {
+  defaultScanBudget,
+  exceedsScanByteBudget,
+  SCAN_LIMITS,
+  validateScanBudget,
+  type NormalizedScanBudget,
+} from '@shared/scan-budget';
 import { JsonlEngineError, isAbortError } from './errors';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
@@ -466,7 +473,7 @@ export class JsonlFileEngine {
         : this.assertSnapshotUnchanged(guard, onReadWait);
       guard();
       await withAsyncTrace(timing, 'snapshotCheckMs', checkSnapshot);
-      const limit = boundedInteger(options.limit ?? 100, 1, 500, 'limit');
+      const limit = boundedInteger(options.limit ?? 100, 1, RECORD_PAGE_LIMITS.maxRowsPerPage, 'limit');
       const direction = options.direction ?? 'forward';
       const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
       const sort = normalizeRowSort(options.sort);
@@ -514,129 +521,68 @@ export class JsonlFileEngine {
       let scanTruncatedReason: ScanTruncationReason | undefined;
       let sawUninspectableRecord = false;
 
+      const ordinalStep = direction === 'forward' ? 1n : -1n;
+      let ordinal: bigint;
       if (direction === 'forward') {
-        let ordinal = anchor === undefined ? 0n : anchor + 1n;
-        // Always probe one record beyond the requested page. With a bounded
-        // scan this is what distinguishes an exact page at EOF from a page
-        // that has more matches behind the scan budget.
-        const collectionTarget = limit + 1;
-        while (collected.length < collectionTarget) {
-          guard();
-          // A deadline is a hard stop and should not trigger another index
-          // read. Record/byte limits are checked after probing the next ref so
-          // an exact budget at EOF is not reported as a false truncation.
-          if (scanBudget?.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
-            scanTruncatedReason = 'time_limit';
-            break;
-          }
-          const internal = await withAsyncTrace(timing, 'indexWorkMs', () =>
-            this.index.getRecord(ordinal, guard, onReadWait));
-          if (internal === undefined) break;
-          scanTruncatedReason = scanLimitBeforeNextRecord(
-            scanBudget,
-            examinedRecords,
-            examinedBytes,
-          );
-          if (scanTruncatedReason !== undefined) break;
-          if (
-            scanBudget?.maxExaminedBytes !== undefined
-            && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-          ) {
-            scanTruncatedReason = 'byte_limit';
-            break;
-          }
-          if (
-            collected.length > 0
-            && retainedBytes + internal.contentByteLength > returnedByteLimit
-          ) {
-            // Leave the boundary record unconsumed. The next continuation can
-            // present it without sampling a record excluded by this page cap.
-            stoppedByBudget = true;
-            scanTruncatedReason = 'hydration_limit';
-            break;
-          }
-          const candidate = await this.hydrator.hydrate(internal, guard, false, readWindow, timing, onReadWait);
-          options.onHydrated?.({ value: candidate.value, ref: candidate.ref, parseState: candidate.state });
-          guard();
-          if (options.predicate !== undefined && candidate.value === undefined) {
-            sawUninspectableRecord = true;
-          }
-          const profile = candidate.value === undefined
-            ? undefined
-            : withTrace(timing, 'projectionMs', () => options.enricher?.project(candidate.value, candidate.ref));
-          const matches = withTrace(timing, 'projectionMs', () =>
-            this.matches(candidate, options.predicate, options.enricher, profile));
-          if (matches) {
-            collected.push(profile === undefined ? { hydrated: candidate } : { hydrated: candidate, profile });
-            retainedBytes += candidate.internal.contentByteLength;
-          }
-          examinedRecords += 1n;
-          examinedBytes += internal.contentByteLength;
-          scanCursor = ordinal;
-          ordinal += 1n;
-        }
+        ordinal = anchor === undefined ? 0n : anchor + 1n;
+      } else if (anchor === undefined) {
+        await withAsyncTrace(timing, 'indexWorkMs', () => this.index.finish(guard, onReadWait));
+        ordinal = this.index.indexedRecords - 1n;
+      } else if (await withAsyncTrace(timing, 'indexWorkMs', () => this.index.ensureOrdinal(anchor, guard, onReadWait))) {
+        ordinal = anchor - 1n;
       } else {
-        let ordinal: bigint;
-        if (anchor === undefined) {
-          await withAsyncTrace(timing, 'indexWorkMs', () => this.index.finish(guard, onReadWait));
-          ordinal = this.index.indexedRecords - 1n;
-        } else if (await withAsyncTrace(timing, 'indexWorkMs', () => this.index.ensureOrdinal(anchor, guard, onReadWait))) {
-          ordinal = anchor - 1n;
-        } else {
-          ordinal = this.index.indexedRecords - 1n;
-        }
+        ordinal = this.index.indexedRecords - 1n;
+      }
 
-        while (ordinal >= 0n && collected.length <= limit) {
-          guard();
-          if (scanBudget?.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
-            scanTruncatedReason = 'time_limit';
-            break;
-          }
-          const internal = await withAsyncTrace(timing, 'indexWorkMs', () =>
-            this.index.getRecord(ordinal, guard, onReadWait));
-          if (internal === undefined) break;
-          scanTruncatedReason = scanLimitBeforeNextRecord(
-            scanBudget,
-            examinedRecords,
-            examinedBytes,
-          );
-          if (scanTruncatedReason !== undefined) break;
-          if (
-            scanBudget?.maxExaminedBytes !== undefined
-            && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-          ) {
-            scanTruncatedReason = 'byte_limit';
-            break;
-          }
-          if (
-            collected.length > 0
-            && retainedBytes + internal.contentByteLength > returnedByteLimit
-          ) {
-            // Leave the boundary record unconsumed so the next backward page
-            // can present it without sampling excluded data.
-            stoppedByBudget = true;
-            scanTruncatedReason = 'hydration_limit';
-            break;
-          }
-          const candidate = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
-          options.onHydrated?.({ value: candidate.value, ref: candidate.ref, parseState: candidate.state });
-          guard();
-          if (options.predicate !== undefined && candidate.value === undefined) {
-            sawUninspectableRecord = true;
-          }
-          const profile = candidate.value === undefined
-            ? undefined
-            : withTrace(timing, 'projectionMs', () => options.enricher?.project(candidate.value, candidate.ref));
-          if (withTrace(timing, 'projectionMs', () =>
-            this.matches(candidate, options.predicate, options.enricher, profile))) {
-            collected.push(profile === undefined ? { hydrated: candidate } : { hydrated: candidate, profile });
-            retainedBytes += candidate.internal.contentByteLength;
-          }
-          examinedRecords += 1n;
-          examinedBytes += internal.contentByteLength;
-          scanCursor = ordinal;
-          ordinal -= 1n;
+      // Probe for one extra match to distinguish a complete page from one
+      // with more matches or a truncated scan.
+      for (; ordinal >= 0n && collected.length <= limit; ordinal += ordinalStep) {
+        guard();
+        // Check the deadline before touching the index. Probe the next ref
+        // before record/byte limits so an exact budget at EOF stays complete.
+        if (scanBudget?.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
+          scanTruncatedReason = 'time_limit';
+          break;
         }
+        const internal = await withAsyncTrace(timing, 'indexWorkMs', () =>
+          this.index.getRecord(ordinal, guard, onReadWait));
+        if (internal === undefined) break;
+        scanTruncatedReason = scanLimitBeforeNextRecord(
+          scanBudget,
+          examinedRecords,
+          examinedBytes,
+        );
+        if (scanTruncatedReason !== undefined) break;
+        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
+          scanTruncatedReason = 'byte_limit';
+          break;
+        }
+        if (
+          collected.length > 0
+          && retainedBytes + internal.contentByteLength > returnedByteLimit
+        ) {
+          // Leave this record unconsumed for the next page.
+          stoppedByBudget = true;
+          scanTruncatedReason = 'hydration_limit';
+          break;
+        }
+        const candidate = await this.hydrator.hydrate(internal, guard, false, readWindow, timing, onReadWait);
+        options.onHydrated?.({ value: candidate.value, ref: candidate.ref, parseState: candidate.state });
+        guard();
+        if (options.predicate !== undefined && candidate.value === undefined) {
+          sawUninspectableRecord = true;
+        }
+        const profile = candidate.value === undefined
+          ? undefined
+          : withTrace(timing, 'projectionMs', () => options.enricher?.project(candidate.value, candidate.ref));
+        if (withTrace(timing, 'projectionMs', () =>
+          this.matches(candidate, options.predicate, options.enricher, profile))) {
+          collected.push(profile === undefined ? { hydrated: candidate } : { hydrated: candidate, profile });
+          retainedBytes += candidate.internal.contentByteLength;
+        }
+        examinedRecords += 1n;
+        examinedBytes += internal.contentByteLength;
+        scanCursor = ordinal;
       }
 
       const hasExtra = collected.length > limit
@@ -772,10 +718,7 @@ export class JsonlFileEngine {
         if (internal === undefined) break;
         truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
         if (truncatedReason !== undefined) break;
-        if (
-          scanBudget?.maxExaminedBytes !== undefined
-          && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-        ) {
+        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
           truncatedReason = 'byte_limit';
           break;
         }
@@ -809,10 +752,7 @@ export class JsonlFileEngine {
         if (truncatedReason !== undefined) break;
         const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
         if (internal === undefined) break;
-        if (
-          scanBudget?.maxExaminedBytes !== undefined
-          && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-        ) {
+        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
           truncatedReason = 'byte_limit';
           break;
         }
@@ -963,10 +903,7 @@ export class JsonlFileEngine {
       if (internal === undefined) break;
       truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
       if (truncatedReason !== undefined) break;
-      if (
-        scanBudget.maxExaminedBytes !== undefined
-        && examinedBytes + internal.contentByteLength > scanBudget.maxExaminedBytes
-      ) {
+      if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget.maxExaminedBytes)) {
         truncatedReason = 'byte_limit';
         break;
       }

@@ -7,6 +7,7 @@ import { readerActionAuthorized, selectReaderActionTarget, studioReaderViewBindi
 import * as vscode from 'vscode';
 import { findExtensionContributionConflict } from './extension-conflicts';
 import type { DocumentSummary } from '@shared/types';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 import type { MaterialSelectionMessage } from '@shared/contracts/materials';
 import { DocumentController } from './document-controller';
 import { JsonlViewDocument } from './jsonl-view-document';
@@ -1091,7 +1092,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       try { return await JsonlViewDocument.create(uri, cancellation.token, undefined, undefined, undefined, currentOutputChannel); }
       finally { signal.removeEventListener('abort', abort); cancellation.dispose(); }
     },
-    pageSize: uri => Math.min(500, Math.max(20, vscode.workspace.getConfiguration('jsonlView', uri).get<number>('pageSize', 100))),
+    pageSize: uri => Math.min(RECORD_PAGE_LIMITS.maxRowsPerPage,
+      Math.max(20, vscode.workspace.getConfiguration('jsonlView', uri).get<number>('pageSize', 100))),
     hooks: (document, target, current, address) => {
       if (!(document instanceof JsonlViewDocument)) return {};
       const binding = studioReaderViewBinding(address.attachmentId);

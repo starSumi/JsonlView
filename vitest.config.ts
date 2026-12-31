@@ -32,7 +32,13 @@ export default defineConfig({
     include: ['test/**/*.test.ts', 'test/**/*.test.tsx'],
     coverage: {
       reporter: ['text', 'json-summary'],
-      include: ['src/**/*.ts', 'src/**/*.tsx'],
+      include: [
+        'src/**/*.ts',
+        'src/**/*.tsx',
+        'packages/mcp-server/src/contracts/record-page-reader.ts',
+        'packages/mcp-server/src/profiles/dataset-adapter.ts',
+        'packages/mcp-server/src/profiles/shape-discovery.ts',
+      ],
       exclude: ['src/**/*.d.ts'],
       thresholds: {
         statements: 65,

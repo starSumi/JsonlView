@@ -9,6 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type * as vscode from 'vscode';
 import type { AuthorizedSourceSetting, SessionNavigatorBudget, SessionNavigatorScanResult } from '../../src/experimental/session-navigator/types';
 import { createNativeSessionNavigatorProvider } from '../../src/experimental/session-navigator/native-provider';
+import { SourceAuthorizationTransactions } from '../../src/experimental/session-navigator/source-authorization-transactions';
 import { sourceIdFor } from '../../src/experimental/session-navigator/source-config';
 import { CollectionsError } from '../../src/application';
 import { STUDIO_SESSION_PROVIDERS, isStudioSessionsReply, isStudioSessionsRequest, type StudioCollectionIdentity, type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionScope } from '../../src/shared/contracts/studio-sessions';
@@ -3076,6 +3077,36 @@ describe('Session Navigator host lifecycle', () => {
     tree.dispose(); finish();
     expect(await pending).toMatchObject({ type: 'done', outcome: 'cancelled' });
     expect(host.config.get('sessionNavigator.sources')).toEqual([]); expect(host.updates).not.toHaveBeenCalled(); expect(host.scan).not.toHaveBeenCalled();
+  });
+
+  it('cancels a queued source grant after disposal without starting its publication', async () => {
+    host.config.set('sessionNavigator.enabled', false); host.config.set('sessionNavigator.sources', []);
+    const active = await savedPreviewGrant(); const queued = await savedPreviewGrant();
+    const enqueueAuthorization = vi.spyOn(SourceAuthorizationTransactions.prototype, 'serialize');
+    const startAuthorization = vi.spyOn(SourceAuthorizationTransactions.prototype, 'authorizeSourceSettings');
+    host.persist.mockClear();
+    let finish!: () => void;
+    host.persist.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
+    const activeConfirmation = confirmSavedGrant(active);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const queuedConfirmation = confirmSavedGrant(queued);
+
+    try {
+      await vi.waitFor(() => expect(enqueueAuthorization).toHaveBeenCalledTimes(2));
+      expect(startAuthorization).toHaveBeenCalledOnce();
+    } finally {
+      tree.dispose();
+      finish();
+      await Promise.all([activeConfirmation, queuedConfirmation]);
+    }
+
+    expect(await activeConfirmation).toMatchObject({ outcome: 'cancelled' });
+    expect(await queuedConfirmation).toMatchObject({ outcome: 'cancelled' });
+    expect(startAuthorization).toHaveBeenCalledTimes(2);
+    expect(host.persist).toHaveBeenCalledOnce();
+    expect(host.config.get('sessionNavigator.sources')).toEqual([]);
+    expect(host.updates).not.toHaveBeenCalled();
+    expect(host.scan).not.toHaveBeenCalled(); expect(host.probe).not.toHaveBeenCalled();
   });
 
   it('keeps a removed default agent excluded across refresh and authorizes it only after a new SPA grant', async () => {

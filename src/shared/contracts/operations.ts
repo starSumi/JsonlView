@@ -2,6 +2,8 @@
  * Bounded read-only Operations configuration projection.
  * This DTO carries no authorization grant or sensitive configuration value.
  */
+import { RECORD_PAGE_LIMITS } from '../record-page-limits';
+
 export const OPERATIONS_CONFIGURATION_SCHEMA = 'jsonlview.operations-configuration' as const;
 export const OPERATIONS_CONFIGURATION_VERSION = 1 as const;
 
@@ -82,7 +84,7 @@ export function isOperationsConfigurationReply(value: unknown): value is Operati
 }
 
 const NUMERIC_BOUNDS: Readonly<Record<NumericConfigurationKey, readonly [number, number]>> = {
-  'jsonlView.pageSize': [20, 500],
+  'jsonlView.pageSize': [20, RECORD_PAGE_LIMITS.maxRowsPerPage],
   'jsonlView.hydration.maxBytes': [65_536, 4_194_304],
   'jsonlView.hydration.fullMaxBytes': [1_048_576, 268_435_456],
   'jsonlView.hydration.pageMaxBytes': [1_048_576, 268_435_456],

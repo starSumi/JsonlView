@@ -6,6 +6,7 @@ import {
   type OperationsConfigurationKey,
   type OperationsConfigurationSnapshot,
 } from '@shared/contracts/operations';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 
 export interface OperationsConfigurationInspection {
   readonly defaultValue?: unknown;
@@ -21,7 +22,7 @@ type ConfigurationSlot =
   | { readonly state: 'value'; readonly value: number | boolean | 'off' | 'auto' | 'on' };
 
 const NUMERIC_BOUNDS = {
-  'jsonlView.pageSize': [20, 500],
+  'jsonlView.pageSize': [20, RECORD_PAGE_LIMITS.maxRowsPerPage],
   'jsonlView.hydration.maxBytes': [65_536, 4_194_304],
   'jsonlView.hydration.fullMaxBytes': [1_048_576, 268_435_456],
   'jsonlView.hydration.pageMaxBytes': [1_048_576, 268_435_456],
