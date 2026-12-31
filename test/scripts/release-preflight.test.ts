@@ -317,13 +317,21 @@ describe('release candidate integrity', () => {
     expect(workflow).toContain("-PathType Leaf");
     const rebuildStep = workflow.slice(workflow.indexOf('- name: Rebuild native addon from Rust source'));
     expect(rebuildStep.indexOf('pnpm native:build')).toBeLessThan(rebuildStep.indexOf('pnpm build'));
+  });
 
-    const pairedStep = workflow
-      .slice(workflow.indexOf('- name: Package paired npm and registry-targeted VSIX candidates'))
+  it('creates and verifies release archives in the manual extension workflow', async () => {
+    const ci = await readFile(new URL('../../.github/workflows/ci.yml', import.meta.url), 'utf8');
+    const extension = await readFile(new URL('../../.github/workflows/extension-publish.yml', import.meta.url), 'utf8');
+    expect(ci).not.toMatch(/scripts\/(?:prepare-npm-package|package-vsix-candidate|verify-candidate-pair|verify-vsix-targets)\.mjs/);
+    expect(extension).toMatch(/^on:\r?\n  workflow_dispatch:/m);
+    const pairedStep = extension
+      .slice(extension.indexOf('- name: Prepare paired npm and VSIX candidates'))
       .split(/^\s{6}- name:/m)[0] ?? '';
     const lines = pairedStep.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
-    const commandIndexes = lines.flatMap((line, index) => line.startsWith('node scripts/') ? [index] : []);
-    expect(commandIndexes.length).toBeGreaterThanOrEqual(6);
+    expect(pairedStep).toContain("foreach ($target in @('open-vsx', 'marketplace'))");
+    expect(pairedStep).toContain('node scripts/verify-candidate-pair.mjs --npm "$npmTarball" --vsix "$artifact"');
+    const commandIndexes = lines.flatMap((line, index) => /^(?:node scripts\/|pnpm release:preflight )/.test(line) ? [index] : []);
+    expect(commandIndexes).toHaveLength(6);
     for (const index of commandIndexes) {
       expect(lines[index + 1], `missing fail-fast guard after ${lines[index]}`).toBe('if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }');
     }
