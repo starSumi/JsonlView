@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve, sep } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { build } from 'esbuild';
 import { CdpClient } from '../../scripts/cdp-measurement-lifecycle.mjs';
@@ -17,7 +17,9 @@ if (!browserPath || !process.argv[3]) throw new Error('Supply a Chromium executa
 const output = resolve(process.argv[3]);
 await assertOutsideTree(product, output, 'RecordTable DOM evidence');
 await mkdir(output, { recursive: true });
-const profile = await mkdtemp(join(tmpdir(), 'jsonlview-record-table-browser-'));
+const profilePrefix = join(resolve(tmpdir()), 'jsonlview-record-table-browser-');
+const profile = await mkdtemp(profilePrefix);
+if (!resolve(profile).startsWith(profilePrefix)) throw new Error('Unexpected browser profile path');
 const source = (path) => JSON.stringify(join(product, path).replaceAll('\\', '/'));
 const bundled = await build({
   stdin: { resolveDir: product, loader: 'tsx', contents: `
@@ -263,6 +265,5 @@ try {
     new Promise((done) => browser.once('exit', done)), new Promise((done) => setTimeout(done, 3000)),
   ]);
   if (browser.exitCode === null) browser.kill();
-  if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-record-table-browser-`)) throw new Error('Unexpected browser profile path');
   await rm(profile, { recursive: true, force: true, maxRetries: 3 }).catch(() => {});
 }
