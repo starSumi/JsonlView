@@ -45,12 +45,12 @@ await build({
       byteStart:String(index*100),byteEndExclusive:String(index*100+100),contentByteLength:'99',delimiterByteLength:1,parseState:'valid'},
       genericSummary:'Synthetic record '+index,
       cells:columns.map(column => ({columnId:column.id,kind:'string',value:column.label+' '+index}))}));
-    const summary = {snapshot:{documentId:'dom-query',generation:'g1',uri:'file:///synthetic-query.jsonl',scheme:'file',sizeBytes:'9000',
+    const summary = {snapshot:{documentId:'dom-query',generation:'g1',epoch:0,uri:'file:///synthetic-query.jsonl',scheme:'file',sizeBytes:'9000',
       mtimeMs:1,prefixFingerprint:'synthetic',observedAt:'2026-11-14T00:00:00Z'},profileId:'generic',profileSuggestions:[],
       indexedBytes:'9000',indexedRecords:'80',indexingComplete:true,validRecords:'80',problemRecords:'0'};
     window.host = {holdRows:false,reply(request,type,payload) {window.dispatchEvent(new MessageEvent('message',{data:{
       protocolVersion:PROTOCOL_VERSION,direction:'host-to-webview',delivery:'reply',type,documentId:'dom-query',generation:'g1',
-      requestId:request.requestId,payload}}));}};
+      epoch:0,requestId:request.requestId,payload}}));}};
     const attachmentAddress = {generation:'a'.repeat(32),attachmentId:'00000000-0000-4000-8000-000000000133',navigationRevision:1};
     const attachedSource = {uri:'file:///synthetic-attached-query.jsonl',documentId:'attached-query',generation:'g2',epoch:0,pageSize:20};
     window.attachReader = () => window.dispatchEvent(new MessageEvent('message',{data:{
@@ -331,7 +331,11 @@ try {
     && message.payload.type===${JSON.stringify(type)}).map(message=>message.payload)`);
   const attachedRowsBefore = (await attachedRequests('GET_ROWS')).length;
   const nativeRowsBefore = await rowsCount();
-  await click('.studio-rail [aria-label="Document"]');
+  await click('.studio-rail [aria-label="MCP Operations"]');
+  await until(async () => (await attachedRequests('STUDIO_MCP_REQUEST')).some(request => request.payload.action === 'snapshot'));
+  record('MCP observation belongs only to the attached reader', await evaluate(`
+    !document.querySelector('#studio-workspace-panel-mcp').hidden
+    && window.receipt.sent.every(message=>message.type!=='STUDIO_MCP_REQUEST')`));
   await click(queryTrigger);
   record('outer Query route opens and focuses the attached editor alongside its reader', await evaluate(`(() => {
     const canvas=document.querySelector('${queryCanvas}');
@@ -345,6 +349,8 @@ try {
     const target=document.getElementById(splitter?.getAttribute('aria-controls'));
     return target?.matches('${queryCanvas}')&&target.dataset.docked==='true'&&!target.hidden;
   })()`));
+  await click('.studio-rail [aria-label="Document"]');
+  await click(queryTrigger);
   const attachedInput = `${queryCanvas} [data-query-studio]:not([hidden]) [aria-label="Search current records"]`;
   await evaluate(`(() => {
     const input=document.querySelector('${attachedInput}');
