@@ -353,6 +353,11 @@ clipboard path, and never changes activation safety or includes source data.
   The native lockfile resolves memchr 2.8.4 within the Cargo.toml 2.8.3
   requirement. Newline scanning uses memchr and memchr_iter; generated notices
   retain that locked crate's COPYING and LICENSE-MIT without an override.
+  The native lockfile resolves napi 3.18.0, napi-build 2.8.0, napi-derive 3.9.0,
+  napi-derive-backend 9.0.0, and napi-sys 3.4.1. Update the runtime and derive
+  crates together so generated bindings resolve the corresponding runtime
+  symbols. Their crates omit license files, so the notice checker verifies
+  each reviewed MIT override against its upstream revision and license digest.
   Biome uses CLI 2.6.8 with the matching 2.6.8 configuration schema.
   The CodeQL workflow pins init and analyze to
   536ab0cf61cdc964bbc218ac93b5274e7c297b2c (v4.39.7).

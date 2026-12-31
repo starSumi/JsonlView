@@ -16,15 +16,20 @@ const expectedNoticeHeading = 'Rust native dependency inventory\n---------------
 const reviewedLicenseRevisions = new Map([
   ['napi@3.12.4', '1492b220d5ad01807b2dcbd250e8383f9d738311'],
   ['napi@3.12.7', '38162bb0eb324ae24b402982bad3d4ef3f24c90a'],
+  ['napi@3.18.0', '9536901304ccc7bbaa9f5efb6dd68072edf8aeb0'],
   ['napi-build@2.4.2', '31c27a1676a7c4b317f4e144e0a9cb94e8354143'],
   ['napi-build@2.4.4', '38162bb0eb324ae24b402982bad3d4ef3f24c90a'],
   ['napi-build@2.5.0', '2763e12efc855748485129952a6ccb97ac991c06'],
+  ['napi-build@2.8.0', '9536901304ccc7bbaa9f5efb6dd68072edf8aeb0'],
   ['napi-derive@3.6.5', '1492b220d5ad01807b2dcbd250e8383f9d738311'],
   ['napi-derive@3.6.8', '38162bb0eb324ae24b402982bad3d4ef3f24c90a'],
+  ['napi-derive@3.9.0', '9536901304ccc7bbaa9f5efb6dd68072edf8aeb0'],
   ['napi-derive-backend@6.1.3', '31c27a1676a7c4b317f4e144e0a9cb94e8354143'],
   ['napi-derive-backend@6.1.4', '38162bb0eb324ae24b402982bad3d4ef3f24c90a'],
+  ['napi-derive-backend@9.0.0', '3aec61ffbbb72d9da45dbd2a7b84dfb8aef3836b'],
   ['napi-sys@3.3.1', '31c27a1676a7c4b317f4e144e0a9cb94e8354143'],
   ['napi-sys@3.3.2', '38162bb0eb324ae24b402982bad3d4ef3f24c90a'],
+  ['napi-sys@3.4.1', 'd9cb526c15e63ba30e06b4d169068c9854180595'],
 ]);
 
 if (isMainModule()) await main();
