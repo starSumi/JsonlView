@@ -5,6 +5,8 @@
 - Reload the Agent Sessions list from the Sessions workbench overview.
 - Restore the native document when its editor is selected again, and finish
   refreshing the Sessions list even when a session is opening.
+- Keep attached sessions independent in split editors. Route export, Query
+  Studio, and MCP operations to the session shown in the active split.
 - Apply the same scan ceilings to physical, ordinal, and sorted row queries
   and problem scans. Require decimal strings for Webview scan byte limits.
 - Pin vulnerable transitive dependencies to patched versions in the workspace lockfile.
