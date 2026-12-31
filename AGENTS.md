@@ -69,6 +69,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   scan-consumption byte budgets separate from returned-page bytes.
   contracts/scan-budget.ts owns the pure next-record scan-byte admission check;
   src/shared/scan-budget.ts remains its product-side facade.
+  contracts/record-page-reader.ts owns shared page request validation and
+  errors. The application port re-exports those contracts and keeps the
+  product RowPage response type.
   Stdio servers expose a bundled query guide through resources/list and
   resources/read. Guide reads never consult registered source paths or grants;
   advertised tool schemas own the accepted tool arguments.

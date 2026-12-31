@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import {
   isQueryRequestDtoV1,
   isQuerySettlementDtoV1,
@@ -19,9 +19,11 @@ import {
   RECORD_PAGE_MAX_LIMIT,
   RECORD_PAGE_MAX_RESULT_BYTES,
   RecordPageRequestError,
+  type RecordPageReader,
 } from '../../src/application/ports/record-page-reader';
 import { assertProblemPageRequest, ProblemPageRequestError } from '../../src/application/ports/problem-page-reader';
 import { RECORD_PAGE_LIMITS } from '../../src/shared/record-page-limits';
+import type { RowPage } from '../../src/shared/types';
 import {
   assertRecordPageRequest as assertMcpRecordPageRequest,
   RecordPageRequestError as McpRecordPageRequestError,
@@ -76,20 +78,22 @@ describe('versioned query DTO', () => {
     expect(isMcpQueryRequest(aboveLimit)).toBe(false);
   });
 
-  it('enforces the returned-byte ceiling at application and MCP record-page boundaries', () => {
+  it('shares record page validation and errors while retaining the product response type', () => {
+    expect(assertRecordPageRequest).toBe(assertMcpRecordPageRequest);
+    expect(RecordPageRequestError).toBe(McpRecordPageRequestError);
+    expectTypeOf<ReturnType<RecordPageReader['getRows']>>().toEqualTypeOf<Promise<RowPage>>();
+  });
+
+  it('enforces the returned-byte ceiling in the shared record page validator', () => {
     const maximum = String(RECORD_PAGE_LIMITS.maxReturnedBytes);
     const overMaximum = String(RECORD_PAGE_LIMITS.maxReturnedBytes + 1n);
     const atLimit = { limit: 1, maxReturnedBytes: maximum };
     const aboveLimit = { limit: 1, maxReturnedBytes: overMaximum };
 
     expect(() => assertRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage })).not.toThrow();
-    expect(() => assertMcpRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage })).not.toThrow();
     expect(() => assertRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage + 1 })).toThrow(RecordPageRequestError);
-    expect(() => assertMcpRecordPageRequest({ limit: RECORD_PAGE_LIMITS.maxRowsPerPage + 1 })).toThrow(McpRecordPageRequestError);
     expect(() => assertRecordPageRequest(atLimit)).not.toThrow();
-    expect(() => assertMcpRecordPageRequest(atLimit)).not.toThrow();
     expect(() => assertRecordPageRequest(aboveLimit)).toThrow(RecordPageRequestError);
-    expect(() => assertMcpRecordPageRequest(aboveLimit)).toThrow(McpRecordPageRequestError);
   });
 
   it('keeps the same scan ceilings and mandatory deadline in both query DTOs', () => {
@@ -203,7 +207,6 @@ describe('versioned query DTO', () => {
 describe('application scan budget contracts', () => {
   it.each([
     [assertRecordPageRequest, RecordPageRequestError, 'Record'],
-    [assertMcpRecordPageRequest, McpRecordPageRequestError, 'Record'],
     [assertProblemPageRequest, ProblemPageRequestError, 'Problem'],
   ] as const)('preserves optional and bigint budgets at %s', (assertRequest, ErrorType, label) => {
     expect(() => assertRequest({ limit: 1 })).not.toThrow();
