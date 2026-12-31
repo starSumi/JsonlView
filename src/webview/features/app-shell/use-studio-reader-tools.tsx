@@ -66,24 +66,33 @@ export function useStudioReaderTools(reader: StudioReaderAttached | undefined,
   const latest = React.useRef({ active, route, navigate });
   latest.current = { active, route, navigate };
   const [mcpHost, setMcpHost] = React.useState<ToolHost>();
+  const [mcpContextHost, setMcpContextHost] = React.useState<ToolHost>();
   const [diagnosticsHost, setDiagnosticsHost] = React.useState<ToolHost>();
   const [operationsHost, setOperationsHost] = React.useState<ToolHost>();
   const [operationsSection, selectOperationsSection] = React.useState<OperationsTab>('overview');
   const isCurrent = React.useCallback(() => Boolean(reader && current.current && sameStudioReaderAddress(reader, current.current)), [reader, current]);
   const canUse = React.useCallback((tool: StudioReaderTool) => isCurrent() && latest.current.active && latest.current.route === tool, [isCurrent]);
   const openMcp = React.useCallback(() => { if (isCurrent() && latest.current.active) latest.current.navigate('mcp'); }, [isCurrent]);
+  const mcpRefresh = React.useRef<(() => void) | undefined>(undefined);
+  const registerMcpRefresh = React.useCallback((refresh: () => void) => {
+    mcpRefresh.current = refresh;
+    return () => { if (mcpRefresh.current === refresh) mcpRefresh.current = undefined; };
+  }, []);
+  const refreshMcp = () => { if (canUse('mcp')) mcpRefresh.current?.(); };
   const openDiagnostics = React.useCallback(() => { if (isCurrent() && latest.current.active) latest.current.navigate('diagnostics'); }, [isCurrent]);
   // Stable refs only publish on DOM mount/replacement, never on a reader render.
   const mcpRef = React.useMemo(() => toolHostRef(reader, setMcpHost), [reader]);
+  const mcpContextRef = React.useMemo(() => toolHostRef(reader, setMcpContextHost), [reader]);
   const diagnosticsRef = React.useMemo(() => toolHostRef(reader, setDiagnosticsHost), [reader]);
   const operationsRef = React.useMemo(() => toolHostRef(reader, setOperationsHost), [reader]);
   const presentation: StudioReaderToolsPresentation = {
     mcpHost: isCurrent() && mcpHost && mcpHost.owner === reader ? mcpHost.node : null,
+    mcpContextHost: isCurrent() && mcpContextHost && mcpContextHost.owner === reader ? mcpContextHost.node : null,
     diagnosticsHost: isCurrent() && diagnosticsHost && diagnosticsHost.owner === reader ? diagnosticsHost.node : null,
     operationsHost: isCurrent() && operationsHost && operationsHost.owner === reader ? operationsHost.node : null,
     operationsSection, selectOperationsSection,
     route: route === 'mcp' || route === 'diagnostics' || route === 'operations' ? route : undefined,
-    isCurrent, canUse, openMcp, openDiagnostics,
+    isCurrent, canUse, openMcp, registerMcpRefresh, openDiagnostics,
   };
   const page = (tool: StudioReaderTool): React.JSX.Element => <div key={reader?.attachmentId ?? 'no-reader'}
     ref={tool === 'mcp' ? mcpRef : tool === 'operations' ? operationsRef : diagnosticsRef} data-reader-tools-host={tool}>
@@ -92,7 +101,8 @@ export function useStudioReaderTools(reader: StudioReaderAttached | undefined,
       : !active ? <p role="status">Reader tools are paused while Studio is inactive.</p> : null}
   </div>;
   const openOperationsConfiguration = (): void => { selectOperationsSection('configuration'); navigate('operations'); };
-  return { presentation, mcp: page('mcp'), diagnostics: page('diagnostics'), operations: page('operations'),
+  return { presentation, mcp: page('mcp'), mcpContext: <div key={reader?.attachmentId} ref={mcpContextRef} />, refreshMcp,
+    diagnostics: page('diagnostics'), operations: page('operations'),
     operationsNavigation: <OperationsNavigation section={operationsSection} onSectionChange={selectOperationsSection} idPrefix="studio-operations" />,
     openOperationsConfiguration };
 }

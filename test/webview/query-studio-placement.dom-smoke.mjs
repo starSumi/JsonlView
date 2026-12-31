@@ -23,8 +23,10 @@ const source = (path) => JSON.stringify(join(product, path).replaceAll('\\', '/'
 const identity = await createExecutionIdentity({ rootDirectory: product, buildMode: 'test' });
 const manifestPaths = ['src/webview/App.tsx', 'src/webview/features/app-shell/AppShell.tsx',
   'src/webview/features/app-shell/AppWorkspaceHeader.tsx', 'src/webview/features/app-shell/StudioWorkspacePanels.tsx',
-  'src/webview/features/app-shell/use-detail-selection.ts', 'src/webview/features/app-shell/use-studio-reader-tools.tsx',
-  'src/webview/features/studio-reader/StudioReader.tsx', 'src/webview/widgets/detail-drawer/use-detail-drawer-interactions.ts',
+  'src/webview/features/app-shell/use-detail-selection.ts', 'src/webview/features/app-shell/use-embedded-studio.tsx',
+  'src/webview/features/app-shell/use-studio-mcp.tsx', 'src/webview/features/app-shell/use-studio-reader-tools.tsx',
+  'src/webview/features/studio-reader/StudioReader.tsx', 'src/webview/features/studio-reader/StudioReaderToolsSurface.tsx',
+  'src/webview/features/studio-reader/presentation.ts', 'src/webview/widgets/detail-drawer/use-detail-drawer-interactions.ts',
   'src/webview/widgets/workspace-header/workspace-header.tsx', 'test/webview/query-studio-placement.dom-smoke.mjs',
   'src/webview/features/record-query/TopQueryStudio.tsx', 'src/webview/features/record-query/query-studio-placement.ts',
   'src/webview/features/record-query/use-query-studio-shell.ts',
@@ -38,6 +40,7 @@ await build({
     import { createRoot } from 'react-dom/client';
     import { App } from ${source('src/webview/App.tsx')};
     import { PROTOCOL_VERSION, keyPath } from ${source('src/shared/types.ts')};
+    import { OpsStore } from ${source('src/extension/mcp/ops-store.ts')};
     import { recordColumnForPath } from ${source('src/webview/format.ts')};
     import ${source('src/webview/styles.css')};
     const columns = ['status','prompt'].map(name => recordColumnForPath(keyPath(name)));
@@ -48,13 +51,26 @@ await build({
     const summary = {snapshot:{documentId:'dom-query',generation:'g1',epoch:0,uri:'file:///synthetic-query.jsonl',scheme:'file',sizeBytes:'9000',
       mtimeMs:1,prefixFingerprint:'synthetic',observedAt:'2026-11-14T00:00:00Z'},profileId:'generic',profileSuggestions:[],
       indexedBytes:'9000',indexedRecords:'80',indexingComplete:true,validRecords:'80',problemRecords:'0'};
-    window.host = {holdRows:false,reply(request,type,payload) {window.dispatchEvent(new MessageEvent('message',{data:{
-      protocolVersion:PROTOCOL_VERSION,direction:'host-to-webview',delivery:'reply',type,documentId:'dom-query',generation:'g1',
-      epoch:0,requestId:request.requestId,payload}}));}};
+    window.host = {holdRows:false,holdMcpAction:false,reply(request,type,payload) {window.dispatchEvent(new MessageEvent('message',{data:{
+      protocolVersion:PROTOCOL_VERSION,direction:'host-to-webview',delivery:'reply',type,documentId:'dom-query',generation:'g1',epoch:0,
+      requestId:request.requestId,payload}}));}};
+    window.openMcpFromHost = () => window.dispatchEvent(new MessageEvent('message',{data:{
+      protocolVersion:PROTOCOL_VERSION,direction:'host-to-webview',delivery:'broadcast',type:'OPEN_STUDIO_MCP',
+      documentId:'dom-query',generation:'g1',epoch:0,requestId:'',payload:{version:1}}}));
+    const opsSnapshot = new OpsStore().snapshot();
+    const mcpResult = (message, grantedCount) => ({
+      version:1,action:message.payload.action,outcome:'accepted',snapshot:opsSnapshot,
+      access:{revision:1,trusted:true,grantedCount,contentEnabledCount:0},
+    });
     const attachmentAddress = {generation:'a'.repeat(32),attachmentId:'00000000-0000-4000-8000-000000000133',navigationRevision:1};
     const attachedSource = {uri:'file:///synthetic-attached-query.jsonl',documentId:'attached-query',generation:'g2',epoch:0,pageSize:20};
-    window.attachReader = () => window.dispatchEvent(new MessageEvent('message',{data:{
-      ...attachmentAddress,type:'STUDIO_READER_ATTACHED',protocolVersion:1,source:attachedSource}}));
+    window.attachReader = () => {
+      attachmentAddress.navigationRevision++;
+      window.dispatchEvent(new MessageEvent('message',{data:{
+        ...attachmentAddress,type:'STUDIO_READER_ATTACHED',protocolVersion:1,source:attachedSource}}));
+    };
+    window.retireReader = () => window.dispatchEvent(new MessageEvent('message',{data:{
+      ...attachmentAddress,type:'STUDIO_READER_RETIRED',protocolVersion:1,reason:'unavailable'}}));
     const attachedRows = rows.map(row=>({...row,ref:{...row.ref,generation:attachedSource.generation}}));
     const replyToAttached = (request,type,payload) => window.dispatchEvent(new MessageEvent('message',{data:{
       ...attachmentAddress,type:'STUDIO_READER_MESSAGE',protocolVersion:1,payload:{
@@ -71,6 +87,7 @@ await build({
         if(message.type==='GET_DETAIL') replyToAttached(message,'DETAIL',{ref:message.payload.ref,rawPreview:'{"status":"ready"}',
           rawComplete:true,value:{status:'ready'},problems:[]});
         if(message.type==='GET_SCHEMA') replyToAttached(message,'SCHEMA',{fields:[],totalFields:0,complete:true});
+        if(message.type==='STUDIO_MCP_REQUEST') replyToAttached(message,'STUDIO_MCP_RESULT',mcpResult(message,7));
         return;
       }
       if(request.type==='READY') window.host.reply(request,'OPENED',summary);
@@ -81,6 +98,9 @@ await build({
         rawPreview:JSON.stringify({status:'ready',prompt:'Synthetic record '+request.payload.ref.ordinal}),
         rawComplete:true,value:{status:'ready',prompt:'Synthetic record '+request.payload.ref.ordinal},problems:[]});
       if(request.type==='GET_SCHEMA') window.host.reply(request,'SCHEMA',{fields:[],totalFields:0,complete:true});
+      if(request.type==='STUDIO_MCP_REQUEST' && !(window.host.holdMcpAction && request.payload.action==='grant')) {
+        window.host.reply(request,'STUDIO_MCP_RESULT',mcpResult(request,2));
+      }
     };
     createRoot(document.getElementById('root')).render(<App />);
   ` },
@@ -319,6 +339,7 @@ try {
   record('the hidden native Inspector does not intercept Escape in Sessions', await evaluate(`
     document.querySelector('#studio-drawer').hidden&&Boolean(document.querySelector('.app-shell[hidden] .detail-drawer .detail-content'))`));
   await click('.studio-rail [aria-label="Document"]');
+  await until(() => evaluate(`Boolean(document.querySelector('${attached} ${firstRow}'))`));
   await click(`${attached} ${firstRow}`);
   await until(() => evaluate(`Boolean(document.querySelector('${attachedDetail} .detail-content'))`));
   await click('.studio-rail [aria-label="Agent Sessions"]');
@@ -327,15 +348,12 @@ try {
   record('the hidden attached Inspector does not intercept Escape in Sessions', await evaluate(`
     document.querySelector('#studio-drawer').hidden&&Boolean(document.querySelector('${attachedDetail} .detail-content'))`));
   await click('.studio-rail [aria-label="Document"]');
+  await until(() => evaluate(`Boolean(document.querySelector('${attached} ${firstRow}'))`));
   const attachedRequests = type => evaluate(`window.receipt.sent.filter(message=>message.type==='STUDIO_READER_REQUEST'
     && message.payload.type===${JSON.stringify(type)}).map(message=>message.payload)`);
   const attachedRowsBefore = (await attachedRequests('GET_ROWS')).length;
   const nativeRowsBefore = await rowsCount();
-  await click('.studio-rail [aria-label="MCP Operations"]');
-  await until(async () => (await attachedRequests('STUDIO_MCP_REQUEST')).some(request => request.payload.action === 'snapshot'));
-  record('MCP observation belongs only to the attached reader', await evaluate(`
-    !document.querySelector('#studio-workspace-panel-mcp').hidden
-    && window.receipt.sent.every(message=>message.type!=='STUDIO_MCP_REQUEST')`));
+  await click('.studio-rail [aria-label="Document"]');
   await click(queryTrigger);
   record('outer Query route opens and focuses the attached editor alongside its reader', await evaluate(`(() => {
     const canvas=document.querySelector('${queryCanvas}');
@@ -349,8 +367,6 @@ try {
     const target=document.getElementById(splitter?.getAttribute('aria-controls'));
     return target?.matches('${queryCanvas}')&&target.dataset.docked==='true'&&!target.hidden;
   })()`));
-  await click('.studio-rail [aria-label="Document"]');
-  await click(queryTrigger);
   const attachedInput = `${queryCanvas} [data-query-studio]:not([hidden]) [aria-label="Search current records"]`;
   await evaluate(`(() => {
     const input=document.querySelector('${attachedInput}');
@@ -397,6 +413,48 @@ try {
   record('an accepted result keeps attached Query and its focus in the outer workspace', await evaluate(`
     document.querySelector('${queryCanvas}').contains(document.activeElement)
     && !document.querySelector('${queryCanvas}').hidden`) && await rowsCount() === nativeRowsBefore);
+  const mcpRequests = () => attachedRequests('STUDIO_MCP_REQUEST');
+  const nativeMcpCount = () => evaluate(`window.receipt.sent.filter(message=>message.type==='STUDIO_MCP_REQUEST').length`);
+  const mcpPanel = '#studio-workspace-panel-mcp';
+  const mcpCountBeforeReopen = (await mcpRequests()).length;
+  await click('.studio-rail [aria-label="MCP Operations"]');
+  await until(() => evaluate(`document.querySelector('${mcpPanel}').textContent.includes('7 Host session grants')`));
+  await until(async () => (await mcpRequests()).length > mcpCountBeforeReopen);
+  record('reopening MCP Operations observes only the attached reader', await nativeMcpCount() === 0
+    && (await mcpRequests()).slice(mcpCountBeforeReopen).map(request => request.payload.action).join() === 'snapshot');
+  const mcpCountBeforeCommand = (await mcpRequests()).length;
+  await evaluate('window.openMcpFromHost()');
+  await until(async () => (await mcpRequests()).length > mcpCountBeforeCommand);
+  record('the native command opens the shared MCP context and refreshes the attached reader', await nativeMcpCount() === 0
+    && (await mcpRequests()).slice(mcpCountBeforeCommand).map(request => request.payload.action).join() === 'refresh'
+    && await evaluate(`(() => {
+      const drawer=document.querySelector('#studio-drawer');
+      const access=drawer.querySelector('a[href="#studio-mcp-access"]');
+      return !drawer.hidden&&access?.textContent.includes('7 Host grants')
+        &&document.querySelector('${mcpPanel}').contains(document.getElementById('studio-mcp-access'));
+    })()`));
+  await click(`${mcpPanel} .studio-mcp > .studio-drawer-actions > button:first-child`);
+  await until(async () => (await mcpRequests()).length > mcpCountBeforeCommand + 1);
+  record('manual refresh stays on the attached MCP transport', await nativeMcpCount() === 0
+    && (await mcpRequests()).slice(mcpCountBeforeCommand + 1).map(request => request.payload.action).join() === 'refresh');
+  await click(queryTrigger);
+  record('Query opens from MCP Operations with focus in the attached editor', await evaluate(`(() => {
+    const canvas=document.querySelector('${queryCanvas}');
+    return !canvas.hidden&&canvas.querySelector('[data-query-studio]:not([hidden])')?.contains(document.activeElement);
+  })()`));
+  await click(queryTrigger);
+  await until(() => evaluate(`!document.querySelector('${mcpPanel}').hidden`));
+  await evaluate('window.retireReader()');
+  await until(() => evaluate(`document.querySelector('${mcpPanel}').textContent.includes('2 Host session grants')`));
+  await evaluate('window.host.holdMcpAction=true');
+  await click(`${mcpPanel} .studio-mcp-access .studio-drawer-actions > button:first-child`);
+  await until(async () => await nativeMcpCount() === 2);
+  const nativeGrantId = await evaluate(`window.receipt.sent.find(message=>message.type==='STUDIO_MCP_REQUEST'
+    && message.payload.action==='grant').requestId`);
+  await evaluate('window.attachReader()');
+  await until(() => evaluate(`window.receipt.sent.some(message=>message.type==='CANCEL'
+    && message.payload.targetRequestId===${JSON.stringify(nativeGrantId)})`));
+  record('attaching the new reader cancels the previous native MCP action', await nativeMcpCount() === 2);
   record('fixture reports no browser errors', await evaluate('window.receipt.errors.length===0'));
   const receipt = { source: { product, head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: product, encoding: 'utf8' }).trim(),
     manifest, script: relative(product, fileURLToPath(import.meta.url)) }, checks, viewports, screenshots,

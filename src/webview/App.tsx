@@ -204,7 +204,11 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const preferenceMessages = useRef(createAppMessageObservers(clientRef.current)).current;
   useLayoutEffect(() => runtime.registerCancellationOwner?.(requestId => clientRef.current.ownsCancellation(requestId)), [runtime]);
   const embeddedStudio = useEmbeddedStudio(clientRef.current, activeAppDrawer, state.summary?.snapshot, setActiveAppDrawer,
-    { disabled: readerRuntime !== undefined, readerTools: attachedSession ? attachedTools.presentation : studioTools,
+    { disabled: readerRuntime !== undefined, readerTools: studioTools,
+      attachedMcp: attachmentGeneration === undefined ? undefined : {
+        isCurrent: () => attachedAddress.current !== undefined,
+        refresh: attachedTools.refreshMcp,
+      },
       attachedReaderSelection: attachmentGeneration === undefined ? undefined : { current: currentSession, invalidate: clearAttachedSession },
       leftPaneWidth: studioLeftPaneWidth, initialNavigation: navigation, consumedNavigationId, workspaceRoute: studioWorkspace.active,
       resourceLocations: { initial: restored.studioResourceLocations,
@@ -1054,11 +1058,12 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     {attachedQuery ? createPortal(queryContent, attachedQuery.canvas) : null}
     <StudioReaderToolsSurface tools={studioTools} mcp={state.summary?.snapshot.epoch === undefined
       ? <p role="status">Reader context is not ready. Open a session in Agent Sessions to use MCP Operations.</p>
-      : effectiveStudio.mcpDiagnostics}
+      : effectiveStudio.mcpDiagnostics} mcpContext={effectiveStudio.contexts?.mcp}
       diagnostics={<StudioReaderDiagnostics phase={state.phase} error={state.error} status={diagnosticActionStatus} onDiagnose={diagnoseError} />}
       operations={operations.content} />
     <AppShell readerOnly={readerRuntime !== undefined} activeDrawer={activeAppDrawer} initialLeftPaneWidth={studioLeftPaneWidth} leftPaneWidthRevision={leftPaneWidthRevision} onLeftPaneWidthChange={setStudioLeftPaneWidth}
       workspace={studioWorkspace} workspaceContexts={{ ...effectiveStudio.contexts,
+        mcp: attachedSession ? attachedTools.mcpContext : effectiveStudio.contexts?.mcp,
         operations: attachedSession ? attachedTools.operationsNavigation : operations.navigation }} workspacePages={{ ...effectiveStudio.pages, history: effectiveStudio.drawers?.history,
         import: <StudioDrawers drawer="import" studio={effectiveStudio} onOpenNativeNavigator={openNavigator} />,
         mcp: attachedSession ? attachedTools.mcp : effectiveStudio.mcpDiagnostics,

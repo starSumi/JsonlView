@@ -3,7 +3,6 @@ import type { ExtensionMessage } from '@shared/types';
 import type { OpsSnapshot } from '@shared/contracts/mcp-ops';
 import { studioMcpIsObservation, type StudioMcpAccess, type StudioMcpRequest } from '@shared/contracts/studio-mcp';
 import type { VsCodeMessageClient } from '../../protocol-client';
-import type { ActiveAppDrawer } from './app-shell-state';
 import type { StudioMcpUi } from './StudioMcp';
 import { StudioMcpObservation } from './studio-mcp-observation';
 
@@ -17,7 +16,7 @@ const outcomes = {
 /** Shares the existing reader client. It never owns source, query or detail state. */
 export function useStudioMcp(client: VsCodeMessageClient, activeDrawer: string,
   summary: { documentId: string; generation: string; epoch?: number } | undefined,
-  setActiveDrawer: React.Dispatch<React.SetStateAction<ActiveAppDrawer>>, admit?: () => boolean) {
+  openMcp: () => void, admit?: () => boolean) {
   const [snapshot, setSnapshot] = React.useState<OpsSnapshot>();
   const [access, setAccess] = React.useState<StudioMcpAccess>();
   const [status, setStatus] = React.useState<string>();
@@ -54,6 +53,7 @@ export function useStudioMcp(client: VsCodeMessageClient, activeDrawer: string,
     owned.current.set(pending.id, payload);
     if (!observation) { setBusy(true); setStatus('Waiting for the Host action…'); }
   }, [client, cancel]);
+  const refresh = React.useCallback(() => request({ version: 1, action: 'refresh' }), [request]);
   const observation = React.useMemo(() => new StudioMcpObservation(
     () => request({ version: 1, action: 'snapshot' }), () => cancel('mcp-observation')), [request, cancel]);
   React.useEffect(() => {
@@ -77,8 +77,8 @@ export function useStudioMcp(client: VsCodeMessageClient, activeDrawer: string,
       return true;
     }
     if (message.type === 'OPEN_STUDIO_MCP') {
-      setActiveDrawer('mcp');
-      if (diagnosticsOpen) request({ version: 1, action: 'refresh' });
+      openMcp();
+      refresh();
       return true;
     }
     const pending = owned.current.get(message.requestId);
@@ -99,5 +99,5 @@ export function useStudioMcp(client: VsCodeMessageClient, activeDrawer: string,
     return true;
   };
   const ui: StudioMcpUi = { snapshot, access, status, busy, detail, request };
-  return { ui, receive };
+  return { ui, receive, refresh };
 }

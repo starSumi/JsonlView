@@ -57,6 +57,7 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     consumedNavigationId?: string | undefined;
     workspaceRoute?: StudioWorkspaceRoute | null;
     readerTools?: StudioReaderToolsPresentation | undefined;
+    attachedMcp?: { isCurrent(): boolean; refresh(): void } | undefined;
     /** Presence makes the attachment acknowledgement the current-marker owner. */
     attachedReaderSelection?: { readonly current: StudioSessionSelection | undefined; readonly invalidate: () => void } | undefined;
     resourceLocations?: StudioResourceLocationStore;
@@ -64,9 +65,19 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
   const resourceDrawer = shell?.workspaceRoute === undefined ? activeDrawer : shell.workspaceRoute ?? 'none';
   const attachedReaderSelection = shell?.attachedReaderSelection;
   const tools = shell?.readerTools;
-  const mcp = useStudioMcp(client, tools ? tools.canUse('mcp') ? 'mcp' : 'none' : shell?.disabled ? 'none' : resourceDrawer,
-    shell?.disabled && !tools ? undefined : summary, tools ? () => tools.openMcp() : setActiveDrawer,
-    tools ? () => tools.canUse('mcp') : undefined);
+  const attachedMcp = shell?.attachedMcp;
+  const mcpRoute = (tools ? tools.canUse('mcp') : !shell?.disabled && resourceDrawer === 'mcp') ? 'mcp' : 'none';
+  const mcpSummary = (shell?.disabled && !tools) || attachedMcp?.isCurrent() ? undefined : summary;
+  const mcp = useStudioMcp(client, mcpRoute, mcpSummary,
+    () => {
+      if (tools) tools.openMcp();
+      else {
+        setActiveDrawer('mcp');
+        if (attachedMcp?.isCurrent()) attachedMcp.refresh();
+      }
+    },
+    tools ? () => tools.canUse('mcp') : attachedMcp ? () => !attachedMcp.isCurrent() : undefined);
+  React.useLayoutEffect(() => tools?.registerMcpRefresh?.(mcp.refresh), [tools?.registerMcpRefresh, mcp.refresh]);
   const [sessions, setSessions] = React.useState<SessionsState>({ scope: shell?.initialNavigation?.presentation.section === 'sessions'
     ? shell.initialNavigation.presentation.scope : { provider: 'all', sort: 'activity' }, enabled: false,
     catalogState: 'loading',
