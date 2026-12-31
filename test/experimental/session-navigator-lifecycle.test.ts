@@ -862,6 +862,40 @@ async function loadedEntity() {
 }
 
 describe('Session Navigator host lifecycle', () => {
+  it.each(['workbench', 'shared reveal'] as const)('preserves a pending %s open when a split opens its own reader', async route => {
+    await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
+    await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
+    const node = await loadedEntity();
+    const { sourceId, generation, nativeId } = node.entity;
+    const split = await studioConsumer(sourceId, 'split-independent');
+    await studioAttention(sourceId);
+    const openRequest = { type: 'open', selected: { sourceId, generation, nativeId } } as const;
+    const shown = { kind: 'session-reveal', outcome: 'shown', anchorOrdinal: '0', requestId: 'reveal',
+      documentId: 'doc', generation: 'document-generation' } as const;
+    let target: ValidatedSessionOpenTarget | undefined;
+    let finish!: (result: typeof shown) => void;
+    const receipt = new Promise<typeof shown>(resolve => { finish = resolve; });
+    const openShared: SessionNavigatorValidatedTargetOpener = async candidate => { target = candidate; return receipt; };
+    const signal = new AbortController().signal;
+    const pending = route === 'workbench'
+      ? tree.handleEmbeddedSessions(studioViewId, { ...openRequest, version: 1, revision: studioRevision,
+        scope: { provider: 'all', sourceId, sort: 'activity' } }, signal, () => true, openShared)
+      : tree.reveal(node, () => true, signal, undefined, undefined, openShared);
+
+    try {
+      await vi.waitFor(() => expect(target).toBeDefined());
+      await expect(split.send(openRequest, async () => shown)).resolves.toMatchObject({ type: 'done', outcome: 'shown' });
+      expect(target?.isCurrentAndAuthorized()).toBe(true);
+      expect(target?.transferSelection()).toBeDefined();
+      finish(shown);
+      await expect(pending).resolves.toMatchObject({ outcome: 'shown' });
+      expect(host.execute).not.toHaveBeenCalled();
+    } finally {
+      finish(shown);
+      await pending;
+    }
+  });
+
   it('keeps split-panel opens current when an earlier panel settles last', async () => {
     await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
     await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');

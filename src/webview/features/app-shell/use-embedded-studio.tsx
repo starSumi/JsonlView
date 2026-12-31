@@ -57,9 +57,12 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     consumedNavigationId?: string | undefined;
     workspaceRoute?: StudioWorkspaceRoute | null;
     readerTools?: StudioReaderToolsPresentation | undefined;
+    /** Presence makes the attachment acknowledgement the current-marker owner. */
+    attachedReaderSelection?: { readonly current: StudioSessionSelection | undefined } | undefined;
     resourceLocations?: StudioResourceLocationStore;
     onNavigate: (presentation: StudioNavigationPresentation) => void }): EmbeddedStudioController {
   const resourceDrawer = shell?.workspaceRoute === undefined ? activeDrawer : shell.workspaceRoute ?? 'none';
+  const attachedReaderSelection = shell?.attachedReaderSelection;
   const tools = shell?.readerTools;
   const mcp = useStudioMcp(client, tools ? tools.canUse('mcp') ? 'mcp' : 'none' : shell?.disabled ? 'none' : resourceDrawer,
     shell?.disabled && !tools ? undefined : summary, tools ? () => tools.openMcp() : setActiveDrawer,
@@ -726,7 +729,7 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         updateSessions(current => ({ ...current, catalogState: 'known', scope: reply.sort === undefined ? current.scope : { ...current.scope, sort: reply.sort }, enabled: reply.enabled, rows: reply.rows, sources: reply.sources,
           nextCursor: reply.nextCursor, busy: [...owned.current.values()].some(pending => pending.lane === 'sessions-action'
             && pending.revision === revision.current && pending.action !== 'open'),
-          currentSession: matches ? navigation.tree.selected : current.currentSession,
+          currentSession: matches && attachedReaderSelection === undefined ? navigation.tree.selected : current.currentSession,
           treeRestoration: matches && navigation.interaction === treeInteraction.current ? { key: navigation.key, tree: navigation.tree } : undefined,
           treeNotice: restores && !matches ? 'The opened session is no longer on this Sessions page.' : current.treeNotice,
           status: current.scope.sourceId !== undefined && !reply.sources.some(source => source.sourceId === current.scope.sourceId)
@@ -758,7 +761,8 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
           const opened = lastOpen.current;
           lastOpen.current = undefined;
           if (opened !== undefined && reply.outcome === 'shown' && opened.interaction === treeInteraction.current) {
-            updateSessions(current => ({ ...current, currentSession: opened.selected, status: undefined }));
+            updateSessions(current => ({ ...current, status: undefined,
+              currentSession: attachedReaderSelection === undefined ? opened.selected : current.currentSession }));
           } else if (reply.outcome !== 'shown') {
             updateSessions(current => ({ ...current, status: `Session action: ${reply.outcome}.` }));
           }
@@ -812,7 +816,8 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     currentCollectionEntryId: resourceReturn.locations.selected.collections?.entryId,
     currentPreviewId: resourceReturn.locations.selected.previews?.previewId,
     treeVisible: activeDrawer === 'sessions' && catalogActive(),
-    navigationRevision, currentSession: sessions.currentSession, treeRestoration: sessions.treeRestoration,
+    navigationRevision, currentSession: attachedReaderSelection === undefined ? sessions.currentSession : attachedReaderSelection.current,
+    treeRestoration: sessions.treeRestoration,
     treeRestoring: awaitingTreeTicket || (treeNavigation.current !== undefined && treeNavigation.current.interaction === treeInteraction.current),
     onTreeInteraction, scope: sessions.scope, enabled: sessions.enabled, catalogState: sessions.catalogState, sources: sessions.sources, rows: sessions.rows,
     branchPages: treePages.pages, onBranch: treePages.request, onBranchCollapse: treePages.collapse,

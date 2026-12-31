@@ -1240,6 +1240,58 @@ describe('App column presentation and projection boundary', () => {
     expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
   });
 
+  it.each(['reselection', 'retirement'] as const)('clears the confirmed Sessions marker on native reader %s', exit => {
+    Object.assign(document, { visibilityState: 'visible' });
+    document.body.dataset.nativeDocumentActivation = JSON.stringify(nativeActivation);
+    document.body.dataset.studioReaderGeneration = 'a'.repeat(32);
+    boot();
+    props(AppShell).workspace!.showSessions(); commit();
+    const selected = { sourceId: 'source', generation: 'catalog-1', nativeId: 'session' };
+    const source = { sourceId: selected.sourceId, generation: selected.generation, label: 'Codex', provider: 'codex',
+      count: 1, status: 'cached', hasMore: false,
+      reference: { providerId: 'codex', sourceId: selected.sourceId, nativeId: '@source', referenceKind: 'source' } } as const;
+    const row = { ...selected, providerId: source.provider, label: 'Synthetic session', kind: 'session', hasChildren: false } as const;
+    const list = catalogRequests().at(-1)!;
+    if (list?.type !== 'SESSIONS_REQUEST') throw new Error('Expected a Sessions catalog request');
+    deliver('SESSIONS_RESULT', { version: 1, type: 'page', revision: list.payload.revision, enabled: true, sources: [source], rows: [row] }, list);
+    sessionDrawer().onAction({ type: 'open', selected }); commit();
+    const open = last('SESSIONS_REQUEST');
+    expect(open.payload).toMatchObject({ type: 'open', selected });
+    deliver('SESSIONS_RESULT', { version: 1, type: 'done', revision: open.payload.revision, outcome: 'shown' }, open);
+    expect(sessionDrawer().currentSession).toBeUndefined();
+
+    const address = { generation: 'a'.repeat(32), attachmentId: '00000000-0000-4000-8000-000000000126', navigationRevision: 2 };
+    const identity = { documentId: 'attached', generation: 'source-1', epoch: 1 };
+    const shown = { ...address, type: 'STUDIO_READER_SHOWN', protocolVersion: 1, source: identity, selected };
+    const retired = { ...address, type: 'STUDIO_READER_RETIRED', protocolVersion: 1, reason: 'unavailable' };
+    const send = (data: unknown) => { browser.dispatchEvent(new MessageEvent('message', { data })); commit(); };
+    send({ ...address, type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
+      source: { ...identity, uri: 'file:///synthetic-session.jsonl', pageSize: 20 } });
+    send({ ...shown, navigationRevision: 1 });
+    send({ ...shown, source: { ...identity, epoch: 2 } });
+    expect(sessionDrawer().currentSession).toBeUndefined();
+    send(shown);
+    expect(sessionDrawer().currentSession).toEqual(selected);
+    send({ ...retired, navigationRevision: 1 });
+    expect(sessionDrawer().currentSession).toEqual(selected);
+    send({ ...retired, reason: 'superseded' });
+    expect(sessionDrawer().currentSession).toEqual(selected);
+    const replacement = { ...address, attachmentId: '00000000-0000-4000-8000-000000000127', navigationRevision: 3 };
+    send({ ...replacement, type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
+      source: { ...identity, uri: 'file:///synthetic-session.jsonl', pageSize: 20 } });
+    expect(sessionDrawer().currentSession).toEqual(selected);
+    const nextSelected = { ...selected, nativeId: 'next-session' };
+    send({ ...shown, ...replacement, selected: nextSelected });
+    send(retired);
+    expect(sessionDrawer().currentSession).toEqual(nextSelected);
+
+    if (exit === 'reselection') activateNative(2);
+    else send({ ...retired, ...replacement });
+    send({ ...shown, ...replacement, selected: nextSelected });
+    expect(sessionDrawer().currentSession).toBeUndefined();
+    expect(sessionDrawer().rows).toEqual([row]);
+  });
+
   it.each(['sessions', 'empty', 'new-view', 'new-revision'] as const)('paints Document with the left pane closed for a fresh native open over restored %s tabs', restored => {
     const seed = { ...nativeActivation, revision: restored === 'new-revision' ? 2 : 1 };
     document.body.dataset.nativeDocumentActivation = JSON.stringify(seed);

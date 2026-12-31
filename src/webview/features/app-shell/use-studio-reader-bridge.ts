@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { isStudioReaderEnvelope, sameStudioReaderAddress, type StudioReaderAttached, type StudioReaderShown } from '@shared/contracts/studio-reader';
+import { confirmsStudioReader, isStudioReaderEnvelope, sameStudioReaderAddress, type StudioReaderAttached, type StudioReaderShown } from '@shared/contracts/studio-reader';
 import type { StudioSessionSelection } from '@shared/contracts/studio-sessions';
 
 type SessionInfoOwner =
@@ -27,9 +27,7 @@ export function useStudioReaderBridge(generation: string) {
         setReader(value);
       } else if (value.type === 'STUDIO_READER_SHOWN') {
         const attached = readerAddress.current;
-        if (!attached || !sameStudioReaderAddress(value, attached)
-          || value.navigationRevision !== readerRevision.current || value.source.documentId !== attached.source.documentId
-          || value.source.generation !== attached.source.generation || value.source.epoch !== attached.source.epoch) return;
+        if (!attached || value.navigationRevision !== readerRevision.current || !confirmsStudioReader(value, attached)) return;
         confirmedReader.current = value;
         setCurrentSession(value.selected);
         const owner = sessionInfoOwner.current;

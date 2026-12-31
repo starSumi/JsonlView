@@ -25,7 +25,6 @@ export interface SessionRevealDependencies {
   readonly providerFor: (setting: AuthorizedSourceSetting) => SessionNavigatorProvider;
   readonly isEnabled: () => boolean;
   readonly isDisposed: () => boolean;
-  readonly currentSequence: () => number;
   readonly revealRegistry: RevealIntentRegistry;
   readonly onCatalogHint: (change: StudioSessionsChange) => void;
   readonly openWithEditor: (uri: vscode.Uri) => Thenable<unknown>;
@@ -45,11 +44,9 @@ export class SessionRevealService {
     presentation: StudioNavigationPresentation | undefined,
     additionalGrant: (() => boolean) | undefined,
     openValidatedTarget: SessionNavigatorValidatedTargetOpener | undefined,
-    sequence: number,
-    isLatestOverride?: () => boolean,
+    isLatest: () => boolean,
   ): Promise<RevealOpenResult | undefined> {
     const { dependencies } = this;
-    const isLatest = isLatestOverride ?? (() => sequence === dependencies.currentSequence());
     dependencies.revealRegistry.retireUnauthorized('superseded');
     let dispatched = false;
     const currentIntent = (): boolean => isLatest()

@@ -241,9 +241,8 @@ export class SessionNavigatorService implements vscode.Disposable {
           if (!current() || arrival < order.accepted) return 'stale';
           order.accepted = arrival;
           const isLatest = () => this.#panelRevealOrder.get(viewId) === order && order.accepted === arrival;
-          const sequence = ++this.#revealSequence;
           return (await this.#sessionReveal.reveal(entity, current, openSignal, presentation, undefined,
-            openValidatedTarget, sequence, isLatest))?.outcome;
+            openValidatedTarget, isLatest))?.outcome;
         };
       }
       const arrival = ++this.#openArrival;
@@ -251,7 +250,8 @@ export class SessionNavigatorService implements vscode.Disposable {
         if (!current() || arrival < this.#acceptedOpenArrival) return 'stale';
         this.#acceptedOpenArrival = arrival;
         const sequence = ++this.#revealSequence;
-        return (await this.#sessionReveal.reveal(entity, current, openSignal, presentation, undefined, openValidatedTarget, sequence))?.outcome;
+        return (await this.#sessionReveal.reveal(entity, current, openSignal, presentation, undefined, openValidatedTarget,
+          () => sequence === this.#revealSequence))?.outcome;
       };
     }, onPageCommitted, openOrder === 'panel' && openValidatedTarget !== undefined);
   }
@@ -741,7 +741,6 @@ export class SessionNavigatorService implements vscode.Disposable {
       providerFor: setting => this.providerFor(setting),
       isEnabled: () => this.isEnabled(),
       isDisposed: () => this.#disposed,
-      currentSequence: () => this.#revealSequence,
       revealRegistry: this.#revealRegistry,
       onCatalogHint: change => this.#changed.fire(change),
       openWithEditor: uri => vscode.commands.executeCommand('vscode.openWith', uri, 'jsonlView.editor'),
@@ -1239,7 +1238,8 @@ export class SessionNavigatorService implements vscode.Disposable {
     openValidatedTarget?: SessionNavigatorValidatedTargetOpener): Promise<RevealOpenResult | undefined> {
     this.#acceptedOpenArrival = ++this.#openArrival;
     const sequence = ++this.#revealSequence;
-    return this.#sessionReveal.reveal(node.entity, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget, sequence);
+    return this.#sessionReveal.reveal(node.entity, actionCurrent, signal, presentation, additionalGrant, openValidatedTarget,
+      () => sequence === this.#revealSequence);
   }
 
   public dispose(): void {

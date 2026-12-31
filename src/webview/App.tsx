@@ -142,8 +142,9 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [pageInput, setPageInputState] = React.useState('1');
   const [previewStatus, setPreviewStatus] = React.useState<TemporaryPreviewStatus>();
   const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset, readerRuntime === undefined);
-  const { attachedSession, attachedAddress, clearAttachedSession } = useEmbeddedStudioReader(
-    readerRuntime === undefined ? document.body.dataset.studioReaderGeneration : undefined,
+  const attachmentGeneration = readerRuntime === undefined ? document.body.dataset.studioReaderGeneration : undefined;
+  const { attachedSession, attachedAddress, currentSession, clearAttachedSession } = useEmbeddedStudioReader(
+    attachmentGeneration,
     () => {
       if (studioWorkspace.active !== 'document' && activeAppDrawer === 'sessions') studioWorkspace.showDocument();
     },
@@ -204,6 +205,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   useLayoutEffect(() => runtime.registerCancellationOwner?.(requestId => clientRef.current.ownsCancellation(requestId)), [runtime]);
   const embeddedStudio = useEmbeddedStudio(clientRef.current, activeAppDrawer, state.summary?.snapshot, setActiveAppDrawer,
     { disabled: readerRuntime !== undefined, readerTools: attachedSession ? attachedTools.presentation : studioTools,
+      attachedReaderSelection: attachmentGeneration === undefined ? undefined : { current: currentSession },
       leftPaneWidth: studioLeftPaneWidth, initialNavigation: navigation, consumedNavigationId, workspaceRoute: studioWorkspace.active,
       resourceLocations: { initial: restored.studioResourceLocations,
         persist: locations => vscode.setState({ ...vscode.getState(), studioResourceLocations: locations }) }, onNavigate: presentation => {
