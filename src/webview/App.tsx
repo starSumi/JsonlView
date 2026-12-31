@@ -131,7 +131,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [pageInput, setPageInputState] = React.useState('1');
   const [previewStatus, setPreviewStatus] = React.useState<TemporaryPreviewStatus>();
   const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset, readerRuntime === undefined);
-  const { attachedSession, attachedAddress, openAttachedQuery, registerAttachedQuery } = useEmbeddedStudioReader(
+  const { attachedSession, attachedAddress, clearAttachedSession, openAttachedQuery, registerAttachedQuery } = useEmbeddedStudioReader(
     readerRuntime === undefined ? document.body.dataset.studioReaderGeneration : undefined,
     () => {
       if (studioWorkspace.active !== 'document' && activeAppDrawer === 'sessions') studioWorkspace.showDocument();
