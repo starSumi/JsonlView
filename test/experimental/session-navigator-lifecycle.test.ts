@@ -861,6 +861,50 @@ async function loadedEntity() {
 }
 
 describe('Session Navigator host lifecycle', () => {
+  it('keeps split-panel opens current when an earlier panel settles last', async () => {
+    await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
+    await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
+    await tree.refresh();
+    const sourceId = sourceIdFor(host.roots[0]!);
+    const left = await studioConsumer(sourceId, 'left-race');
+    const right = await studioConsumer(sourceId, 'right-race');
+    const page = await left.send({ type: 'list' });
+    if (page.type !== 'page' || page.rows[0] === undefined) throw new Error('Expected a current SPA session row.');
+    const request = { type: 'open', selected: { sourceId, generation: page.rows[0].generation, nativeId: page.rows[0].nativeId } };
+
+    let finishLeft!: (value: Awaited<ReturnType<SessionNavigatorValidatedTargetOpener>>) => void;
+    let leftTarget: ValidatedSessionOpenTarget | undefined;
+    let rightTarget: ValidatedSessionOpenTarget | undefined;
+    const result = (id: string) => ({ kind: 'session-reveal' as const, outcome: 'shown' as const, anchorOrdinal: '0',
+      requestId: `split-${id}`, documentId: `document-${id}`, generation: `generation-${id}` });
+    const openLeft = vi.fn<SessionNavigatorValidatedTargetOpener>(target => {
+      leftTarget = target;
+      return new Promise(resolve => { finishLeft = resolve; });
+    });
+    const openRight = vi.fn<SessionNavigatorValidatedTargetOpener>(async target => {
+      rightTarget = target;
+      return result('right');
+    });
+
+    const leftPending = left.send(request, openLeft);
+    try {
+      await vi.waitFor(() => expect(leftTarget).toBeDefined());
+      await expect(right.send(request, openRight)).resolves.toMatchObject({ type: 'done', outcome: 'shown' });
+      expect(rightTarget?.isCurrentAndAuthorized()).toBe(true);
+      expect(leftTarget?.isCurrentAndAuthorized()).toBe(true);
+      expect(leftTarget?.transferSelection()).toBeDefined();
+
+      finishLeft(result('left'));
+      await expect(leftPending).resolves.toMatchObject({ type: 'done', outcome: 'shown' });
+      expect(rightTarget?.isCurrentAndAuthorized()).toBe(true);
+      expect(openLeft).toHaveBeenCalledOnce();
+      expect(openRight).toHaveBeenCalledOnce();
+    } finally {
+      finishLeft?.(undefined);
+      await leftPending;
+    }
+  });
+
   it('loads catalog pages and opens panel-local rows in visible splits without waiting for focus', async () => {
     await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
     await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
