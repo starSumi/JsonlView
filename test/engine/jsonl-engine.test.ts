@@ -1751,28 +1751,56 @@ describe('JsonlFileEngine querying and pagination', () => {
     });
   });
 
-  it('does not hydrate or skip a record beyond the logical byte budget', async () => {
+  it.each(['forward', 'backward'] as const)('does not hydrate or skip a record beyond the %s scan byte budget', async (direction) => {
     const { engine } = await fixture('{"id":0}\n{"id":1}');
+    const onHydrated = vi.fn();
+    const firstOrdinal = direction === 'forward' ? '0' : '1';
+    const nextOrdinal = direction === 'forward' ? '1' : '0';
 
     const blocked = await engine.getRows({
+      direction,
       limit: 10,
       scanBudget: { maxExaminedBytes: 7n },
+      onHydrated,
     });
     expect(blocked.rows).toEqual([]);
+    expect(onHydrated).not.toHaveBeenCalled();
     expect(blocked.scan).toEqual({
       examinedRecords: '0',
       examinedBytes: '0',
-      direction: 'forward',
+      direction,
       truncatedReason: 'byte_limit',
     });
 
-    const resumed = await engine.getRows({
-      limit: 1,
-      scanBudget: { maxExaminedRecords: 10, maxExaminedBytes: 16n },
+    const first = await engine.getRows({
+      direction,
+      limit: 10,
+      scanBudget: { maxExaminedBytes: 8n },
+      onHydrated,
     });
-    expect(resumed.rows.map((row) => row.ref.ordinal)).toEqual(['0']);
-    expect(resumed.scan?.cursorOrdinal).toBe('0');
-    expect(resumed.hasAfter).toBe(true);
+    expect(first.rows.map((row) => row.ref.ordinal)).toEqual([firstOrdinal]);
+    expect(onHydrated).toHaveBeenCalledTimes(1);
+    expect(onHydrated).toHaveBeenCalledWith(expect.objectContaining({ ref: expect.objectContaining({ ordinal: firstOrdinal }) }));
+    expect(first.scan).toEqual({
+      examinedRecords: '1',
+      examinedBytes: '8',
+      cursorOrdinal: firstOrdinal,
+      direction,
+      truncatedReason: 'byte_limit',
+    });
+    expect(direction === 'forward' ? first.hasAfter : first.hasBefore).toBe(true);
+
+    const continuation = first.scan?.cursorOrdinal;
+    if (continuation === undefined) throw new Error('Expected a physical continuation cursor.');
+    const resumed = await engine.getRows({
+      anchorOrdinal: continuation,
+      direction,
+      limit: 10,
+      scanBudget: { maxExaminedBytes: 8n },
+    });
+    expect(resumed.rows.map((row) => row.ref.ordinal)).toEqual([nextOrdinal]);
+    expect(resumed.scan?.truncatedReason).toBeUndefined();
+    expect(direction === 'forward' ? resumed.hasAfter : resumed.hasBefore).toBe(false);
   });
 
   it('keeps both continuation sides reachable for empty bounded scans', async () => {
