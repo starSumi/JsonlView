@@ -3,9 +3,10 @@
 ## Unreleased
 
 - Share the dataset adapter and shape discovery implementation across product and MCP imports.
-- Centralize row-page ceilings, scan-byte admission, and serialized source
-  authorization transactions without changing their request behavior. Require
-  decimal strings for Webview scan byte limits.
+- Apply the same scan ceilings to physical, ordinal, and sorted row queries
+  and problem scans. Require decimal strings for Webview scan byte limits.
+- Share row-page limits and scan-byte checks, and centralize source
+  authorization transactions.
 - Pin vulnerable transitive dependencies to patched versions in the workspace lockfile.
 - Deliver commissioned GitHub Release archives from an earlier main commit
   without rebuilding them. Keep maintainer environment approval and allow
