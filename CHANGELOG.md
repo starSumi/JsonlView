@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Share the dataset adapter and shape discovery implementation across product and MCP imports.
 - Centralize row-page ceilings, scan-byte admission, and serialized source
   authorization transactions without changing their request behavior. Require
   decimal strings for Webview scan byte limits.

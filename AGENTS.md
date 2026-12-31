@@ -83,9 +83,13 @@ summaries, timelines, and session catalog rows are disposable projections.
   query execution. It never writes the source file.
 - src/profiles/ owns additive Agent and dataset semantics. Profiles preserve
   unknown records and expose evidence paths for derived fields; bounded dataset
-  adapters keep JSONL physical rows and raw values authoritative. Keep producer
-  schema recognition separate from bounded semantic projection within this
-  owner, and preserve unknown or malformed records for generic inspection.
+  adapters keep JSONL physical rows and raw values authoritative. The matching
+  dataset-adapter and shape-discovery implementations under
+  packages/mcp-server/src/profiles/ are canonical; product modules re-export
+  that implementation so both entry paths share one owner. Provider-specific
+  profile behavior remains in src/profiles/. Keep producer schema recognition
+  separate from bounded semantic projection within this owner, and preserve
+  unknown or malformed records for generic inspection.
   The explicit-only `dataset@1` profile uses neutral `other` projections with
   bounded summaries with evidence at the record root and inferred columns. Arbitrary
   role/model/tool fields never become Agent identities under that profile.
