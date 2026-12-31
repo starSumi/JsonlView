@@ -3,7 +3,8 @@
 ## Unreleased
 
 - Centralize row-page ceilings, scan-byte admission, and serialized source
-  authorization transactions without changing their request behavior.
+  authorization transactions without changing their request behavior. Require
+  decimal strings for Webview scan byte limits.
 - Pin vulnerable transitive dependencies to patched versions in the workspace lockfile.
 - Deliver commissioned GitHub Release archives from an earlier main commit
   without rebuilding them. Keep maintainer environment approval and allow
