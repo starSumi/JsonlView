@@ -352,6 +352,7 @@ try {
   const attachedRequests = type => evaluate(`window.receipt.sent.filter(message=>message.type==='STUDIO_READER_REQUEST'
     && message.payload.type===${JSON.stringify(type)}).map(message=>message.payload)`);
   const attachedRowsBefore = (await attachedRequests('GET_ROWS')).length;
+  const attachedCancelsBefore = (await attachedRequests('CANCEL')).length;
   const nativeRowsBefore = await rowsCount();
   await click('.studio-rail [aria-label="Document"]');
   await click(queryTrigger);
@@ -385,7 +386,8 @@ try {
   await click(queryTrigger);
   record('reopening retains attached draft and pending request', await evaluate(`
     document.activeElement===window.attachedInput&&window.attachedInput.value==='attached only'`)
-    && (await attachedRequests('GET_ROWS')).length === submitted.length && (await attachedRequests('CANCEL')).length === 0);
+    && (await attachedRequests('GET_ROWS')).length === submitted.length
+    && (await attachedRequests('CANCEL')).length === attachedCancelsBefore);
   await pressEscape();
   await until(async () => (await attachedRequests('CANCEL')).some(request => request.payload.targetRequestId === submitted.at(-1).requestId));
   await until(() => evaluate(`Boolean(document.querySelector('${queryCanvas} [aria-label="Run query"]'))`));
