@@ -73,10 +73,11 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private readonly resolvedDocuments = new Set<JsonlViewDocument>();
   private readonly nativeDocumentNavigation = new NativeDocumentNavigation();
   private observeNativeEditor(): void {
-    const tab = vscode.window?.tabGroups?.activeTabGroup?.activeTab;
+    const group = vscode.window?.tabGroups?.activeTabGroup;
+    const tab = group?.activeTab;
     const input = tab?.input;
     this.nativeDocumentNavigation.observe(tab, typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
-      && input.viewType === 'jsonlView.editor' ? input.uri.toString() : undefined);
+      && input.viewType === 'jsonlView.editor' ? input.uri.toString() : undefined, group);
   }
   private isSelectedNativeEditor(panel: vscode.WebviewPanel, uri: string): boolean {
     const group = vscode.window?.tabGroups?.activeTabGroup;
