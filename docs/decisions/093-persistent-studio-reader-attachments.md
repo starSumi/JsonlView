@@ -283,12 +283,17 @@ tabs and body in stable shell hosts. Query, record selection, detailTab, rows,
 requests and authority keep their fresh attachment lifetimes. Native JSONL
 editors retain their existing per-view persistence and local detail owner.
 
-The private `STUDIO_READER_RETIRED` envelope has an optional `reason`:
-`superseded` or `unavailable`. Absence means `unavailable`; reject an unknown
-reason. Only a validated normal replacement retires as `superseded` and keeps
-the last confirmed marker across the replacement gap. An unavailable or revoked
-reader clears the marker only when its address matches the confirmed owner,
-even without a catalog-change event. A late retirement for A cannot clear B.
+The private `STUDIO_READER_RETIRED` envelope accepts `superseded` and
+`unavailable` as optional reasons. Absence means `unavailable`. A validated
+replacement keeps the last confirmed marker while it loads. Terminal
+retirement clears its confirmation or the one it displaced, even without a
+catalog-change event. A late retirement for A cannot clear B.
+
+When a hidden native panel receives a fresh READY, the Host retries any pending
+retirement delivery before the native reader becomes available for commands.
+Export, rebuild and current-resource queries target the reader shown in the
+selected split. For scoped export, only the selected reader can supply its
+delivered query and record-selection evidence.
 
 ### Retain only the singleton Studio context
 
