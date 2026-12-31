@@ -5,6 +5,7 @@ import {
 } from './query-ast.js';
 
 import { SCAN_LIMITS, validateScanBudget } from './scan-budget.js';
+import { RECORD_PAGE_LIMITS } from './record-page-limits.js';
 
 /** Stable wire discriminator for the bounded query request/result DTO. */
 export const QUERY_DTO_SCHEMA = 'jsonlview.query-dto.v1' as const;
@@ -29,10 +30,10 @@ export const QUERY_DTO_LIMITS: Readonly<{
   maxGenerationLength: 256,
   maxFingerprintLength: 256,
   maxRequestIdLength: 128,
-  maxLimit: 500,
+  maxLimit: RECORD_PAGE_LIMITS.maxRowsPerPage,
   maxSortWindow: Number(SCAN_LIMITS.maxSortWindow),
   maxExaminedRecords: SCAN_LIMITS.hardRecords,
-  maxBytes: 512 * 1024 * 1024,
+  maxBytes: Number(RECORD_PAGE_LIMITS.maxReturnedBytes),
   maxExaminedBytes: Number(SCAN_LIMITS.hardBytes),
   maxBudgetAheadMs: SCAN_LIMITS.hardMilliseconds,
   maxDecimalLength: 20,

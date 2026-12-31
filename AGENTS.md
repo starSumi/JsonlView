@@ -64,6 +64,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   and wire-contract implementation shared by the private CLI/library and the
   extension sidecar. Keep product source authorization/query adapters in the
   extension and standalone explicit-file grants in the package runtime.
+  contracts/record-page-limits.ts owns the shared row-count and returned-byte
+  ceilings; src/shared/record-page-limits.ts is its product-side facade. Keep
+  scan-consumption byte budgets separate from returned-page bytes.
   Stdio servers expose a bundled query guide through resources/list and
   resources/read. Guide reads never consult registered source paths or grants;
   advertised tool schemas own the accepted tool arguments.

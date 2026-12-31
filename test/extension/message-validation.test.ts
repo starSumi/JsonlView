@@ -29,6 +29,11 @@ describe('webview message validation', () => {
     expect(result.ok).toBe(true);
   });
 
+  it('accepts the maximum row page and rejects one row above it', () => {
+    expect(validateWebviewRequest(envelope('GET_ROWS', { limit: 500 })).ok).toBe(true);
+    expect(validateWebviewRequest(envelope('GET_ROWS', { limit: 501 })).ok).toBe(false);
+  });
+
   it.each([
     ['GET_ROWS', 'Invalid or over-budget row scan allowance.'],
     ['GET_PROBLEMS', 'Invalid or over-budget problem scan allowance.'],

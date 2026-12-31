@@ -5,6 +5,7 @@ import type { WebviewRequest } from './envelope';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH, isMessageDirection, validateProtocolEnvelope } from './envelope';
 import { MAX_TABLE_COLUMNS } from './record';
 import { MAX_PROTOCOL_REQUEST_ID_LENGTH } from './identity';
+import { RECORD_PAGE_LIMITS } from '../record-page-limits';
 import { isRevealAckPayload } from './reveal';
 import { copyGraphRecordRef } from '@shared/graph-record-ref';
 import { isSourceDropMessage } from './intake';
@@ -100,8 +101,8 @@ export function validateWebviewRequest(
       break;
     case 'GET_ROWS': {
       const limit = value.payload.limit;
-      if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 500) {
-        return failure('Row limit must be between 1 and 500.');
+      if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > RECORD_PAGE_LIMITS.maxRowsPerPage) {
+        return failure(`Row limit must be between 1 and ${String(RECORD_PAGE_LIMITS.maxRowsPerPage)}.`);
       }
       if (
         value.payload.anchorOrdinal !== undefined &&

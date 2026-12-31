@@ -23,6 +23,7 @@ import type {
 import { resolveRowProjectionPlan } from '@shared/row-projection';
 import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 import { defaultScanBudget, SCAN_LIMITS, validateScanBudget, type NormalizedScanBudget } from '@shared/scan-budget';
 import { JsonlEngineError, isAbortError } from './errors';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard, preservesObservedPrefix, validateSourceObservation } from './source-observation';
@@ -466,7 +467,7 @@ export class JsonlFileEngine {
         : this.assertSnapshotUnchanged(guard, onReadWait);
       guard();
       await withAsyncTrace(timing, 'snapshotCheckMs', checkSnapshot);
-      const limit = boundedInteger(options.limit ?? 100, 1, 500, 'limit');
+      const limit = boundedInteger(options.limit ?? 100, 1, RECORD_PAGE_LIMITS.maxRowsPerPage, 'limit');
       const direction = options.direction ?? 'forward';
       const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
       const sort = normalizeRowSort(options.sort);

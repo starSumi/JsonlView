@@ -1,4 +1,5 @@
 import { CategoricalAggregator, TimeBucketAggregator } from '../aggregation';
+import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 import { SCAN_LIMITS } from '@shared/scan-budget';
 import type { GetRowsOptions, RowEnricher } from '../engine';
 import type {
@@ -8,7 +9,7 @@ import type {
   ScanTruncationReason,
 } from '@shared/types';
 
-const INSIGHT_PAGE_SIZE = 500;
+const INSIGHT_PAGE_SIZE = RECORD_PAGE_LIMITS.maxRowsPerPage;
 const INSIGHT_ROW_PROJECTION = { conversation: false, dataset: false };
 const INSIGHT_BUCKET_WIDTH_MS = 5 * 60 * 1_000;
 
