@@ -346,6 +346,10 @@ clipboard path, and never changes activation safety or includes source data.
   dependency-only PR still updates this build contract. OTLP metrics uses
   exporter 0.302.0 with API 1.10.0 and resources and SDK metrics 3.1.2; keep
   the SDK peer providers aligned on API 1.10.x.
+  The private @jsonlview/bridge and @jsonlview/runtime workspace manifests
+  declare ws ^8.23.4 and pnpm-lock.yaml resolves 8.23.4. Keep the direct
+  package ranges and lock resolution aligned, and validate with package-local
+  build and test commands.
   The native lockfile resolves memchr 2.8.4 within the Cargo.toml 2.8.3
   requirement. Newline scanning uses memchr and memchr_iter; generated notices
   retain that locked crate's COPYING and LICENSE-MIT without an override.
