@@ -247,6 +247,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   retires the reader. Disposal releases its consumer and all attachment work.
   Reader operations require their explicit current target; never fall back to
   a background native document or another attachment. See ADR-093.
+  For split custom editors, resolve the visible reader for the active tab group
+  and recheck its attachment authority before publishing a raw export. Reject
+  ambiguous title actions when multiple visible splits share the native URI.
+  Keep Query Studio placement in the workspace shell and route the draft and
+  MCP Operations through the current attached reader.
   Existing output logging records fixed reader-retirement causes and continuation
   outcomes only; never include source paths, session labels or content.
   Save drawer and preferred width independently of reader query/rows/detail,
