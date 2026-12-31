@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { confirmsStudioReader, isStudioReaderEnvelope, sameStudioReaderAddress, type StudioReaderAttached, type StudioReaderShown } from '@shared/contracts/studio-reader';
 import type { StudioSessionSelection } from '@shared/contracts/studio-sessions';
+import { retiresStudioReader } from './studio-reader-retirement';
 
 type SessionInfoOwner =
   | { readonly type: 'handoff'; readonly explicitOwner: string | undefined; readonly readerRevision: number }
@@ -43,13 +44,14 @@ export function useStudioReaderBridge(generation: string) {
         sessionInfoOwner.current = { type: 'selection', explicitOwner: owner.explicitOwner, selected: value.selected, confirmedRevision: value.navigationRevision };
         setSessionIntent(value.selected);
       } else if (value.type === 'STUDIO_READER_RETIRED') {
-        readerRevision.current = Math.max(readerRevision.current, value.navigationRevision);
-        if (readerAddress.current && sameStudioReaderAddress(readerAddress.current, value)) readerAddress.current = undefined;
-        if (value.reason !== 'superseded' && confirmedReader.current && sameStudioReaderAddress(confirmedReader.current, value)) {
+        if (!retiresStudioReader(value, readerAddress.current, readerRevision.current)) return;
+        readerRevision.current = value.navigationRevision;
+        readerAddress.current = undefined;
+        if (value.reason !== 'superseded') {
           confirmedReader.current = undefined;
           setCurrentSession(undefined);
         }
-        setReader(current => current && sameStudioReaderAddress(current, value) ? undefined : current);
+        setReader(undefined);
       }
     };
     window.addEventListener('message', receive);

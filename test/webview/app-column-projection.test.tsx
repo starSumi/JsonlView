@@ -1240,7 +1240,7 @@ describe('App column presentation and projection boundary', () => {
     expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
   });
 
-  it.each(['reselection', 'retirement', 'authority change'] as const)('clears the confirmed Sessions marker on native reader %s', exit => {
+  it.each(['reselection', 'retirement', 'authority change', 'failed replacement', 'failed attachment delivery', 'missed supersession'] as const)('clears the confirmed Sessions marker on native reader %s', exit => {
     Object.assign(document, { visibilityState: 'visible' });
     document.body.dataset.nativeDocumentActivation = JSON.stringify(nativeActivation);
     document.body.dataset.studioReaderGeneration = 'a'.repeat(32);
@@ -1274,20 +1274,25 @@ describe('App column presentation and projection boundary', () => {
     expect(sessionDrawer().currentSession).toEqual(selected);
     send({ ...retired, navigationRevision: 1 });
     expect(sessionDrawer().currentSession).toEqual(selected);
-    send({ ...retired, reason: 'superseded' });
+    if (exit !== 'missed supersession') send({ ...retired, reason: 'superseded' });
     expect(sessionDrawer().currentSession).toEqual(selected);
     const replacement = { ...address, attachmentId: '00000000-0000-4000-8000-000000000127', navigationRevision: 3 };
-    send({ ...replacement, type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
-      source: { ...identity, uri: 'file:///synthetic-session.jsonl', pageSize: 20 } });
+    const replacementAttached = { ...replacement, type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
+      source: { ...identity, uri: 'file:///synthetic-session.jsonl', pageSize: 20 } };
+    if (exit !== 'failed attachment delivery' && exit !== 'missed supersession') send(replacementAttached);
     expect(sessionDrawer().currentSession).toEqual(selected);
-    if (exit === 'authority change') {
+    if (exit !== 'reselection' && exit !== 'retirement') {
       send({ ...retired, ...replacement });
-      expect(sessionDrawer().currentSession).toEqual(selected);
-      deliverBroadcast('SESSIONS_CHANGED', { version: 1, reason: 'authority' });
-      const refreshed = catalogRequests().at(-1)!;
-      if (refreshed?.type !== 'SESSIONS_REQUEST') throw new Error('Expected a refreshed Sessions catalog request');
-      deliver('SESSIONS_RESULT', { version: 1, type: 'page', revision: refreshed.payload.revision, enabled: true, sources: [source], rows: [row] }, refreshed);
+      expect(sessionDrawer().currentSession).toBeUndefined();
+      if (exit === 'authority change') {
+        deliverBroadcast('SESSIONS_CHANGED', { version: 1, reason: 'authority' });
+        const refreshed = catalogRequests().at(-1)!;
+        if (refreshed?.type !== 'SESSIONS_REQUEST') throw new Error('Expected a refreshed Sessions catalog request');
+        deliver('SESSIONS_RESULT', { version: 1, type: 'page', revision: refreshed.payload.revision, enabled: true, sources: [source], rows: [row] }, refreshed);
+      }
+      send(replacementAttached);
       send({ ...shown, ...replacement });
+      expect(elementByClassName('app-shell')!.props).toMatchObject({ hidden: false, inert: false });
       expect(sessionDrawer().currentSession).toBeUndefined();
       expect(sessionDrawer().rows).toEqual([row]);
       return;

@@ -3,6 +3,7 @@ import { confirmsStudioReader, isStudioReaderEnvelope, sameStudioReaderAddress, 
 import type { StudioReaderTool, StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import type { StudioWorkspaceRoute } from './studio-workspace-state';
 import { OperationsNavigation, type OperationsTab } from '@features/operations-console';
+import { retiresStudioReader } from './studio-reader-retirement';
 
 export function useEmbeddedStudioReader(attachmentGeneration: string | undefined, onShow: () => void) {
   const [attachedSession, setAttachedSession] = React.useState<StudioReaderAttached>();
@@ -31,14 +32,11 @@ export function useEmbeddedStudioReader(attachmentGeneration: string | undefined
           setConfirmedSession(data);
         }
       } else if (data.type === 'STUDIO_READER_RETIRED') {
-        attachedRevision.current = Math.max(attachedRevision.current, data.navigationRevision);
-        if (attachedAddress.current && sameStudioReaderAddress(attachedAddress.current, data)) {
-          attachedAddress.current = undefined;
-          setAttachedSession(undefined);
-        }
-        if (data.reason !== 'superseded') {
-          setConfirmedSession(current => current && sameStudioReaderAddress(current, data) ? undefined : current);
-        }
+        if (!retiresStudioReader(data, attachedAddress.current, attachedRevision.current)) return;
+        attachedRevision.current = data.navigationRevision;
+        attachedAddress.current = undefined;
+        setAttachedSession(undefined);
+        if (data.reason !== 'superseded') setConfirmedSession(undefined);
       }
     };
     window.addEventListener('message', receive);
