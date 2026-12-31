@@ -58,7 +58,7 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     workspaceRoute?: StudioWorkspaceRoute | null;
     readerTools?: StudioReaderToolsPresentation | undefined;
     /** Presence makes the attachment acknowledgement the current-marker owner. */
-    attachedReaderSelection?: { readonly current: StudioSessionSelection | undefined } | undefined;
+    attachedReaderSelection?: { readonly current: StudioSessionSelection | undefined; readonly invalidate: () => void } | undefined;
     resourceLocations?: StudioResourceLocationStore;
     onNavigate: (presentation: StudioNavigationPresentation) => void }): EmbeddedStudioController {
   const resourceDrawer = shell?.workspaceRoute === undefined ? activeDrawer : shell.workspaceRoute ?? 'none';
@@ -580,7 +580,10 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
           }
           dirty.current = true;
           refreshInvalidated();
-        } else invalidateProjections();
+        } else {
+          attachedReaderSelection?.invalidate();
+          invalidateProjections();
+        }
       }
       return true;
     }

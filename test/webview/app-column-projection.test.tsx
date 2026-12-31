@@ -1240,7 +1240,7 @@ describe('App column presentation and projection boundary', () => {
     expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
   });
 
-  it.each(['reselection', 'retirement'] as const)('clears the confirmed Sessions marker on native reader %s', exit => {
+  it.each(['reselection', 'retirement', 'authority change'] as const)('clears the confirmed Sessions marker on native reader %s', exit => {
     Object.assign(document, { visibilityState: 'visible' });
     document.body.dataset.nativeDocumentActivation = JSON.stringify(nativeActivation);
     document.body.dataset.studioReaderGeneration = 'a'.repeat(32);
@@ -1280,6 +1280,18 @@ describe('App column presentation and projection boundary', () => {
     send({ ...replacement, type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
       source: { ...identity, uri: 'file:///synthetic-session.jsonl', pageSize: 20 } });
     expect(sessionDrawer().currentSession).toEqual(selected);
+    if (exit === 'authority change') {
+      send({ ...retired, ...replacement });
+      expect(sessionDrawer().currentSession).toEqual(selected);
+      deliverBroadcast('SESSIONS_CHANGED', { version: 1, reason: 'authority' });
+      const refreshed = catalogRequests().at(-1)!;
+      if (refreshed?.type !== 'SESSIONS_REQUEST') throw new Error('Expected a refreshed Sessions catalog request');
+      deliver('SESSIONS_RESULT', { version: 1, type: 'page', revision: refreshed.payload.revision, enabled: true, sources: [source], rows: [row] }, refreshed);
+      send({ ...shown, ...replacement });
+      expect(sessionDrawer().currentSession).toBeUndefined();
+      expect(sessionDrawer().rows).toEqual([row]);
+      return;
+    }
     const nextSelected = { ...selected, nativeId: 'next-session' };
     send({ ...shown, ...replacement, selected: nextSelected });
     send(retired);

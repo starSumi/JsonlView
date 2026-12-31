@@ -1,12 +1,12 @@
 import { useEffect, type RefObject } from 'react';
 import { shouldCloseDetailOnEscape, type WorkspaceState } from '../../state';
 
-/** Query owns Escape before reader detail; AppShell observes the same priority. */
-export function useDetailEscape(stateRef: RefObject<WorkspaceState>, closeDetail: () => void, queryOpen: boolean): void {
+/** Register Escape only while this reader owns the visible detail surface. */
+export function useDetailEscape(stateRef: RefObject<WorkspaceState>, closeDetail: () => void, active: boolean): void {
   useEffect(() => {
-    if (queryOpen) return;
+    if (!active) return;
     const closeOnEscape = (event: KeyboardEvent): void => {
-      if (!event.defaultPrevented && !event.isComposing && !queryOpen
+      if (!event.defaultPrevented && !event.isComposing
         && shouldCloseDetailOnEscape(event.key, stateRef.current)) {
         event.preventDefault();
         closeDetail();
@@ -14,5 +14,5 @@ export function useDetailEscape(stateRef: RefObject<WorkspaceState>, closeDetail
     };
     window.addEventListener('keydown', closeOnEscape);
     return () => window.removeEventListener('keydown', closeOnEscape);
-  }, [closeDetail, queryOpen, stateRef]);
+  }, [active, closeDetail, stateRef]);
 }

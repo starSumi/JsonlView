@@ -205,7 +205,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   useLayoutEffect(() => runtime.registerCancellationOwner?.(requestId => clientRef.current.ownsCancellation(requestId)), [runtime]);
   const embeddedStudio = useEmbeddedStudio(clientRef.current, activeAppDrawer, state.summary?.snapshot, setActiveAppDrawer,
     { disabled: readerRuntime !== undefined, readerTools: attachedSession ? attachedTools.presentation : studioTools,
-      attachedReaderSelection: attachmentGeneration === undefined ? undefined : { current: currentSession },
+      attachedReaderSelection: attachmentGeneration === undefined ? undefined : { current: currentSession, invalidate: clearAttachedSession },
       leftPaneWidth: studioLeftPaneWidth, initialNavigation: navigation, consumedNavigationId, workspaceRoute: studioWorkspace.active,
       resourceLocations: { initial: restored.studioResourceLocations,
         persist: locations => vscode.setState({ ...vscode.getState(), studioResourceLocations: locations }) }, onNavigate: presentation => {
@@ -756,8 +756,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     state.analysisIntentRevision, state.insights, state.pending.insights, state.pending.profile,
     state.summary]);
 
-  // Query consumes its own scoped Escape; focus in reader detail still closes detail.
-  useDetailEscape(stateRef, closeDetail, !studioWorkspace.documentVisible || Boolean(studioInspector) || attachedSession !== undefined);
+  useDetailEscape(stateRef, closeDetail, detailActive && studioWorkspace.documentVisible
+    && studioInspector === undefined && attachedSession === undefined);
 
   const summary = state.summary;
   const profileOptions = profileOptionList(summary?.profileId, summary?.profileSuggestions ?? []);

@@ -321,6 +321,12 @@ try {
   await click('.studio-rail [aria-label="Document"]');
   await click(`${attached} ${firstRow}`);
   await until(() => evaluate(`Boolean(document.querySelector('${attachedDetail} .detail-content'))`));
+  await click('.studio-rail [aria-label="Agent Sessions"]');
+  await evaluate(`document.querySelector('#studio-drawer button[aria-label="Close studio drawer"]').focus()`);
+  await pressEscape();
+  record('the hidden attached Inspector does not intercept Escape in Sessions', await evaluate(`
+    document.querySelector('#studio-drawer').hidden&&Boolean(document.querySelector('${attachedDetail} .detail-content'))`));
+  await click('.studio-rail [aria-label="Document"]');
   const attachedRequests = type => evaluate(`window.receipt.sent.filter(message=>message.type==='STUDIO_READER_REQUEST'
     && message.payload.type===${JSON.stringify(type)}).map(message=>message.payload)`);
   const attachedRowsBefore = (await attachedRequests('GET_ROWS')).length;
