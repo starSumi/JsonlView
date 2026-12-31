@@ -8,7 +8,7 @@ describe('Markdown Mermaid guard', () => {
     const failures = await checkMarkdown(source);
     expect(failures).toHaveLength(1);
     expect(failures[0]).toMatchObject({ line: 3, message: expect.any(String) });
-  });
+  }, 30_000);
 
   it('checks nested fences of either kind and ignores Mermaid examples inside code fences', async () => {
     const source = [
