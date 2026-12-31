@@ -313,6 +313,12 @@ try {
   await until(() => evaluate(`Boolean(document.querySelector('.detail-drawer .detail-content'))`));
   await evaluate('window.attachReader()');
   await until(() => evaluate(`Boolean(document.querySelector('${attached} ${firstRow}'))`));
+  await click('.studio-rail [aria-label="Agent Sessions"]');
+  await evaluate(`document.querySelector('#studio-drawer button[aria-label="Close studio drawer"]').focus()`);
+  await pressEscape();
+  record('the hidden native Inspector does not intercept Escape in Sessions', await evaluate(`
+    document.querySelector('#studio-drawer').hidden&&Boolean(document.querySelector('.app-shell[hidden] .detail-drawer .detail-content'))`));
+  await click('.studio-rail [aria-label="Document"]');
   await click(`${attached} ${firstRow}`);
   await until(() => evaluate(`Boolean(document.querySelector('${attachedDetail} .detail-content'))`));
   const attachedRequests = type => evaluate(`window.receipt.sent.filter(message=>message.type==='STUDIO_READER_REQUEST'
@@ -327,6 +333,11 @@ try {
     const reader=document.querySelector('${attached}');
     return !canvas.hidden&&editor?.contains(document.activeElement)&&reader.getBoundingClientRect().width>0
       && document.querySelector('${queryTrigger}').getAttribute('aria-expanded')==='true';
+  })()`));
+  record('the docked Query splitter controls the visible workspace panel', await evaluate(`(() => {
+    const splitter=document.querySelector('.studio-left-splitter');
+    const target=document.getElementById(splitter?.getAttribute('aria-controls'));
+    return target?.matches('${queryCanvas}')&&target.dataset.docked==='true'&&!target.hidden;
   })()`));
   const attachedInput = `${queryCanvas} [data-query-studio]:not([hidden]) [aria-label="Search current records"]`;
   await evaluate(`(() => {

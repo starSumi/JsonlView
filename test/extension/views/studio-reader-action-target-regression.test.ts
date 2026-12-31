@@ -218,14 +218,14 @@ describe('actual provider commands with native A and Studio B owners', () => {
       host.nativeGroup = group;
       const destination = join(root, 'split-' + group.viewColumn + '.jsonl');
       host.choose.mockResolvedValueOnce(uri(destination));
-      expect((await f.provider.exportRawSource(f.a.uri, { groupId: 17 }))?.status).toBe('committed');
+      expect((await f.provider.exportRawSource())?.status).toBe('committed');
       expect(await readFile(destination)).toEqual(await readFile(document.uri.fsPath));
     }
     host.nativeGroup = left;
     await acceptStudioIntents(f);
     const recordsDestination = join(root, 'split-records.jsonl');
     host.choose.mockResolvedValueOnce(uri(recordsDestination));
-    await f.provider.exportRawRecords(f.a.uri, { groupId: 17 });
+    await f.provider.exportRawRecords();
     expect(await readFile(recordsDestination)).toEqual(Buffer.from(studioLines[0]! + studioLines[2]!));
 
     host.choose.mockClear();
@@ -238,16 +238,21 @@ describe('actual provider commands with native A and Studio B owners', () => {
 
     state.opening = false;
     host.nativeGroup = right;
-    host.alwaysShowEditorActions = true;
-    await f.provider.exportRawSource(f.a.uri, { groupId: 17 });
-    await f.provider.exportRawRecords(f.a.uri, { groupId: 17 });
-    expect(host.choose).not.toHaveBeenCalled();
-    expect(host.pick).not.toHaveBeenCalled();
-    expect(host.info).toHaveBeenCalledWith(expect.stringContaining('Command Palette'));
-    const paletteDestination = join(root, 'palette.jsonl');
-    host.choose.mockResolvedValueOnce(uri(paletteDestination));
-    expect((await f.provider.exportRawSource())?.status).toBe('committed');
-    expect(await readFile(paletteDestination)).toEqual(await readFile(c.uri.fsPath));
+    for (const alwaysShowEditorActions of [false, true]) {
+      host.alwaysShowEditorActions = alwaysShowEditorActions;
+      host.info.mockClear();
+      await f.provider.exportRawSource(f.a.uri, { groupId: 17 });
+      await f.provider.exportRawRecords(f.a.uri, { groupId: 17 });
+      expect(host.choose).not.toHaveBeenCalled();
+      expect(host.pick).not.toHaveBeenCalled();
+      expect(host.info).toHaveBeenCalledTimes(2);
+      expect(host.info).toHaveBeenCalledWith(expect.stringContaining('Command Palette'));
+    }
+    host.groups = [right];
+    const titleDestination = join(root, 'title.jsonl');
+    host.choose.mockResolvedValueOnce(uri(titleDestination));
+    expect((await f.provider.exportRawSource(f.a.uri, { groupId: 17 }))?.status).toBe('committed');
+    expect(await readFile(titleDestination)).toEqual(await readFile(c.uri.fsPath));
     expect((await f.provider.exportRawSource(f.a.uri))?.status).toBe('committed');
     expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(nativeBytes));
   });

@@ -1072,7 +1072,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       onQueryCanvas={readerRuntime === undefined ? setQueryCanvas : undefined}
       onFocusCapture={queryShell.onFocusCapture}
       queryContent={attachedQuery ? null : queryContent}
-      higherOverlayOpen={state.detailOpen}
+      higherOverlayOpen={attachedSession === undefined && studioWorkspace.documentVisible && state.detailOpen}
       dropFeedback={<StudioDropFeedback dragging={studioDrop.dragging} notice={studioDrop.notice} onDismiss={studioDrop.clearNotice} />}
       sessionsContent={sessionsContent} sessionsNavigationRevision={navigation !== undefined || leftPaneWidthRevision > 0 ? leftPaneWidthRevision : undefined}
       drawerContent={activeAppDrawer === 'none' ? null : activeAppDrawer === 'operations' ? operations.navigation : <StudioDrawers drawer={activeAppDrawer} studio={effectiveStudio}

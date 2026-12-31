@@ -63,6 +63,7 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
   const [sessionsMounted, setSessionsMounted] = useState(activeDrawer === 'sessions');
   const showSessions = activeDrawer === 'sessions';
   const dockedQueryVisible = queryOpen && queryDocked;
+  const queryControls = workspace ? workspacePanelId('query') : 'query-studio';
   const leftOpen = isAppLeftPaneOpen(activeDrawer, queryOpen, queryDocked);
   const layout = useLeftPaneResize({ open: leftOpen, initialWidth: initialLeftPaneWidth, onWidthChange: onLeftPaneWidthChange,
     widthRevision: leftPaneWidthRevision,
@@ -147,7 +148,7 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
         <span className="studio-rail-separator" aria-hidden="true" />
         {workspace ? workspaceAction('query') : <StudioRailAction route="query" aria-label="Query" title="Open Query Studio"
           data-studio-query-trigger
-          aria-controls="query-studio" aria-expanded={queryOpen} onClick={onToggleQuery} />}
+          aria-controls={queryControls} aria-expanded={queryOpen} onClick={onToggleQuery} />}
         <span className="studio-rail-spacer" />
         {workspace ? <>{workspaceAction('operations')}{onOpenOperationsConfiguration ? <StudioRailAction route="operations" icon={Settings} aria-label="Configuration" title="Configuration" onClick={onOpenOperationsConfiguration} /> : null}{workspaceAction('mcp')}{workspaceAction('diagnostics')}</> : <>{action('operations')}{action('diagnostics')}</>}
       </nav>
@@ -171,7 +172,7 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
         : <div className="studio-query-slot" data-docked={queryDocked} hidden={!queryOpen}>{queryContent}</div>}
       <div className="studio-reader" {...(workspace ? workspacePanelProps('document') : {})}
         hidden={workspace?.documentVisible === false} inert={workspace?.documentVisible === false}>{children}</div>
-      {leftOpen ? <LeftPaneSeparator layout={layout} controls={dockedQueryVisible ? 'query-studio' : 'studio-drawer'} /> : null}
+      {leftOpen ? <LeftPaneSeparator layout={layout} controls={dockedQueryVisible ? queryControls : 'studio-drawer'} /> : null}
       {dropFeedback}
     </div>
   );

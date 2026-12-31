@@ -137,8 +137,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       const nativeUri = input.uri.toString();
       if (editorTitle && uri?.toString() !== nativeUri) return undefined;
       // The title menu's groupId has no public mapping to TabGroup.viewColumn.
-      if (editorTitle && vscode.workspace.getConfiguration('workbench.editor').get<boolean>('alwaysShowEditorActions', false)
-        && groups.all.some(group => group !== active && group.activeTab?.input instanceof vscode.TabInputCustom
+      if (editorTitle && groups.all.some(group => group !== active && group.activeTab?.input instanceof vscode.TabInputCustom
           && group.activeTab.input.viewType === 'jsonlView.editor' && group.activeTab.input.uri.toString() === nativeUri)) {
         return undefined;
       }
