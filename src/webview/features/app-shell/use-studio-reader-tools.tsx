@@ -12,18 +12,6 @@ export function useEmbeddedStudioReader(attachmentGeneration: string | undefined
     attachedAddress.current = undefined;
     setAttachedSession(undefined);
   }, []);
-  const attachedQuery = React.useRef<(() => void) | undefined>(undefined);
-  const openAttachedQuery = React.useCallback(() => {
-    if (attachedAddress.current === undefined) return false;
-    attachedQuery.current?.();
-    return true;
-  }, []);
-  const registerAttachedQuery = React.useCallback((open: () => void) => {
-    attachedQuery.current = open;
-    return () => {
-      if (attachedQuery.current === open) attachedQuery.current = undefined;
-    };
-  }, []);
   const showAttachedSession = React.useEffectEvent(onShow);
 
   React.useEffect(() => {
@@ -44,7 +32,7 @@ export function useEmbeddedStudioReader(attachmentGeneration: string | undefined
     return () => window.removeEventListener('message', receive);
   }, [attachmentGeneration, clearAttachedSession]);
 
-  return { attachedSession, attachedAddress, clearAttachedSession, openAttachedQuery, registerAttachedQuery };
+  return { attachedSession, attachedAddress, clearAttachedSession };
 }
 
 interface ToolHost { readonly owner: StudioReaderAttached; readonly node: HTMLDivElement }

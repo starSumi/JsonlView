@@ -20,6 +20,7 @@ export interface WorkspaceHeaderProps {
   /** Actual shared left-pane visibility, including source routes and docked Query. */
   sessionsVisible: boolean;
   leftPaneControls?: 'studio-drawer' | 'query-studio' | 'sessions-workbench-left';
+  detailControls?: string;
   detailVisible: boolean;
   detailDisabled: boolean;
   shellLayoutControls?: boolean | undefined;
@@ -61,7 +62,7 @@ export function WorkspaceHeader({ children, navigation, secondary, ...status }: 
         {status.shellLayoutControls !== false ? <button type="button" className="icon-button detail-layout-action" data-detail-toggle="true"
           title={status.detailVisible ? 'Close last opened record detail' : 'Open last opened record detail'}
           aria-label={status.detailVisible ? 'Close last opened record detail' : 'Open last opened record detail'}
-          aria-controls="record-detail" aria-expanded={status.detailVisible} disabled={status.detailDisabled}
+          aria-controls={status.detailControls ?? 'record-detail'} aria-expanded={status.detailVisible} disabled={status.detailDisabled}
           onClick={status.onToggleDetail}>
           <span className="layout-glyph layout-glyph-right" data-expanded={status.detailVisible} aria-hidden="true" />
         </button> : null}

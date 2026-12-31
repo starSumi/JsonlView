@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { StudioReader } from '@features/studio-reader/StudioReader';
 import type { StudioInspectorPresentation, StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import { StudioReaderToolsSurface } from '@features/studio-reader/StudioReaderToolsSurface';
@@ -98,12 +99,22 @@ import { useWorkspaceProtocol } from '@features/app-shell/use-workspace-protocol
 import { useDocumentNavigation } from '@features/app-shell/use-document-navigation';
 import { useDetailSelection } from '@features/app-shell/use-detail-selection';
 
+export interface AttachedQueryPresentation {
+  readonly canvas: HTMLElement;
+  readonly canvasRef: React.RefObject<HTMLElement | null>;
+  readonly active: boolean;
+  readonly placement: QueryStudioPlacement;
+  readonly onPlacementChange: (placement: QueryStudioPlacement) => void;
+  readonly onClose: () => void;
+}
+
 export interface AppProps { studio?: StudioUiPort; readerRuntime?: AppRuntime; readerActive?: boolean;
   studioInspector?: StudioInspectorPresentation | undefined;
   studioTools?: StudioReaderToolsPresentation | undefined;
+  attachedQuery?: AttachedQueryPresentation | undefined;
   detailWidthPreference?: { read(): number | undefined; write(width: number): void } | undefined }
 
-export function App({ studio, readerRuntime, readerActive: readerDataEnabled = true, detailWidthPreference, studioInspector, studioTools }: AppProps = {}): React.JSX.Element {
+export function App({ studio, readerRuntime, readerActive: readerDataEnabled = true, detailWidthPreference, studioInspector, studioTools, attachedQuery }: AppProps = {}): React.JSX.Element {
   const inspectorRef = useRef(studioInspector);
   inspectorRef.current = studioInspector;
   const toolsRef = useRef(studioTools);
@@ -131,7 +142,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [pageInput, setPageInputState] = React.useState('1');
   const [previewStatus, setPreviewStatus] = React.useState<TemporaryPreviewStatus>();
   const { workspace: studioWorkspace, activeAppDrawer, preferredAppDrawer, operationsDrawerOpen, setActiveAppDrawer } = useStudioWorkspace(restored, navigation, readerRuntime ? undefined : document.body.dataset, readerRuntime === undefined);
-  const { attachedSession, attachedAddress, clearAttachedSession, openAttachedQuery, registerAttachedQuery } = useEmbeddedStudioReader(
+  const { attachedSession, attachedAddress, clearAttachedSession } = useEmbeddedStudioReader(
     readerRuntime === undefined ? document.body.dataset.studioReaderGeneration : undefined,
     () => {
       if (studioWorkspace.active !== 'document' && activeAppDrawer === 'sessions') studioWorkspace.showDocument();
@@ -147,6 +158,16 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const [queryStudioOpen, setQueryStudioOpen] = React.useState(studioWorkspace.active === 'query');
   const [queryStudioPlacement, setQueryStudioPlacement] = React.useState<QueryStudioPlacement>('docked');
   const queryWorkspaceCanvasRef = useRef<HTMLElement | null>(null);
+  const [queryWorkspaceCanvas, setQueryWorkspaceCanvas] = React.useState<HTMLElement | null>(null);
+  const setQueryCanvas = useCallback((canvas: HTMLElement | null) => {
+    queryWorkspaceCanvasRef.current = canvas;
+    setQueryWorkspaceCanvas(canvas);
+  }, []);
+  const [attachedQueryPlacement, setAttachedQueryPlacement] = React.useState<QueryStudioPlacement>('docked');
+  // The outer workspace owns visibility and placement. The attached App keeps
+  // its editor, draft, and query client mounted across workspace transitions.
+  const queryActive = attachedQuery?.active ?? (attachedSession === undefined && studioWorkspace.active === 'query');
+  const queryOpen = attachedQuery?.active ?? (readerRuntime ? queryStudioOpen : studioWorkspace.routes.includes('query'));
   const [queryStudioPinned, setQueryStudioPinned] = React.useState(false);
   const [queryStudioSize, setQueryStudioSize] = React.useState<QueryStudioSize>(QUERY_STUDIO_DEFAULT_SIZE);
   const [queryStudioMaximized, setQueryStudioMaximized] = React.useState(false);
@@ -175,7 +196,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   datasetTableLensRef.current = datasetTable.enabled;
   const queryDraftOwner = currentQueryWorkbenchOwner({ startupId: runtime.startupId, summary: state.summary,
     session: clientRef.current.session, readable: canReadSnapshot(state.invalidationReason), current: !readerRuntime || studioTools?.isCurrent() === true });
-  const queryOwnerActive = readerDataEnabled && studioWorkspace.active === 'query' && queryStudioOpen;
+  const queryOwnerActive = readerDataEnabled && queryActive && queryOpen;
   const readQueryDraftOwnerRef = useRef<() => QueryDraftOwner | undefined>(() => undefined);
   const queryOwnerActiveRef = useRef(queryOwnerActive);
   queryOwnerActiveRef.current = queryOwnerActive;
@@ -200,7 +221,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const startupStagesRef = useRef({ opened: false, page: false, error: false });
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [workspaceWidth, setWorkspaceWidth] = React.useState(window.innerWidth);
-  const drawerId = DETAIL_DRAWER_ID;
+  const readerIdSuffix = attachedQuery && readerRuntime ? `-${readerRuntime.startupId}` : '';
+  const drawerId = `${DETAIL_DRAWER_ID}${readerIdSuffix}`;
   const workspaceTabs = useManualTabs({
     ids: workspaceViewTabs.map((tab) => tab.id),
     activeId: state.activeTab,
@@ -208,7 +230,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       if (tab !== 'table') queryController.pauseFollowing();
       dispatch({ type: 'SET_ACTIVE_TAB', tab });
     },
-    idPrefix: 'workspace-views',
+    idPrefix: `workspace-views${readerIdSuffix}`,
   });
   const indexingCompleteRef = useRef(false);
   const followModeRef = useRef(restored?.followMode ?? false);
@@ -407,7 +429,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const queryWorkbench = useQueryWorkbenchDraft({ owner: queryDraftOwner, active: queryOwnerActive, controller: queryController,
     currentOwner: () => readQueryDraftOwnerRef.current(), showTable: () => dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' }), requestRows: query => {
       const request = queryController.requestRows({ query });
-      if (readerRuntime) queryResultRequestRef.current = request?.id;
+      if (readerRuntime && !attachedQuery) queryResultRequestRef.current = request?.id;
       else if (request) dispatch({ type: 'SET_ACTIVE_TAB', tab: 'table' });
     } });
   useLayoutEffect(() => {
@@ -500,7 +522,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     detailIntentRef,
     selectedDetailKeyRef,
     automaticFullDetailKeyRef,
-    visible: studioWorkspace.documentVisible && detailActive,
+    drawerId,
+    visible: attachedSession === undefined && studioWorkspace.documentVisible && detailActive,
   });
   const {
     requestProblems, setProfile, setFollow, returnToLatest, reportTailVisible, pauseFollowing, reportViewport,
@@ -824,6 +847,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   );
 
   const queryControlProps: RecordQueryControlsProps = {
+    controlNamePrefix: `record${readerIdSuffix}`,
     query: state.query,
     searchDisabled: !summary || !canReadSnapshot(state.invalidationReason),
     sortDirection: state.sort?.columnId === '__ordinal' && state.sort.direction === 'desc' ? 'desc' : 'asc',
@@ -896,8 +920,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   }) : null;
 
   const openQueryStudio = useCallback((): void => {
-    if (openAttachedQuery()) return;
     studioWorkspace.activate('query');
+    if (attachedSession !== undefined) return;
     if (queryStudioOpen) return;
     studioRestoreFocusRef.current = true;
     const invokingElement = document.activeElement;
@@ -910,7 +934,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     setQueryStudioMaximized(false);
     setQueryStudioPinned(false);
     setQueryStudioOpen(true);
-  }, [openAttachedQuery, queryStudioOpen, state.activeTab, studioWorkspace.activate]);
+  }, [attachedSession, queryStudioOpen, state.activeTab, studioWorkspace.activate]);
   useEffect(() => runtime.navigation?.registerQuery?.(openQueryStudio), [runtime, openQueryStudio]);
   const closeQueryStudio = useCallback((restoreFocus = true): void => {
     studioRestoreFocusRef.current = restoreFocus;
@@ -919,10 +943,11 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     setQueryStudioPinned(false);
     setQueryStudioOpen(false);
   }, []);
-  const closeQueryWorkspace = (): void => {
+  const closeQueryTab = useCallback(() => studioWorkspace.dispatchTab({ type: 'close', route: 'query', mode: 'current' }), [studioWorkspace.dispatchTab]);
+  const closeQueryWorkspace = attachedQuery?.onClose ?? (() => {
     if (readerRuntime !== undefined) { closeQueryStudio(); studioWorkspace.activate('document'); }
-    else studioWorkspace.dispatchTab({ type: 'close', route: 'query', mode: 'current' });
-  };
+    else closeQueryTab();
+  });
   const toggleQueryWorkspace = (): void => {
     if (studioWorkspace.active === 'query') closeQueryWorkspace();
     else openQueryStudio();
@@ -966,7 +991,8 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         && (capturedCell.kind !== 'data' || capturedCell.generation === capturedGeneration)
         && bridge.generation === capturedGeneration
         && (observedStudioGeneration === undefined || observedStudioGeneration === capturedGeneration);
-      if (studioRestoreFocusRef.current) {
+      // The tab strip restores focus after closing an outer Query workspace.
+      if (readerRuntime && !attachedQuery && studioRestoreFocusRef.current) {
         if (canRestoreGrid) {
           if (!bridge.restore(capturedCell)) {
             const trigger = studioTriggerRef.current?.isConnected ? studioTriggerRef.current
@@ -984,7 +1010,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       studioFocusGenerationRef.current = undefined;
     }
     priorStudioOpenRef.current = queryStudioOpen;
-  }, [observedStudioGeneration, queryStudioOpen]);
+  }, [attachedQuery, observedStudioGeneration, queryStudioOpen, readerRuntime]);
 
   useEffect(() => {
     const generation = observedStudioGeneration ?? clientRef.current.session.generation;
@@ -1002,7 +1028,9 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     queryStudioOpen, queryStudioPlacement, setActiveAppDrawer, setQueryStudioMaximized, setQueryStudioPlacement, workspaceMode: true,
     pauseFollowing });
   const sessionsContent = effectiveStudio.drawers?.sessions;
-  const dockedWorkspaceQuery = !readerRuntime && studioWorkspace.active === 'query' && queryStudioOpen && queryStudioPlacement === 'docked';
+  const shellQueryOpen = studioWorkspace.active === 'query';
+  const shellQueryPlacement = attachedSession ? attachedQueryPlacement : queryStudioPlacement;
+  const dockedWorkspaceQuery = !readerRuntime && shellQueryOpen && shellQueryPlacement === 'docked';
   const navigatorProps = dockedWorkspaceQuery ? {
     ...queryShell.sessionsHeaderProps, sessionsVisible: false, onToggleSessions: () => studioWorkspace.showDocument(true),
   } : queryShell.sessionsHeaderProps;
@@ -1010,9 +1038,27 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     summaryAvailable={summary !== undefined} status={diagnosticActionStatus} onDiagnose={diagnoseError}
     onReload={rebuild} reloadBusy={Boolean(state.pending.rebuild)}
     onDismiss={() => dispatch({ type: 'DISMISS_ERROR' })} />;
+  const queryContent = <TopQueryStudio
+    key={queryDraftScope} queryMode={queryController.queryMode} {...queryDraftOwnerProps(queryDraftOwner)} draftOwnerActive={queryOwnerActive}
+    idSuffix={readerIdSuffix} open={queryOpen} keepMounted placement={attachedQuery?.placement ?? queryStudioPlacement}
+    onPlacementChange={attachedQuery?.onPlacementChange ?? queryShell.onPlacementChange}
+    canvasRef={attachedQuery?.canvasRef ?? queryWorkspaceCanvasRef}
+    suspended={!queryActive}
+    pinned={queryStudioPinned} size={queryStudioSize} maximized={queryStudioMaximized}
+    queryControls={studioQueryControlProps} history={queryWorkbench.history} pending={Boolean(state.pending.rows)}
+    sourceFeedback={sourceFeedback}
+    disabled={!summary || !canReadSnapshot(state.invalidationReason) || !queryOwnerActive || Boolean(state.pending.rebuild)}
+    resetRevision={queryWorkbench.resetRevision} onClearQuery={queryWorkbench.clear}
+    onRefresh={rebuild} refreshDisabled={!summary || !readerActive || Boolean(state.pending.rebuild)}
+    onToggle={toggleQueryWorkspace}
+    onTogglePin={() => setQueryStudioPinned((current) => !current)} onSizeChange={resizeQueryStudio}
+    onToggleMaximize={() => setQueryStudioMaximized((current) => !current)} onClose={closeQueryWorkspace}
+    onRun={queryWorkbench.run} onCancel={cancelQueryStudio} onHistorySelect={queryWorkbench.selectHistory}
+    onHistoryDraftSelect={queryWorkbench.selectHistory} onDraftChanged={queryWorkbench.draftChanged} />;
 
   return (
     <>
+    {attachedQuery ? createPortal(queryContent, attachedQuery.canvas) : null}
     <StudioReaderToolsSurface tools={studioTools} mcp={state.summary?.snapshot.epoch === undefined
       ? <p role="status">Reader context is not ready. Open a session in Agent Sessions to use MCP Operations.</p>
       : effectiveStudio.mcpDiagnostics}
@@ -1029,26 +1075,12 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       sessionsOverview={<StudioSessionsOverview sessions={effectiveStudio.sessions} onShowSessions={studioWorkspace.showSessions} />}
       onToggleDrawer={queryShell.toggleStudioDrawer}
       onCloseDrawer={() => setActiveAppDrawer('none')}
-      onOpenQuery={openQueryStudio} onToggleQuery={toggleQueryWorkspace} queryOpen={queryStudioOpen && studioWorkspace.active === 'query'}
-      queryDocked={queryStudioPlacement === 'docked'}
+      onOpenQuery={openQueryStudio} onToggleQuery={toggleQueryWorkspace} queryOpen={shellQueryOpen}
+      queryDocked={shellQueryPlacement === 'docked'}
       queryCanvasRef={queryWorkspaceCanvasRef}
+      onQueryCanvas={readerRuntime === undefined ? setQueryCanvas : undefined}
       onFocusCapture={queryShell.onFocusCapture}
-      queryContent={<TopQueryStudio
-        key={queryDraftScope} queryMode={queryController.queryMode} {...queryDraftOwnerProps(queryDraftOwner)} draftOwnerActive={queryOwnerActive}
-        open={readerRuntime ? queryStudioOpen : studioWorkspace.routes.includes('query')} keepMounted placement={queryStudioPlacement}
-        onPlacementChange={queryShell.onPlacementChange} canvasRef={queryWorkspaceCanvasRef}
-        suspended={studioWorkspace.active !== 'query'}
-        pinned={queryStudioPinned} size={queryStudioSize} maximized={queryStudioMaximized}
-        queryControls={studioQueryControlProps} history={queryWorkbench.history} pending={Boolean(state.pending.rows)}
-        sourceFeedback={sourceFeedback}
-        disabled={!summary || !canReadSnapshot(state.invalidationReason) || !queryOwnerActive || Boolean(state.pending.rebuild)}
-        resetRevision={queryWorkbench.resetRevision} onClearQuery={queryWorkbench.clear}
-        onRefresh={rebuild} refreshDisabled={!summary || !readerActive || Boolean(state.pending.rebuild)}
-        onToggle={toggleQueryWorkspace}
-        onTogglePin={() => setQueryStudioPinned((current) => !current)} onSizeChange={resizeQueryStudio}
-        onToggleMaximize={() => setQueryStudioMaximized((current) => !current)} onClose={closeQueryWorkspace}
-        onRun={queryWorkbench.run} onCancel={cancelQueryStudio} onHistorySelect={queryWorkbench.selectHistory}
-        onHistoryDraftSelect={queryWorkbench.selectHistory} onDraftChanged={queryWorkbench.draftChanged} />}
+      queryContent={attachedQuery ? null : queryContent}
       higherOverlayOpen={state.detailOpen}
       dropFeedback={<StudioDropFeedback dragging={studioDrop.dragging} notice={studioDrop.notice} onDismiss={studioDrop.clearNotice} />}
       sessionsContent={sessionsContent} sessionsNavigationRevision={navigation !== undefined || leftPaneWidthRevision > 0 ? leftPaneWidthRevision : undefined}
@@ -1058,7 +1090,10 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     {attachedSession && <StudioReader key={attachedSession.attachmentId} attached={attachedSession}
       postMessage={message => vscode.postMessage(message)} onToggleSessions={navigatorProps.onToggleSessions}
       sessionsVisible={activeAppDrawer === 'sessions'} leftPaneControls="studio-drawer"
-      active dataActive={studioWorkspace.documentVisible} tools={attachedTools.presentation} registerQuery={registerAttachedQuery} />}
+      active dataActive={studioWorkspace.documentVisible} tools={attachedTools.presentation}
+      attachedQuery={queryWorkspaceCanvas ? { canvas: queryWorkspaceCanvas, canvasRef: queryWorkspaceCanvasRef,
+        active: shellQueryOpen, placement: attachedQueryPlacement,
+        onPlacementChange: setAttachedQueryPlacement, onClose: closeQueryTab } : undefined} />}
     <div className="app-shell" hidden={attachedSession !== undefined} inert={attachedSession !== undefined}>
       <AppWorkspaceHeader
         summary={summary}

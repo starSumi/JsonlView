@@ -11,7 +11,7 @@ export interface AppWorkspaceHeaderProps {
   appendPending: boolean;
   rebuildAvailable: boolean;
   rebuildBusy: boolean;
-  headerStatus: Pick<WorkspaceHeaderProps, 'sessionsVisible' | 'leftPaneControls' | 'detailVisible' | 'detailDisabled' | 'onToggleSessions' | 'onToggleDetail' | 'shellLayoutControls'>;
+  headerStatus: Pick<WorkspaceHeaderProps, 'sessionsVisible' | 'leftPaneControls' | 'detailControls' | 'detailVisible' | 'detailDisabled' | 'onToggleSessions' | 'onToggleDetail' | 'shellLayoutControls'>;
   tabs: React.ReactNode;
   secondary?: React.ReactNode;
   profileOptions: { options: ProfileOption[]; suggested?: ProfileOption };

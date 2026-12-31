@@ -22,6 +22,10 @@ await mkdir(output, { recursive: true });
 const source = (path) => JSON.stringify(join(product, path).replaceAll('\\', '/'));
 const identity = await createExecutionIdentity({ rootDirectory: product, buildMode: 'test' });
 const manifestPaths = ['src/webview/App.tsx', 'src/webview/features/app-shell/AppShell.tsx',
+  'src/webview/features/app-shell/AppWorkspaceHeader.tsx', 'src/webview/features/app-shell/StudioWorkspacePanels.tsx',
+  'src/webview/features/app-shell/use-detail-selection.ts', 'src/webview/features/app-shell/use-studio-reader-tools.tsx',
+  'src/webview/features/studio-reader/StudioReader.tsx', 'src/webview/widgets/detail-drawer/use-detail-drawer-interactions.ts',
+  'src/webview/widgets/workspace-header/workspace-header.tsx', 'test/webview/query-studio-placement.dom-smoke.mjs',
   'src/webview/features/record-query/TopQueryStudio.tsx', 'src/webview/features/record-query/query-studio-placement.ts',
   'src/webview/features/record-query/use-query-studio-shell.ts',
   'src/webview/features/record-query/use-query-studio-placement.ts', 'src/webview/features/record-query/use-native-popover-anchor.ts',
@@ -47,7 +51,28 @@ await build({
     window.host = {holdRows:false,reply(request,type,payload) {window.dispatchEvent(new MessageEvent('message',{data:{
       protocolVersion:PROTOCOL_VERSION,direction:'host-to-webview',delivery:'reply',type,documentId:'dom-query',generation:'g1',
       requestId:request.requestId,payload}}));}};
+    const attachmentAddress = {generation:'a'.repeat(32),attachmentId:'00000000-0000-4000-8000-000000000133',navigationRevision:1};
+    const attachedSource = {uri:'file:///synthetic-attached-query.jsonl',documentId:'attached-query',generation:'g2',epoch:0,pageSize:20};
+    window.attachReader = () => window.dispatchEvent(new MessageEvent('message',{data:{
+      ...attachmentAddress,type:'STUDIO_READER_ATTACHED',protocolVersion:1,source:attachedSource}}));
+    const attachedRows = rows.map(row=>({...row,ref:{...row.ref,generation:attachedSource.generation}}));
+    const replyToAttached = (request,type,payload) => window.dispatchEvent(new MessageEvent('message',{data:{
+      ...attachmentAddress,type:'STUDIO_READER_MESSAGE',protocolVersion:1,payload:{
+        protocolVersion:1,direction:'host-to-webview',delivery:'reply',type,documentId:attachedSource.documentId,
+        generation:attachedSource.generation,epoch:0,requestId:request.requestId,payload}}}));
     window.hostReply = request => {
+      if(request.type==='STUDIO_READER_REQUEST') {
+        const message=request.payload;
+        if(message.type==='READY') replyToAttached(message,'OPENED',{...summary,snapshot:{...summary.snapshot,
+          uri:attachedSource.uri,documentId:attachedSource.documentId,generation:attachedSource.generation,epoch:attachedSource.epoch}});
+        if(message.type==='GET_ROWS' && !window.host.holdRows) replyToAttached(message,'ROWS',{columns,rows:attachedRows,
+          ...(message.payload.projection ? {projection:message.payload.projection} : {}),anchorOrdinal:'19',hasBefore:false,
+          hasAfter:true,indexedRecords:'80',totalRecords:'80'});
+        if(message.type==='GET_DETAIL') replyToAttached(message,'DETAIL',{ref:message.payload.ref,rawPreview:'{"status":"ready"}',
+          rawComplete:true,value:{status:'ready'},problems:[]});
+        if(message.type==='GET_SCHEMA') replyToAttached(message,'SCHEMA',{fields:[],totalFields:0,complete:true});
+        return;
+      }
       if(request.type==='READY') window.host.reply(request,'OPENED',summary);
       if(request.type==='GET_ROWS' && !window.host.holdRows) window.host.reply(request,'ROWS',{columns,rows,
         ...(request.payload.projection ? {projection:request.payload.projection} : {}),anchorOrdinal:'19',hasBefore:false,
@@ -72,7 +97,7 @@ await writeFile(join(output, 'index.html'), `<!doctype html><html><head><meta ch
     --vscode-toolbar-hoverBackground:#344151;--vscode-list-activeSelectionBackground:#2e4f75;
     --vscode-list-activeSelectionForeground:#ffffff;--vscode-widget-shadow:#0008;--vscode-editorWidget-background:#20252d;}
   html,body,#root{height:100%;margin:0;}body{font:13px system-ui;}
-  </style><link rel="stylesheet" href="fixture.css"></head><body data-document-id="dom-query" data-generation="bootstrap" data-page-size="20">
+  </style><link rel="stylesheet" href="fixture.css"></head><body data-document-id="dom-query" data-generation="bootstrap" data-page-size="20" data-studio-reader-generation="${'a'.repeat(32)}">
   <div id="root"></div><script>window.receipt={sent:[],errors:[]};window.onerror=(message)=>window.receipt.errors.push(String(message));
   window.__jsonlViewVscodeApi={getState:()=>undefined,setState:()=>{},postMessage:message=>{window.receipt.sent.push(message);
     setTimeout(()=>window.hostReply?.(message),0);}};</script><script src="fixture.js"></script></body></html>`);
@@ -275,6 +300,77 @@ try {
   record('tiny dock fits the workspace without widening the document', await evaluate(`document.body.scrollWidth===innerWidth
     && document.querySelector('#query-studio').getBoundingClientRect().width<=document.querySelector('${queryCanvas}').clientWidth`));
   await screenshot('query-docked-220.png');
+  await client.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+  await evaluate('window.host.holdRows=false');
+  await click('.studio-rail [aria-label="Document"]');
+  const firstRow = '[data-row-ordinal="0"]';
+  const attached = '.studio-attached-reader';
+  const attachedDetail = `${attached} .detail-drawer`;
+  await click(firstRow);
+  await until(() => evaluate(`Boolean(document.querySelector('.detail-drawer .detail-content'))`));
+  await evaluate('window.attachReader()');
+  await until(() => evaluate(`Boolean(document.querySelector('${attached} ${firstRow}'))`));
+  await click(`${attached} ${firstRow}`);
+  await until(() => evaluate(`Boolean(document.querySelector('${attachedDetail} .detail-content'))`));
+  const attachedRequests = type => evaluate(`window.receipt.sent.filter(message=>message.type==='STUDIO_READER_REQUEST'
+    && message.payload.type===${JSON.stringify(type)}).map(message=>message.payload)`);
+  const attachedRowsBefore = (await attachedRequests('GET_ROWS')).length;
+  const nativeRowsBefore = await rowsCount();
+  await click('.studio-rail [aria-label="Document"]');
+  await click(queryTrigger);
+  record('outer Query route opens and focuses the attached editor alongside its reader', await evaluate(`(() => {
+    const canvas=document.querySelector('${queryCanvas}');
+    const editor=canvas.querySelector('[data-query-studio]:not([hidden])');
+    const reader=document.querySelector('${attached}');
+    return !canvas.hidden&&editor?.contains(document.activeElement)&&reader.getBoundingClientRect().width>0
+      && document.querySelector('${queryTrigger}').getAttribute('aria-expanded')==='true';
+  })()`));
+  const attachedInput = `${queryCanvas} [data-query-studio]:not([hidden]) [aria-label="Search current records"]`;
+  await evaluate(`(() => {
+    const input=document.querySelector('${attachedInput}');
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'attached only');
+    input.dispatchEvent(new Event('input',{bubbles:true}));window.attachedInput=input;window.host.holdRows=true;
+  })()`);
+  await click(`${queryCanvas} [data-query-studio]:not([hidden]) [aria-label="Run query"]`);
+  await until(() => evaluate(`Boolean(document.querySelector('${queryCanvas} [aria-label="Cancel running query"]'))`));
+  const submitted = await attachedRequests('GET_ROWS');
+  record('one explicit Run queries only the attachment', submitted.length === attachedRowsBefore + 1
+    && submitted.at(-1).payload.predicate?.value === 'attached only' && await rowsCount() === nativeRowsBefore);
+  await click(queryTrigger);
+  record('second rail click closes attached Query and focuses the successor workspace', await evaluate(`
+    document.querySelector('${queryCanvas}').hidden&&document.activeElement.id==='studio-workspace-tab-document'`));
+  await click('#studio-workspace-tab-document');
+  await click(queryTrigger);
+  record('reopening retains attached draft and pending request', await evaluate(`
+    document.activeElement===window.attachedInput&&window.attachedInput.value==='attached only'`)
+    && (await attachedRequests('GET_ROWS')).length === submitted.length && (await attachedRequests('CANCEL')).length === 0);
+  await escape();
+  await until(async () => (await attachedRequests('CANCEL')).some(request => request.payload.targetRequestId === submitted.at(-1).requestId));
+  await until(() => evaluate(`Boolean(document.querySelector('${queryCanvas} [aria-label="Run query"]'))`));
+  await escape();
+  record('idle Escape closes attached Query with visible workspace focus', await evaluate(`
+    document.querySelector('${queryCanvas}').hidden&&document.activeElement.id==='studio-workspace-tab-document'`));
+  record('both mounted readers have distinct view and Inspector IDs with local ARIA targets', await evaluate(`(() => {
+    const readers=[...document.querySelectorAll('.app-shell')];
+    const ids=readers.flatMap(reader=>[...reader.querySelectorAll('.workspace-tabs [id], .detail-drawer[id], .detail-drawer [id]')].map(el=>el.id));
+    return readers.length===2&&new Set(ids).size===ids.length&&readers.every(reader=>
+      [...reader.querySelectorAll('.workspace-tabs [aria-controls], .detail-splitter[aria-controls], .detail-layout-action[aria-controls]')]
+        .every(control=>reader.contains(document.getElementById(control.getAttribute('aria-controls')))));
+  })()`));
+  const detailsBefore = (await attachedRequests('GET_DETAIL')).length;
+  await evaluate(`document.querySelector('${attachedDetail} [aria-label="Next row detail"]').focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowRight',bubbles:true,cancelable:true}));`);
+  await until(async () => (await attachedRequests('GET_DETAIL')).length === detailsBefore + 1);
+  record('Inspector header arrow addresses only the focused attached reader', (await attachedRequests('GET_DETAIL')).at(-1).payload.ref.ordinal === '1'
+    && await evaluate(`window.receipt.sent.filter(message=>message.type==='GET_DETAIL').length===1`));
+  await click(queryTrigger);
+  await evaluate('window.host.holdRows=false');
+  await click(`${queryCanvas} [data-query-studio]:not([hidden]) [aria-label="Run query"]`);
+  await until(async () => (await attachedRequests('GET_ROWS')).length === submitted.length + 1);
+  await until(() => evaluate(`Boolean(document.querySelector('${queryCanvas} [aria-label="Run query"]'))`));
+  record('an accepted result keeps attached Query and its focus in the outer workspace', await evaluate(`
+    document.querySelector('${queryCanvas}').contains(document.activeElement)
+    && !document.querySelector('${queryCanvas}').hidden`) && await rowsCount() === nativeRowsBefore);
   record('fixture reports no browser errors', await evaluate('window.receipt.errors.length===0'));
   const receipt = { source: { product, head: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: product, encoding: 'utf8' }).trim(),
     manifest, script: relative(product, fileURLToPath(import.meta.url)) }, checks, viewports, screenshots,
