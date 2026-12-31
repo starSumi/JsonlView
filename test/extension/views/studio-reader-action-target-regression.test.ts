@@ -17,9 +17,24 @@ import { UNKNOWN_RUNTIME_IDENTITY } from '../../../src/shared/execution-identity
 const host = vi.hoisted(() => ({ choose: vi.fn(), pick: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn(),
   nativeGroup: undefined as vscode.TabGroup | undefined, groups: [] as vscode.TabGroup[], alwaysShowEditorActions: false }));
 vi.mock('vscode', () => ({
-  Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href }) },
+  Uri: {
+    file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href }),
+    joinPath: (uri: { path: string }, ...paths: string[]) => ({ path: [uri.path, ...paths].join('/') }),
+  },
   TabInputCustom: class { constructor(readonly uri: vscode.Uri, readonly viewType: string) {} },
-  workspace: { getConfiguration: () => ({ get: () => host.alwaysShowEditorActions }) },
+  RelativePattern: class {},
+  workspace: {
+    getConfiguration: () => ({
+      get: (key: string, fallback: unknown) => key === 'workbench.editor.alwaysShowEditorActions' ? host.alwaysShowEditorActions : fallback,
+      inspect: (key: string) => key === 'jsonlView.profile.autoDetect' ? { globalValue: false } : undefined,
+    }),
+    createFileSystemWatcher: () => ({
+      dispose() {},
+      onDidChange: () => ({ dispose() {} }),
+      onDidCreate: () => ({ dispose() {} }),
+      onDidDelete: () => ({ dispose() {} }),
+    }),
+  },
   ProgressLocation: { Notification: 15 },
   window: {
     tabGroups: { get activeTabGroup() { return host.nativeGroup; }, get all() { return host.groups; } },
@@ -30,7 +45,7 @@ vi.mock('vscode', () => ({
     }),
   },
 }));
-import { JsonlViewProvider } from '../../../src/extension/extension';
+import { JsonlViewDocument, JsonlViewProvider } from '../../../src/extension/extension';
 import { TabInputCustom } from 'vscode';
 
 const nativeBytes = '\uFEFF{"owner":"native-A","id":9}\r\n{"owner":"native-A","id":10}\n';
@@ -131,6 +146,55 @@ async function acceptStudioIntents(f: Awaited<ReturnType<typeof fixture>>, deliv
 async function expectAbsent(path: string) {
   await expect(readFile(path)).rejects.toMatchObject({ code: 'ENOENT' });
 }
+
+async function sharedNativeSplits() {
+  const resource = uri(join(root, 'native-split.jsonl'));
+  await writeFile(resource.fsPath, studioBytes);
+  const document = await JsonlViewDocument.create(resource, {
+    isCancellationRequested: false, onCancellationRequested: () => ({ dispose() {} }),
+  });
+  sessions.push(document.session);
+  registrations.push({ dispose: () => document.dispose() });
+  const provider = new JsonlViewProvider({
+    globalStorageUri: uri(join(root, 'exports')),
+    extensionUri: { path: '/extension', with: ({ path }: { path: string }) => path },
+    globalState: { get: () => undefined },
+    subscriptions: registrations,
+  } as never, { take: () => undefined } as never, () => undefined, undefined, UNKNOWN_RUNTIME_IDENTITY);
+  const splits = [1, 2].map(viewColumn => {
+    const group = { viewColumn, activeTab: { input: new TabInputCustom(resource, 'jsonlView.editor') } } as vscode.TabGroup;
+    const post = vi.fn(async (_message: HostExtensionMessage) => true);
+    let receive!: (message: unknown) => void;
+    let dispose!: () => void;
+    const close = () => { const release = dispose; dispose = () => {}; release(); };
+    const panel = {
+      viewColumn,
+      get active() { return host.nativeGroup === group; },
+      visible: true,
+      webview: {
+        asWebviewUri: (value: unknown) => value,
+        cspSource: 'vscode-webview://fixture',
+        postMessage: post,
+        onDidReceiveMessage: (listener: typeof receive) => { receive = listener; return { dispose() {} }; },
+      },
+      onDidDispose: (listener: typeof dispose) => { dispose = listener; return { dispose() {} }; },
+      onDidChangeViewState: () => ({ dispose() {} }),
+    } as unknown as vscode.WebviewPanel;
+    provider.resolveCustomEditor(document, panel);
+    registrations.unshift({ dispose: close });
+    return { group, close, async deliver(type: 'GET_ROWS' | 'GET_DETAIL', payload: Record<string, unknown>) {
+      const message = request(document.session, type, payload);
+      receive(message);
+      await vi.waitFor(() => expect(post).toHaveBeenCalledWith(expect.objectContaining({
+        type: type === 'GET_ROWS' ? 'ROWS' : 'DETAIL', requestId: message.requestId,
+      })));
+    } };
+  });
+  host.groups = splits.map(split => split.group);
+  const [left, right] = splits;
+  const page = await document.session.getRows({ limit: 3 }, signal());
+  return { provider, document, left: left!, right: right!, page };
+}
 async function expectSourcesPreserved(f: Awaited<ReturnType<typeof fixture>>) {
   expect(await readFile(f.a.uri.fsPath)).toEqual(Buffer.from(nativeBytes));
   expect(await readFile(f.b.uri.fsPath)).toEqual(Buffer.from(studioBytes));
@@ -189,6 +253,73 @@ describe('Studio material view lease admission', () => {
       .toEqual({ ok: false, code: 'invalid-input' });
     const page = await service.list({ limit: 10 }, signal());
     expect(page.ok && page.value.items).toEqual([]);
+  });
+});
+
+describe('scoped export with two native panels sharing a file and session', () => {
+  it('uses only each panel’s delivered query and selected record', async () => {
+    const { provider, left, right, page } = await sharedNativeSplits();
+    const deliver = async (split: typeof left, kind: string, selected: number) => {
+      await split.deliver('GET_ROWS', { limit: 3, predicate: { op: 'text_search', value: '"kind":"' + kind + '"', caseSensitive: true } });
+      await split.deliver('GET_DETAIL', { ref: page.rows[selected]!.ref });
+    };
+    host.nativeGroup = left.group;
+    await deliver(left, 'match', 0);
+    host.nativeGroup = right.group;
+    host.pick.mockResolvedValueOnce(undefined);
+    await provider.exportRawRecords();
+    expect(host.pick.mock.calls[0]![0]).toEqual([expect.objectContaining({ scope: 'ordinal-range' })]);
+    expect(host.choose).not.toHaveBeenCalled();
+
+    await deliver(right, 'selected', 2);
+    for (const [split, matching, selected] of [
+      [left, studioLines[0]! + studioLines[2]!, studioLines[0]!],
+      [right, studioLines[1]!, studioLines[2]!],
+    ] as const) {
+      host.nativeGroup = split.group;
+      for (const [scope, expected] of [['matching', matching], ['selected-records', selected]] as const) {
+        const destination = join(root, split.group.viewColumn + '-' + scope + '.jsonl');
+        host.pick.mockImplementationOnce(async (items: { scope: string }[]) => items.find(item => item.scope === scope));
+        host.choose.mockResolvedValueOnce(uri(destination));
+        await provider.exportRawRecords();
+        expect(await readFile(destination)).toEqual(Buffer.from(expected));
+      }
+    }
+  });
+
+  it('keeps the captured query when the other panel delivers a different query while the save picker is open', async () => {
+    const { provider, left, right } = await sharedNativeSplits();
+    host.nativeGroup = left.group;
+    await left.deliver('GET_ROWS', { limit: 3, predicate: { op: 'text_search', value: '"kind":"match"', caseSensitive: true } });
+    const started = deferred<void>();
+    const picker = deferred<vscode.Uri>();
+    host.choose.mockImplementationOnce(async () => { started.resolve(); return picker.promise; });
+    const operation = provider.exportRawRecords();
+    await started.promise;
+    await right.deliver('GET_ROWS', { limit: 3, predicate: { op: 'text_search', value: '"kind":"selected"', caseSensitive: true } });
+    const destination = join(root, 'pending-left.jsonl');
+    picker.resolve(uri(destination));
+    await operation;
+    expect(await readFile(destination)).toEqual(Buffer.from(studioLines[0]! + studioLines[2]!));
+  });
+
+  it.each(['focus change', 'panel close'] as const)('refuses the captured selection after a %s while its save picker is open', async retirement => {
+    const { provider, left, right, page } = await sharedNativeSplits();
+    host.nativeGroup = left.group;
+    await left.deliver('GET_DETAIL', { ref: page.rows[0]!.ref });
+    host.pick.mockImplementationOnce(async (items: { scope: string }[]) => items.find(item => item.scope === 'selected-records'));
+    const started = deferred<void>();
+    const picker = deferred<vscode.Uri>();
+    host.choose.mockImplementationOnce(async () => { started.resolve(); return picker.promise; });
+    const operation = provider.exportRawRecords();
+    await started.promise;
+    if (retirement === 'focus change') host.nativeGroup = right.group;
+    else left.close();
+    const destination = join(root, 'retired-left.jsonl');
+    picker.resolve(uri(destination));
+    await operation;
+    await expectAbsent(destination);
+    expect(host.warning).toHaveBeenCalledTimes(1);
   });
 });
 

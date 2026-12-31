@@ -13,24 +13,29 @@ export interface NativeRawExportSource {
   isAuthorized(): boolean;
 }
 
+interface NativeRawExportTarget extends NativeRawExportSource {
+  readonly reader?: object;
+}
+
 /** Existing native pickers only; paths, scope and request IDs are all Host owned. */
 export class NativeRawExports {
-  private readonly queries = new WeakMap<IntegratedJsonlSession, RawExportIntent>();
-  private readonly selections = new WeakMap<IntegratedJsonlSession, RawExportIntent>();
+  // Delivered scope belongs to one reader. Only operation exclusion follows the shared source session.
+  private readonly queries = new WeakMap<object, RawExportIntent>();
+  private readonly selections = new WeakMap<object, RawExportIntent>();
   private readonly active = new Map<IntegratedJsonlSession, Promise<void>>();
   private readonly operations: RawExportOperations;
 
   public constructor(storagePath: string) { this.operations = new RawExportOperations(join(storagePath, 'raw-export-operations')); }
 
-  public acceptQuery(session: IntegratedJsonlSession, summary: DocumentSummary, predicate: Predicate | undefined): void {
-    this.queries.set(session, captureRawExportIntent(summary, predicate === undefined ? { kind: 'matching' } : { kind: 'matching', predicate }));
+  public acceptQuery(reader: object, summary: DocumentSummary, predicate: Predicate | undefined): void {
+    this.queries.set(reader, captureRawExportIntent(summary, predicate === undefined ? { kind: 'matching' } : { kind: 'matching', predicate }));
   }
 
-  public acceptSelection(session: IntegratedJsonlSession, summary: DocumentSummary, ref: RecordRef): void {
-    this.selections.set(session, captureRawExportIntent(summary, { kind: 'selected-records', refs: [ref] }));
+  public acceptSelection(reader: object, summary: DocumentSummary, ref: RecordRef): void {
+    this.selections.set(reader, captureRawExportIntent(summary, { kind: 'selected-records', refs: [ref] }));
   }
 
-  public export(source: NativeRawExportSource): Promise<void> {
+  public export(source: NativeRawExportTarget): Promise<void> {
     const existing = this.active.get(source.session);
     if (existing !== undefined) return existing;
     const operation = this.chooseAndExport(source).catch(() => {
@@ -70,10 +75,11 @@ export class NativeRawExports {
     } catch { void vscode.window.showErrorMessage('The retained export could not be verified. Its journal and destination were preserved.'); }
   }
 
-  private async chooseAndExport(source: NativeRawExportSource): Promise<void> {
+  private async chooseAndExport(source: NativeRawExportTarget): Promise<void> {
     const summary = source.session.getSummary();
-    const selected = this.selections.get(source.session);
-    const query = this.queries.get(source.session);
+    const { reader } = source;
+    const selected = reader === undefined ? undefined : this.selections.get(reader);
+    const query = reader === undefined ? undefined : this.queries.get(reader);
     const choices: { label: string; scope: RawExportSelection['kind'] }[] = [];
     if (selected !== undefined && rawExportIntentIsCurrent(selected, summary)) choices.push({ label: 'Selected record — exact raw physical bytes', scope: 'selected-records' });
     choices.push({ label: 'Physical ordinal range — 0-based, inclusive endpoints', scope: 'ordinal-range' });
@@ -90,7 +96,8 @@ export class NativeRawExports {
     } else {
       const captured = picked.scope === 'matching' ? query! : selected!;
       selection = captured.selection;
-      isSameIntent = () => (picked.scope === 'matching' ? this.queries : this.selections).get(source.session)?.selectionDigest === captured.selectionDigest;
+      isSameIntent = () => reader !== undefined
+        && (picked.scope === 'matching' ? this.queries : this.selections).get(reader)?.selectionDigest === captured.selectionDigest;
     }
     const intent = captureRawExportIntent(summary, selection);
     const destination = await vscode.window.showSaveDialog({ title: picked.label, saveLabel: 'Export New Raw Copy',

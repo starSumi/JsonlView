@@ -127,14 +127,14 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       && input.viewType === 'jsonlView.editor';
   }
 
-  private rawExportTarget(uri?: vscode.Uri, editorTitle = false): StudioActionDocument<Pick<NativeRawExportSource, 'uri' | 'session'>> | undefined {
+  private rawExportTarget(uri?: vscode.Uri, editorTitle = false): (StudioActionDocument<Pick<NativeRawExportSource, 'uri' | 'session'>> & { readonly reader?: object }) | undefined {
     if (!editorTitle && uri === undefined && this.studioReaderOwner()) {
       const shown = this.studioReaderAction();
       if (!shown) return undefined;
       const id = shown.document.session.getSummary().snapshot.documentId;
       const binding = this.studioReaderSources.get(id);
       if (binding?.document.session !== shown.document.session) return undefined;
-      return { document: shown.document,
+      return { document: shown.document, reader: binding,
         current: () => this.studioReaderSources.get(id) === binding && binding.current() && shown.current() };
     }
     const groups = vscode.window?.tabGroups;
@@ -151,22 +151,29 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         return undefined;
       }
       const document = [...this.resolvedDocuments].find(candidate => candidate.uri.toString() === nativeUri);
-      const panel = document && [...(this.controllersByDocument.get(document)?.keys() ?? [])]
-        .find(candidate => this.isSelectedNativeEditor(candidate, nativeUri));
-      if (document === undefined || panel === undefined) return undefined;
+      const view = document && [...(this.controllersByDocument.get(document) ?? [])]
+        .find(([panel]) => this.isSelectedNativeEditor(panel, nativeUri));
+      if (document === undefined || view === undefined) return undefined;
+      const [panel, controller] = view;
       const reader = this.readerAttachments.get(panel);
       const shown = reader?.captureActionDocument();
       if (shown === false) return undefined;
-      const current = () => active?.activeTab === tab && this.controllersByDocument.get(document)?.has(panel) === true
+      const current = () => active?.activeTab === tab && this.controllersByDocument.get(document)?.get(panel) === controller
         && this.isSelectedNativeEditor(panel, nativeUri);
       if (shown !== undefined) {
-        return { document: shown.document, current: () => current() && shown.current() };
+        const id = shown.document.session.getSummary().snapshot.documentId;
+        const binding = this.studioReaderSources.get(id);
+        return { document: shown.document,
+          ...(binding?.document.session === shown.document.session ? { reader: binding } : {}),
+          current: () => current() && shown.current()
+            && (binding === undefined || (this.studioReaderSources.get(id) === binding && binding.current())) };
       }
-      return { document, current: () => current() && reader?.captureActionDocument() === undefined };
+      return { document, reader: controller, current: () => current() && reader?.captureActionDocument() === undefined };
     }
     if (editorTitle) return undefined;
     const resource = uri ?? activeResourceUri();
     const document = selectReaderActionTarget(this.actionOwners(), resource?.toString());
+    // A URI or document fallback grants source operations only, without delivered scope from a panel.
     return document === undefined ? undefined : { document, current: () => readerActionAuthorized(document, this.actionOwners()) };
   }
   public constructor(
@@ -264,10 +271,10 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     return {
       dispose: () => { if (this.studioReaderSources.get(id) === binding) this.studioReaderSources.delete(id); },
       acceptQuery: (summary: DocumentSummary, predicate: import('@shared/types').Predicate | undefined) => {
-        if (current()) this.rawExports().acceptQuery(document.session, summary, predicate);
+        if (this.studioReaderSources.get(id) === binding && current()) this.rawExports().acceptQuery(binding, summary, predicate);
       },
       acceptSelection: (summary: DocumentSummary, ref: import('@shared/types').RecordRef) => {
-        if (current()) this.rawExports().acceptSelection(document.session, summary, ref);
+        if (this.studioReaderSources.get(id) === binding && current()) this.rawExports().acceptSelection(binding, summary, ref);
       },
       open: (ref: import('@shared/types').RecordRef, isCurrent: () => boolean) => this.recordTextDocuments?.open({ sourceId: id, generation: document.session.getSummary().snapshot.generation,
         ordinal: ref.ordinal, ref }, () => current() && isCurrent()) ?? Promise.resolve(false),
@@ -460,8 +467,8 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         return readOperationsConfiguration(key => vscode.workspace.getConfiguration(undefined, document.uri).inspect(key), signal);
       },
       graph: new DocumentGraphController(document.session, () => this.resolvedDocuments.has(document) && document.hasPanels),
-      onAcceptedRawQuery: (summary, predicate) => this.rawExports().acceptQuery(document.session, summary, predicate),
-      onAcceptedRawSelection: (summary, ref) => this.rawExports().acceptSelection(document.session, summary, ref),
+      onAcceptedRawQuery: (summary, predicate) => this.rawExports().acceptQuery(controller, summary, predicate),
+      onAcceptedRawSelection: (summary, ref) => this.rawExports().acceptSelection(controller, summary, ref),
       onQueryOperation: (event) => {
         querySink.record(event);
         queryTap.record(event);
@@ -741,7 +748,8 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       void vscode.window.showInformationMessage(editorTitle ? editorTitleExportHelp : 'Open a local file in JsonlView before exporting its raw records.');
       return;
     }
-    await this.rawExports().export({ uri: target.document.uri, session: target.document.session, isAuthorized: target.current });
+    await this.rawExports().export({ uri: target.document.uri, session: target.document.session, isAuthorized: target.current,
+      ...(target.reader === undefined ? {} : { reader: target.reader }) });
   }
 
   public async recoverRawExport(): Promise<void> {
