@@ -335,6 +335,8 @@ clipboard path, and never changes activation safety or includes source data.
   Node 24.15.0.
 - scripts/check-docs-mermaid.mjs uses the pinned mermaid 12.4.1 parser to
   validate fenced Mermaid diagrams without rendering.
+- Record table virtualization uses TanStack React Virtual 3.15.6 with
+  virtual-core 3.22.4.
 - Install with pnpm install --frozen-lockfile.
 - The @napi-rs/cli dev dependency is pinned to 3.12.0 for pnpm native:build;
   validate generated add-ons with pnpm native:verify.
@@ -430,6 +432,7 @@ Use narrower gates when appropriate:
 
 - scripts/check-biome.mjs owns complete baseline-scoped changed-file selection;
   bound invocation length without dropping files, diagnostics or batch failures.
+  Keep the RecordTable DOM smoke's exact path in the Biome file scope.
 - pnpm exec vitest run <test-file> -t <test-name> for a focused behavior
   change; do not pass an extra `--` through the pnpm script runner.
 - pnpm native:check, pnpm native:fmt, pnpm native:clippy, and pnpm native:test
