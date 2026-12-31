@@ -5,6 +5,7 @@ import { JSONLVIEW_STARTUP_STAGE_PROTOCOL_VERSION } from '../../src/shared/contr
 import { startStartupHandshake } from '../../src/webview/startup-handshake';
 import { VsCodeMessageClient } from '../../src/webview/protocol-client';
 import { RevealIntentRegistry } from '../../src/experimental/session-navigator/reveal-intents';
+import { StudioReaderAttachments } from '../../src/extension/views/studio-reader-attachments';
 import * as vscode from 'vscode';
 
 const activeTabState = vi.hoisted(() => ({ tab: undefined as unknown, column: 1, listeners: new Set<() => void>() }));
@@ -23,7 +24,7 @@ vi.mock('vscode', () => ({
   window: { tabGroups: { get activeTabGroup() { return tabGroups[activeTabState.column - 1]; },
     onDidChangeTabs: (listener: () => void) => { activeTabState.listeners.add(listener); return { dispose: () => activeTabState.listeners.delete(listener) }; },
     onDidChangeTabGroups: (listener: () => void) => { activeTabState.listeners.add(listener); return { dispose: () => activeTabState.listeners.delete(listener) }; },
-  } },
+  }, showInformationMessage: () => undefined },
   TabInputCustom: class TabInputCustom { constructor(readonly uri: unknown, readonly viewType: string) {} },
 }));
 import { JsonlViewDocument, JsonlViewProvider } from '../../src/extension/extension';
@@ -39,7 +40,8 @@ afterEach(() => {
 });
 
 function startupFixture(openSessionNavigator: (target?: unknown) => Promise<unknown> | unknown = async () => undefined,
-  revealRegistry?: RevealIntentRegistry, exactSnapshotIndex?: { load: () => []; save: () => void }) {
+  revealRegistry?: RevealIntentRegistry, exactSnapshotIndex?: { load: () => []; save: () => void },
+  readerPorts?: ConstructorParameters<typeof JsonlViewProvider>[9]) {
   const output: string[] = [];
   const snapshot = {
     documentId: 'test-document', generation: 'test-generation', epoch: 2,
@@ -73,8 +75,9 @@ function startupFixture(openSessionNavigator: (target?: unknown) => Promise<unkn
     onDidDispose: (listener: () => void) => { disposePanel = listener; return { dispose() {} }; },
   };
   const document = {
-    uri: { path: '/fixture.jsonl', toString: () => snapshot.uri },
+    uri: { path: '/fixture.jsonl', scheme: 'file', toString: () => snapshot.uri },
     session: { getSummary: () => summary, onProgress: () => () => undefined },
+    rebuild: vi.fn(async (_isAuthorized?: () => boolean) => {}),
     addPanel: () => ({ dispose() { hasPanel = false; } }),
     get hasPanels() { return hasPanel; },
     publishStudioMcpChanged: vi.fn(async (_change: { version: 1; revision: number }) => true),
@@ -89,7 +92,7 @@ function startupFixture(openSessionNavigator: (target?: unknown) => Promise<unkn
     revealRegistry ?? { take: () => undefined } as never,
     openSessionNavigator as never,
     { appendLine: (line: string) => { output.push(line); } },
-    undefined, undefined, undefined, undefined, exactSnapshotIndex,
+    undefined, undefined, undefined, undefined, exactSnapshotIndex, readerPorts,
   );
   return { document, panel, provider, output, snapshot, postMessage, htmlWrites,
     realReveal: () => {
@@ -110,6 +113,71 @@ describe('native document activation through the provider and READY lifecycle', 
     .map(([message]) => message).filter(message => message.type === 'OPEN_NATIVE_DOCUMENT');
   const seed = (f: ReturnType<typeof startupFixture>) => JSON.parse(f.htmlWrites.at(-1)!
     .match(/data-native-document-activation="([^"]+)"/u)![1]!.replaceAll('&quot;', '"'));
+
+  it('uses the acknowledged attached reader for rebuild and Rust queries and refuses an unsettled target', async () => {
+    const f = startupFixture(undefined, undefined, undefined, { openDocument: vi.fn(), pageSize: () => 100 });
+    const attached = startupFixture();
+    const b = { ...attached.document, uri: { ...attached.document.uri, toString: () => 'file:///attached.jsonl' } };
+    const binding = f.provider.registerStudioReaderSource(b as never, () => true);
+    const capture = vi.spyOn(StudioReaderAttachments.prototype, 'captureActionDocument');
+    try {
+      f.changeState(true, true); select(native(f));
+      f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+      capture.mockReturnValue({ document: b as never, current: () => true });
+      expect(f.provider.activeQueryResource()).toBe(b.uri);
+      await f.provider.rebuildActiveDocument();
+      expect(b.rebuild).toHaveBeenCalledOnce();
+      expect(f.document.rebuild).not.toHaveBeenCalled();
+
+      capture.mockReturnValue(false);
+      expect(f.provider.activeQueryResource()).toBeUndefined();
+      await f.provider.rebuildActiveDocument();
+      expect(b.rebuild).toHaveBeenCalledOnce();
+      expect(f.document.rebuild).not.toHaveBeenCalled();
+
+      capture.mockReturnValue(undefined);
+      expect(f.provider.activeQueryResource()).toBe(f.document.uri);
+      await f.provider.rebuildActiveDocument();
+      expect(f.document.rebuild).toHaveBeenCalledOnce();
+    } finally {
+      f.dispose(); binding.dispose(); capture.mockRestore();
+    }
+  });
+
+  it('runs the attachment resume barrier when the native Webview becomes ready again', async () => {
+    const f = startupFixture(undefined, undefined, undefined, { openDocument: vi.fn(), pageSize: () => 100 });
+    const resume = vi.spyOn(StudioReaderAttachments.prototype, 'resume');
+    const capture = vi.spyOn(StudioReaderAttachments.prototype, 'captureActionDocument');
+    const hide = vi.spyOn(StudioReaderAttachments.prototype, 'invalidateAuthority');
+    hide.mockImplementation(() => { capture.mockReturnValue(false); });
+    resume.mockImplementation(async () => { capture.mockReturnValue(undefined); return true; });
+    try {
+      const tab = native(f);
+      f.changeState(true, true); select(tab);
+      f.provider.resolveCustomEditor(f.document as never, f.panel as never);
+      ready(f, 'initial-native-reader'); await drain();
+      expect(resume).toHaveBeenCalledOnce();
+      expect(f.provider.activeQueryResource()).toBe(f.document.uri);
+
+      f.changeState(false, false); select({ input: {} });
+      expect(hide).toHaveBeenCalledOnce();
+      select(tab); f.changeState(true, true);
+      expect(f.provider.activeQueryResource()).toBeUndefined();
+      resume.mockResolvedValueOnce(false);
+      ready(f, 'restored-native-reader'); await drain();
+      expect(resume).toHaveBeenCalledTimes(2);
+      expect(f.provider.activeQueryResource()).toBeUndefined();
+
+      ready(f, 'retry-native-ready'); await drain();
+      expect(resume).toHaveBeenCalledTimes(3);
+      expect(f.provider.activeQueryResource()).toBe(f.document.uri);
+
+      ready(f, 'duplicate-native-ready'); await drain();
+      expect(resume).toHaveBeenCalledTimes(3);
+    } finally {
+      f.dispose(); hide.mockRestore(); capture.mockRestore(); resume.mockRestore();
+    }
+  });
 
   it('sends a view seed and resends the same intent on READY without treating refocus or retries as navigation', async () => {
     const f = startupFixture(); const tab = native(f);

@@ -181,9 +181,10 @@ export class JsonlViewDocument implements vscode.CustomDocument {
     return new Promise(resolve => this.closedListeners.add(resolve));
   }
 
-  public async rebuild(): Promise<void> {
+  public async rebuild(isAuthorized?: () => boolean): Promise<void> {
+    if (isAuthorized?.() === false) return;
     this.resetRecovery();
-    const summary = await this.session.rebuild(new AbortController().signal);
+    const summary = await this.session.rebuild(new AbortController().signal, isAuthorized);
     await this.broadcast(summary.snapshot, 'OPENED', summary);
   }
 
