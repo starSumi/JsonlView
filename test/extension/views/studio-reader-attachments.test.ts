@@ -205,6 +205,38 @@ afterEach(async () => {
 });
 
 describe('Studio reader attachment owner', () => {
+  it('captures an export lease only for the acknowledged and currently authorized attachment', async () => {
+    expect(coordinator.captureActionDocument()).toBeUndefined();
+    const first = await source('export-first');
+    const opening = coordinator.open(first);
+    const { peer } = await readyForRender(first);
+    expect(coordinator.captureActionDocument()).toBe(false);
+    peer.render();
+    await opening;
+    await peer.drain();
+
+    const captured = coordinator.captureActionDocument();
+    if (!captured) throw new Error('Expected the shown reader to own the export.');
+    expect(captured.document.uri).toBe(first.uri);
+    expect(captured.current()).toBe(true);
+
+    const second = await source('export-second');
+    const replacement = coordinator.open(second);
+    const next = await readyForRender(second);
+    expect(captured.current()).toBe(false);
+    expect(coordinator.captureActionDocument()).toBe(false);
+    next.peer.render();
+    await replacement;
+    await next.peer.drain();
+    const shown = coordinator.captureActionDocument();
+    if (!shown) throw new Error('Expected the replacement reader to own the export.');
+    expect(shown.document.uri).toBe(second.uri);
+    expect(captured.current()).toBe(false);
+    second.authority.source = false;
+    expect(shown.current()).toBe(false);
+    expect(coordinator.captureActionDocument()).toBe(false);
+  });
+
   it.each(['false', 'throw'] as const)('C37 keeps resumed A when its older catalog validation settles with %s', async failure => {
     const target = await source('same-A-resume'); const { attached } = await accept(target); const document = documents[0]!;
     const observation = deferred<boolean>();

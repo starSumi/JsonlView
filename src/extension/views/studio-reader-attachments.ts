@@ -10,6 +10,7 @@ import type { RevealOpenResult } from '@experimental/session-navigator/reveal-in
 import { validateWebviewRequest } from '../message-validation';
 import { isStartupStageReceipt } from '@shared/contracts/errors';
 import { appendOutputLog, type JsonlViewOutputChannel } from '../observability/output-log';
+import type { StudioActionDocument } from './reader-action-target';
 
 export interface StudioReaderDocument {
   readonly session: IntegratedJsonlSession;
@@ -17,6 +18,8 @@ export interface StudioReaderDocument {
   resetRecovery(): void;
   dispose(): void;
 }
+
+export type StudioReaderActionTarget = StudioActionDocument<{ readonly uri: vscode.Uri; readonly session: IntegratedJsonlSession }> | false | undefined;
 export interface StudioReaderAttachmentPorts {
   readonly generation: string;
   readonly canUse: () => boolean;
@@ -68,6 +71,16 @@ export class StudioReaderAttachments {
   private sourceValidation: { readonly active: Attachment; readonly lifetime: AbortController; readonly promise: Promise<boolean> } | undefined;
   private readonly ports: StudioReaderAttachmentPorts;
   public constructor(ports: StudioReaderAttachmentPorts) { this.ports = ports; }
+
+  /** Undefined means the native document owns the view. False means its reader is unsettled. */
+  public captureActionDocument(): StudioReaderActionTarget {
+    const active = this.active;
+    if (this.pending || this.retired) return false;
+    if (active === undefined) return undefined;
+    const current = () => this.active === active && active.acknowledged && active.admission
+      && this.pending === undefined && this.available() && active.target.isAuthorized();
+    return current() ? { document: { uri: active.target.uri, session: active.document.session }, current } : false;
+  }
 
   public captureConfirmedSession(): ConfirmedStudioSession | undefined {
     const active = this.active;

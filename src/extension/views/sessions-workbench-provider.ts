@@ -12,7 +12,7 @@ import {
 } from '@shared/contracts/sessions-workbench';
 import type { SessionNavigatorService } from '@experimental/session-navigator/session-navigator-service';
 import { getSessionsWorkbenchHtml } from './sessions-workbench-html';
-import { StudioReaderAttachments, type StudioReaderAttachmentPorts } from './studio-reader-attachments';
+import { StudioReaderAttachments, type StudioReaderActionTarget, type StudioReaderAttachmentPorts } from './studio-reader-attachments';
 import { appendOutputLog, type JsonlViewOutputChannel } from '../observability/output-log';
 import { isStudioReaderEnvelope } from '@shared/contracts/studio-reader';
 import type { ValidatedSessionOpenTarget } from '@experimental/session-navigator/session-navigator-service';
@@ -150,6 +150,7 @@ export class SessionsWorkbenchProvider implements vscode.Disposable {
     }
   }
   public get active(): boolean { return !this.disposed && this.panel?.active === true && this.panel.visible; }
+  public captureReaderAction(): StudioReaderActionTarget { return this.reader?.captureActionDocument(); }
   /** Transfer a current explicit native session click into the independent Studio owner. */
   public openSession(target: ValidatedSessionOpenTarget): Promise<Extract<RevealOpenResult, { kind: 'session-reveal' }> | undefined> {
     if (this.disposed || !this.readerPorts || !target.isCurrentAndAuthorized()) return Promise.resolve(undefined);

@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Export raw data from the visible session reader and restore MCP Operations in
+  attached readers.
 - Reload the Agent Sessions list from the Sessions workbench overview.
 - Restore the native document when its editor is selected again, and finish
   refreshing the Sessions list even when a session is opening.

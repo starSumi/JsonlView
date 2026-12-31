@@ -14,11 +14,15 @@ import { PROTOCOL_VERSION } from '../../../src/shared/contracts/identity';
 import { UNKNOWN_RUNTIME_IDENTITY } from '../../../src/shared/execution-identity';
 
 // Only native picker/progress UI is replaced. Session, controller, SQLite and export IO are real.
-const host = vi.hoisted(() => ({ choose: vi.fn(), pick: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn() }));
+const host = vi.hoisted(() => ({ choose: vi.fn(), pick: vi.fn(), info: vi.fn(), warning: vi.fn(), error: vi.fn(),
+  nativeGroup: undefined as vscode.TabGroup | undefined, groups: [] as vscode.TabGroup[], alwaysShowEditorActions: false }));
 vi.mock('vscode', () => ({
   Uri: { file: (fsPath: string) => ({ scheme: 'file', fsPath, toString: () => pathToFileURL(fsPath).href }) },
+  TabInputCustom: class { constructor(readonly uri: vscode.Uri, readonly viewType: string) {} },
+  workspace: { getConfiguration: () => ({ get: () => host.alwaysShowEditorActions }) },
   ProgressLocation: { Notification: 15 },
   window: {
+    tabGroups: { get activeTabGroup() { return host.nativeGroup; }, get all() { return host.groups; } },
     showSaveDialog: host.choose, showQuickPick: host.pick,
     showInformationMessage: host.info, showWarningMessage: host.warning, showErrorMessage: host.error,
     withProgress: async (_options: unknown, task: (progress: unknown, token: unknown) => unknown) => task({}, {
@@ -27,6 +31,7 @@ vi.mock('vscode', () => ({
   },
 }));
 import { JsonlViewProvider } from '../../../src/extension/extension';
+import { TabInputCustom } from 'vscode';
 
 const nativeBytes = '\uFEFF{"owner":"native-A","id":9}\r\n{"owner":"native-A","id":10}\n';
 const studioLines = ['{"owner":"studio-B","kind":"match","id":0}\r\n',
@@ -51,7 +56,8 @@ const registrations: { dispose(): void }[] = [];
 
 beforeEach(async () => {
   root = await mkdtemp(join(tmpdir(), 'jsonlview-studio-actions-'));
-  vi.clearAllMocks();
+  vi.resetAllMocks();
+  host.nativeGroup = undefined; host.groups = []; host.alwaysShowEditorActions = false;
   host.choose.mockResolvedValue(uri(join(root, 'export.jsonl')));
   host.pick.mockImplementation(async (items: { scope: string }[]) => items.find(item => item.scope === 'matching'));
 });
@@ -81,7 +87,7 @@ function providerDocument(document: TestDocument): ProviderDocument {
   // Match the existing jsonl-command fixture's document adapter; never activate the extension.
   return document as unknown as ProviderDocument;
 }
-async function fixture() {
+async function fixture(withOtherStudioReader = false) {
   const a = await realDocument('native-A', nativeBytes, true);
   const b = await realDocument('studio-B', studioBytes, false);
   const provider = new JsonlViewProvider({ globalStorageUri: uri(join(root, 'exports')) } as never,
@@ -91,7 +97,12 @@ async function fixture() {
   native.resolvedDocuments.add(providerDocument(a));
   native.lastResolvedDocument = providerDocument(a);
   const state = { studioActive: true, allowed: true };
-  provider.setStudioReaderOwner(() => state.studioActive);
+  provider.setStudioReaderOwner(() => state.studioActive,
+    () => state.allowed ? { document: b, current: () => state.studioActive && state.allowed } : false);
+  if (withOtherStudioReader) {
+    const other = await realDocument('other-inline', '{"owner":"other-inline"}\n', false);
+    registrations.push(provider.registerStudioReaderSource(providerDocument(other), () => true));
+  }
   const binding = provider.registerStudioReaderSource(providerDocument(b), () => state.allowed);
   registrations.push(binding);
   return { provider, a, b, state, binding };
@@ -182,8 +193,66 @@ describe('Studio material view lease admission', () => {
 });
 
 describe('actual provider commands with native A and Studio B owners', () => {
-  it('exports the entire active Studio B source and verifies its bytes, SHA and identity while native A remains open', async () => {
+  it('binds each split export to its shown reader, blocks transitions, and retains explicit native export', async () => {
     const f = await fixture();
+    const c = await realDocument('studio-C', '{"owner":"studio-C"}\n', false);
+    f.state.studioActive = false;
+    const group = (viewColumn: number) => ({ viewColumn, activeTab: {
+      input: new TabInputCustom(f.a.uri, 'jsonlView.editor'),
+    } }) as vscode.TabGroup;
+    const left = group(1); const right = group(2);
+    const panels = [1, 2].map(viewColumn => ({ viewColumn, visible: true,
+      get active() { return host.nativeGroup?.viewColumn === viewColumn; } }) as vscode.WebviewPanel);
+    const state = { opening: false, current: true };
+    const provider = f.provider as unknown as {
+      readerAttachments: Map<vscode.WebviewPanel, { captureActionDocument(): false | undefined | { document: ProviderDocument; current: () => boolean } }>;
+      controllersByDocument: Map<ProviderDocument, Map<vscode.WebviewPanel, DocumentController>>;
+    };
+    for (const [i, document] of [f.b, c].entries()) {
+      provider.readerAttachments.set(panels[i]!, { captureActionDocument: () => state.opening ? false
+        : { document: providerDocument(document), current: () => state.current } });
+    }
+    provider.controllersByDocument.set(providerDocument(f.a), new Map(panels.map(panel => [panel, {} as DocumentController])));
+    host.groups = [left, right];
+    for (const [group, document] of [[left, f.b], [right, c]] as const) {
+      host.nativeGroup = group;
+      const destination = join(root, 'split-' + group.viewColumn + '.jsonl');
+      host.choose.mockResolvedValueOnce(uri(destination));
+      expect((await f.provider.exportRawSource(f.a.uri, { groupId: 17 }))?.status).toBe('committed');
+      expect(await readFile(destination)).toEqual(await readFile(document.uri.fsPath));
+    }
+    host.nativeGroup = left;
+    await acceptStudioIntents(f);
+    const recordsDestination = join(root, 'split-records.jsonl');
+    host.choose.mockResolvedValueOnce(uri(recordsDestination));
+    await f.provider.exportRawRecords(f.a.uri, { groupId: 17 });
+    expect(await readFile(recordsDestination)).toEqual(Buffer.from(studioLines[0]! + studioLines[2]!));
+
+    host.choose.mockClear();
+    host.pick.mockClear();
+    state.opening = true;
+    await f.provider.exportRawSource();
+    await f.provider.exportRawRecords();
+    expect(host.choose).not.toHaveBeenCalled();
+    expect(host.pick).not.toHaveBeenCalled();
+
+    state.opening = false;
+    host.nativeGroup = right;
+    host.alwaysShowEditorActions = true;
+    await f.provider.exportRawSource(f.a.uri, { groupId: 17 });
+    await f.provider.exportRawRecords(f.a.uri, { groupId: 17 });
+    expect(host.choose).not.toHaveBeenCalled();
+    expect(host.pick).not.toHaveBeenCalled();
+    expect(host.info).toHaveBeenCalledWith(expect.stringContaining('Command Palette'));
+    const paletteDestination = join(root, 'palette.jsonl');
+    host.choose.mockResolvedValueOnce(uri(paletteDestination));
+    expect((await f.provider.exportRawSource())?.status).toBe('committed');
+    expect(await readFile(paletteDestination)).toEqual(await readFile(c.uri.fsPath));
+    expect((await f.provider.exportRawSource(f.a.uri))?.status).toBe('committed');
+    expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(nativeBytes));
+  });
+  it('exports the entire active Studio B source and verifies its bytes, SHA and identity while native A remains open', async () => {
+    const f = await fixture(true);
     const result = await f.provider.exportRawSource();
     if (result?.status !== 'committed') throw new Error('Expected a committed Studio export.');
     expect(await readFile(join(root, 'export.jsonl'))).toEqual(Buffer.from(studioBytes));

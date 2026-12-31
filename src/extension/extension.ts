@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { exportOpenRawJsonl } from './raw-export/open-jsonl';
 import { NativeRawExports, type NativeRawExportSource } from './raw-export/native-exports';
 import { RawJsonlExportError, type RawJsonlExportResult } from './raw-export/jsonl';
-import { readerActionAuthorized, selectReaderActionTarget, studioReaderViewBinding, type ReaderActionOwners } from './views/reader-action-target';
+import { readerActionAuthorized, selectReaderActionTarget, studioReaderViewBinding, type ReaderActionOwners, type StudioActionDocument } from './views/reader-action-target';
 import * as vscode from 'vscode';
 import { findExtensionContributionConflict } from './extension-conflicts';
 import type { DocumentSummary } from '@shared/types';
@@ -23,7 +23,7 @@ import { NativeDocumentNavigation } from './views/native-document-navigation';
 import { MCP_NAVIGATION_CAPABILITY, RevealIntentRegistry } from '../experimental';
 import type { RevealResult } from '@shared/protocol/reveal';
 import { SessionNavigatorService, type NavigatorBridgeTarget } from '@experimental/session-navigator/session-navigator-service';
-import { StudioReaderAttachments, type StudioReaderAttachmentPorts } from './views/studio-reader-attachments';
+import { StudioReaderAttachments, type StudioReaderActionTarget, type StudioReaderAttachmentPorts } from './views/studio-reader-attachments';
 import { StudioMaterialHost, type StudioMaterialHostDocument } from './studio-materials-host';
 import type { SessionPreviews } from '@experimental/session-navigator/session-previews';
 import { buildDiagnosticEnvelope, formatDiagnosticContext, formatDiagnosticPrompt, type JsonlViewDiagnosticEnvelope } from './diagnostics/diagnostic-context';
@@ -93,7 +93,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private navigatorVisible = false;
   private rowOrderWrite: Promise<void> = Promise.resolve();
   private recordTextDocuments: RevealTextDocuments | undefined;
-  private readonly exports = new Map<JsonlViewDocument, Promise<RawJsonlExportResult | undefined>>();
+  private readonly exports = new Map<NativeRawExportSource['session'], Promise<RawJsonlExportResult | undefined>>();
   private scopedRawExports: NativeRawExports | undefined;
   private readonly materials: StudioMaterialHost | undefined;
   private readonly navigator: SessionNavigatorService | undefined;
@@ -101,15 +101,64 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private readonly readerPorts: Pick<StudioReaderAttachmentPorts, 'openDocument' | 'pageSize' | 'hooks' | 'waterfallPreference'> | undefined;
   private readonly materialSelections = new WeakMap<JsonlViewDocument, MaterialSelectionMessage>();
   private readonly controllersByDocument = new Map<JsonlViewDocument, Map<vscode.WebviewPanel, DocumentController>>();
+  private readonly readerAttachments = new Map<vscode.WebviewPanel, StudioReaderAttachments>();
   private readonly studioReaderSources = new Map<string, { readonly document: JsonlViewDocument; readonly current: () => boolean }>();
   private studioReaderOwner: () => boolean = () => false;
-  public setStudioReaderOwner(active: () => boolean): void { this.studioReaderOwner = active; }
+  private studioReaderAction: () => StudioReaderActionTarget = () => undefined;
+  public setStudioReaderOwner(active: () => boolean, captureAction: () => StudioReaderActionTarget): void {
+    this.studioReaderOwner = active;
+    this.studioReaderAction = captureAction;
+  }
   private actionOwners(): ReaderActionOwners<JsonlViewDocument> {
     return { nativeDocuments: [...this.resolvedDocuments], lastNative: this.lastResolvedDocument,
       studioActive: this.studioReaderOwner(), studioDocuments: [...this.studioReaderSources.values()] };
   }
   public activeStudioResource(): vscode.Uri | undefined {
     return this.studioReaderOwner() ? selectReaderActionTarget(this.actionOwners())?.uri : undefined;
+  }
+
+  private rawExportTarget(uri?: vscode.Uri, editorTitle = false): StudioActionDocument<Pick<NativeRawExportSource, 'uri' | 'session'>> | undefined {
+    if (!editorTitle && uri === undefined && this.studioReaderOwner()) {
+      const shown = this.studioReaderAction();
+      if (!shown) return undefined;
+      const id = shown.document.session.getSummary().snapshot.documentId;
+      const binding = this.studioReaderSources.get(id);
+      if (binding?.document.session !== shown.document.session) return undefined;
+      return { document: shown.document,
+        current: () => this.studioReaderSources.get(id) === binding && binding.current() && shown.current() };
+    }
+    const groups = vscode.window?.tabGroups;
+    const active = groups?.activeTabGroup;
+    const tab = active?.activeTab;
+    const input = tab?.input;
+    if ((uri === undefined || editorTitle) && input !== undefined && typeof vscode.TabInputCustom === 'function'
+      && input instanceof vscode.TabInputCustom && input.viewType === 'jsonlView.editor') {
+      const nativeUri = input.uri.toString();
+      if (editorTitle && uri?.toString() !== nativeUri) return undefined;
+      // The title menu's groupId has no public mapping to TabGroup.viewColumn.
+      if (editorTitle && vscode.workspace.getConfiguration('workbench.editor').get<boolean>('alwaysShowEditorActions', false)
+        && groups.all.some(group => group !== active && group.activeTab?.input instanceof vscode.TabInputCustom
+          && group.activeTab.input.viewType === 'jsonlView.editor' && group.activeTab.input.uri.toString() === nativeUri)) {
+        return undefined;
+      }
+      const document = [...this.resolvedDocuments].find(candidate => candidate.uri.toString() === nativeUri);
+      const panel = document && [...(this.controllersByDocument.get(document)?.keys() ?? [])]
+        .find(candidate => this.isSelectedNativeEditor(candidate, nativeUri));
+      if (document === undefined || panel === undefined) return undefined;
+      const reader = this.readerAttachments.get(panel);
+      const shown = reader?.captureActionDocument();
+      if (shown === false) return undefined;
+      const current = () => active?.activeTab === tab && this.controllersByDocument.get(document)?.has(panel) === true
+        && this.isSelectedNativeEditor(panel, nativeUri);
+      if (shown !== undefined) {
+        return { document: shown.document, current: () => current() && shown.current() };
+      }
+      return { document, current: () => current() && reader?.captureActionDocument() === undefined };
+    }
+    if (editorTitle) return undefined;
+    const resource = uri ?? activeResourceUri();
+    const document = selectReaderActionTarget(this.actionOwners(), resource?.toString());
+    return document === undefined ? undefined : { document, current: () => readerActionAuthorized(document, this.actionOwners()) };
   }
   public constructor(
     context: vscode.ExtensionContext,
@@ -182,6 +231,9 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   public publishStudioMcpChanged(change: import('@shared/contracts/studio-mcp').StudioMcpChanged): void {
     for (const document of this.resolvedDocuments) {
       if (document.hasPanels) void document.publishStudioMcpChanged(change).catch(() => undefined);
+    }
+    for (const { document, current } of this.studioReaderSources.values()) {
+      if (current()) void document.publishStudioMcpChanged(change).catch(() => undefined);
     }
   }
 
@@ -361,6 +413,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       postMessage: message => panel.webview.postMessage(message),
       ...(this.output === undefined ? {} : { output: this.output }),
     });
+    if (reader !== undefined) this.readerAttachments.set(panel, reader);
     const readerCatalog = reader === undefined ? undefined : this.navigator?.onDidChange(change => {
       const reason = studioSessionsChangeReason(change);
       if (reason === 'authority') reader.invalidateAuthority();
@@ -600,6 +653,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       previewRegistration?.dispose();
       readerCatalog?.dispose();
       reader?.dispose();
+      this.readerAttachments.delete(panel);
       messageRegistration.dispose();
       viewStateRegistration.dispose();
       materialEpochRegistration.dispose();
@@ -651,13 +705,14 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     appendOutputLog(this.output, 'rebuild-complete');
   }
 
-  public async exportRawRecords(uri?: vscode.Uri): Promise<void> {
-    const document = selectReaderActionTarget(this.actionOwners(), uri?.toString());
-    if (document === undefined || !readerActionAuthorized(document, this.actionOwners()) || document.uri.scheme !== 'file') {
-      void vscode.window.showInformationMessage('Open a local file in JsonlView before exporting its raw records.');
+  public async exportRawRecords(uri?: vscode.Uri, context?: unknown): Promise<void> {
+    const editorTitle = hasEditorTitleContext(context);
+    const target = this.rawExportTarget(uri, editorTitle);
+    if (target === undefined || !target.current() || target.document.uri.scheme !== 'file') {
+      void vscode.window.showInformationMessage(editorTitle ? editorTitleExportHelp : 'Open a local file in JsonlView before exporting its raw records.');
       return;
     }
-    await this.rawExports().export(this.rawExportSource(document));
+    await this.rawExports().export({ uri: target.document.uri, session: target.document.session, isAuthorized: target.current });
   }
 
   public async recoverRawExport(): Promise<void> {
@@ -689,20 +744,22 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       isAuthorized: () => readerActionAuthorized(document, this.actionOwners()) };
   }
 
-  public exportRawSource(uri?: vscode.Uri): Promise<RawJsonlExportResult | undefined> {
-    const document = selectReaderActionTarget(this.actionOwners(), uri?.toString());
-    if (document === undefined || !readerActionAuthorized(document, this.actionOwners()) || document.uri.scheme !== 'file') {
-      void vscode.window.showInformationMessage('Open a file in JsonlView before exporting its raw JSONL source.');
+  public exportRawSource(uri?: vscode.Uri, context?: unknown): Promise<RawJsonlExportResult | undefined> {
+    const editorTitle = hasEditorTitleContext(context);
+    const target = this.rawExportTarget(uri, editorTitle);
+    if (target === undefined || !target.current() || target.document.uri.scheme !== 'file') {
+      void vscode.window.showInformationMessage(editorTitle ? editorTitleExportHelp : 'Open a file in JsonlView before exporting its raw JSONL source.');
       return Promise.resolve(undefined);
     }
-    const existing = this.exports.get(document);
+    const { document, current } = target;
+    const existing = this.exports.get(document.session);
     if (existing !== undefined) return existing;
-    const operation = this.exportDocument(document).finally(() => { this.exports.delete(document); });
-    this.exports.set(document, operation);
+    const operation = this.exportDocument(document, current).finally(() => { this.exports.delete(document.session); });
+    this.exports.set(document.session, operation);
     return operation;
   }
 
-  private async exportDocument(document: JsonlViewDocument): Promise<RawJsonlExportResult | undefined> {
+  private async exportDocument(document: Pick<NativeRawExportSource, 'uri' | 'session'>, current: () => boolean): Promise<RawJsonlExportResult | undefined> {
     const destination = await vscode.window.showSaveDialog({
       title: 'Export entire raw source (all physical rows; filters and sort excluded)',
       defaultUri: vscode.Uri.file(document.uri.fsPath.replace(/\.(jsonl|ndjson)$/iu, '.export.$1')),
@@ -725,8 +782,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         try {
           return await exportOpenRawJsonl({
             sourcePath: document.uri.fsPath,
-            currentIdentity: () => readerActionAuthorized(document, this.actionOwners())
-              ? document.session.getSummary().snapshot : undefined,
+            currentIdentity: () => current() ? document.session.getSummary().snapshot : undefined,
             isUnchanged: (signal) => document.session.validateObservedSource(signal),
           }, destination.fsPath, cancellation.signal);
         } finally { subscription.dispose(); }
@@ -747,6 +803,12 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
 }
 
 let lastDiagnostic: JsonlViewDiagnosticEnvelope | undefined;
+
+const editorTitleExportHelp = 'Focus the JsonlView reader you want to export, then run the export from the Command Palette.';
+
+function hasEditorTitleContext(context: unknown): boolean {
+  return typeof context === 'object' && context !== null && 'groupId' in context && typeof context.groupId === 'number';
+}
 let extensionContext: vscode.ExtensionContext | undefined;
 let outputChannel: vscode.LogOutputChannel | undefined;
 
@@ -1142,6 +1204,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         onReaderRetired: () => { materials.retireView(binding.viewId); text.dispose(); },
         onOpenRecordText: (ref, isCurrent) => text.open(ref, isCurrent),
         onOpenSessionNavigator: () => Promise.resolve(sessionsWorkbench.open()),
+        onStudioMcpRequest: async (request, signal, isCurrent) =>
+          sessionTools!.handleStudioRequest(request, signal, () => current() && isCurrent()),
         onMaterialRequest: (request, signal, isCurrent) => current() && isCurrent()
           ? materials.handleMaterial(request, binding, signal) : Promise.resolve({ materialProtocolVersion: 1, type: 'error', code: 'unavailable' }),
         onMaterialDelivered: reply => { if (current()) materials.markDelivered(reply, binding); },
@@ -1161,7 +1225,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     : undefined;
   const provider = new JsonlViewProvider(context, revealRegistry, (target) => navigator.open(target), outputChannel,
     runtimeIdentity, navigator.previews, materials, navigator, exactSnapshotIndex, readerPorts);
-  provider.setStudioReaderOwner(() => sessionsWorkbench.active);
+  provider.setStudioReaderOwner(() => sessionsWorkbench.active, () => sessionsWorkbench.captureReaderAction());
   const openSessions = (isCurrent: () => boolean = () => true) => openSessionsWorkbenchRoute(
     current => provider.openEmbeddedSessionsFromNavigator(current),
     () => isCurrent() ? sessionsWorkbench.open() : 'unavailable',
@@ -1218,8 +1282,8 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       await vscode.commands.executeCommand('vscode.openWith', target, 'jsonlView.editor');
     }),
     vscode.commands.registerCommand('jsonlView.rebuildIndex', async () => provider.rebuildActiveDocument()),
-    vscode.commands.registerCommand('jsonlView.exportRawSource', async (uri?: vscode.Uri) => provider.exportRawSource(uri ?? (sessionsWorkbench.active ? undefined : activeResourceUri()))),
-    vscode.commands.registerCommand('jsonlView.exportRawRecords', async (uri?: vscode.Uri) => provider.exportRawRecords(uri ?? (sessionsWorkbench.active ? undefined : activeResourceUri()))),
+    vscode.commands.registerCommand('jsonlView.exportRawSource', async (uri?: vscode.Uri, context?: unknown) => provider.exportRawSource(uri, context)),
+    vscode.commands.registerCommand('jsonlView.exportRawRecords', async (uri?: vscode.Uri, context?: unknown) => provider.exportRawRecords(uri, context)),
     vscode.commands.registerCommand('jsonlView.recoverRawExport', async () => provider.recoverRawExport()),
     vscode.commands.registerCommand(QUERY_RUST_PAGE, async (uri?: vscode.Uri) => {
       const target = uri ?? (sessionsWorkbench.active ? provider.activeStudioResource() : activeResourceUri());
@@ -1311,7 +1375,8 @@ function activeResourceUri(): vscode.Uri | undefined {
   const editorUri = vscode.window.activeTextEditor?.document.uri;
   if (editorUri !== undefined) return editorUri;
 
-  const input = vscode.window.tabGroups.activeTabGroup.activeTab?.input;
+  const input = vscode.window.tabGroups?.activeTabGroup?.activeTab?.input;
+  if (input === undefined) return undefined;
   if (input instanceof vscode.TabInputText || input instanceof vscode.TabInputCustom) {
     return input.uri;
   }
