@@ -354,7 +354,8 @@ clipboard path, and never changes activation safety or includes source data.
   requirement. Newline scanning uses memchr and memchr_iter; generated notices
   retain that locked crate's COPYING and LICENSE-MIT without an override.
   Biome uses CLI 2.6.8 with the matching 2.6.8 configuration schema.
-  The CodeQL workflow pins both init and analyze to the commit behind v4.39.6.
+  The CodeQL workflow pins init and analyze to
+  536ab0cf61cdc964bbc218ac93b5274e7c297b2c (v4.39.7).
   All setup-node workflow steps pin v7.2.0 to
   8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce. Its Node 24 action runtime requires
   runner >=2.327.1; project Node remains 24.15.0 with pnpm 10.26.0.
