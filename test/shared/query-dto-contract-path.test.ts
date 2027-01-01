@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import * as portableQueryAst from '../../packages/mcp-server/src/contracts/query-ast.js';
+import * as portableQueryDto from '../../packages/mcp-server/src/contracts/query-dto.js';
+import * as productQueryAst from '../../src/shared/contracts/query-ast';
 import * as legacyQueryDto from '../../src/shared/query-dto';
 import * as canonicalQueryDto from '../../src/shared/contracts/query-dto';
 import {
@@ -12,6 +15,12 @@ import {
 describe('canonical query DTO contract path', () => {
   it('preserves the runtime export surface through the legacy facade', () => {
     expect(Object.keys(legacyQueryDto).sort()).toEqual(Object.keys(canonicalQueryDto).sort());
+  });
+
+  it('shares the exact AST and DTO wire validators with the standalone runtime', () => {
+    expect(productQueryAst.isQueryAstV1).toBe(portableQueryAst.isQueryAstV1);
+    expect(canonicalQueryDto.isQueryRequestDtoV1).toBe(portableQueryDto.isQueryRequestDtoV1);
+    expect(canonicalQueryDto.isQuerySettlementDtoV1).toBe(portableQueryDto.isQuerySettlementDtoV1);
   });
 
   it('preserves the existing v1 wire schema and request shape', () => {
