@@ -1182,6 +1182,27 @@ describe('embedded Studio attention producer composed with unchanged Host scope 
     f.noStale(); f.declaredBeforeUse();
   });
 
+  it('releases Connect after a Host cancellation error so catalog invalidation can refresh', async () => {
+    const f = fixture(); await f.flush();
+    f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant?.grantId).toBe(grantId);
+    f.projection().onSourceGrantDismiss?.(); f.commit();
+    const cancel = f.requests().at(-1)!;
+    expect(cancel.payload).toMatchObject({ type: 'source-grant-cancel', grantId, operationId });
+    const error = f.client.accept(createProtocolEnvelope({ type: 'ERROR', direction: 'host-to-webview', delivery: 'reply',
+      documentId: cancel.documentId, generation: cancel.generation, requestId: cancel.requestId,
+      ...(cancel.epoch === undefined ? {} : { epoch: cancel.epoch }),
+      payload: { code: 'CANCEL_FAILED', message: 'Unable to cancel source authorization.', recoverable: true } }));
+    expect(error).toBeDefined(); f.receive(error!);
+    expect(f.projection().sourceGrant).toBeUndefined();
+    expect(f.projection().busy).toBe(false);
+
+    const before = f.requests().length;
+    expect(f.changed()).toBe(true);
+    expect(f.requests().slice(before).some(wire => wire.payload.type === 'list')).toBe(true);
+    expect(f.port.refresh).not.toHaveBeenCalled();
+  });
+
   it('keeps bounded destination pages separate from collection entries and submits the chosen preview destination revision', async () => {
     const f = fixture(); await f.flush();
     vi.mocked(f.port.collections!).mockImplementationOnce(async (_viewId, request) => ({ version: 1, revision: request.revision,

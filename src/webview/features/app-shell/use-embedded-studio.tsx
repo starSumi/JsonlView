@@ -11,7 +11,7 @@ import { SESSION_REQUEST_KINDS, sessionProjectionKind, type RequestKind } from '
 import type { ActiveAppDrawer } from './app-shell-state';
 import type { StudioUiPort } from './StudioDrawers';
 import { StudioMaterialHistory } from './StudioMaterialHistory';
-import { StudioSessionsDrawer, type StudioCollectionDestinationsState, type StudioCollectionsState, type StudioSessionsDrawerProps } from './StudioSessionsDrawer';
+import { StudioSessionsDrawer, type StudioCollectionDestinationsState, type StudioCollectionsState, type StudioNavigatorAction, type StudioSessionsDrawerProps } from './StudioSessionsDrawer';
 import { StudioMcpDiagnostics } from './StudioMcp';
 import { useStudioMcp } from './use-studio-mcp';
 import { canAttemptMaterialSave, projectUnknownMaterialSave, reconcileUnknownMaterialSave, type UnknownMaterialSave } from './studio-material-state';
@@ -368,6 +368,15 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     const pending = client.send('STUDIO_INTAKE', payload);
     owned.current.set(pending.id, { owner: 'intake', lane: pending.kind, action: payload.type, intakeEpoch: intakeEpoch.current });
   };
+  const sendSourceGrantAction = (action: Extract<StudioNavigatorAction, { type: 'source-grant-confirm' | 'source-grant-cancel' }>,
+    grant = latest.current.sessions.pendingGrant): void => {
+    const requestId = sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, ...action }, grant?.origin);
+    const flow = browseFlow.current;
+    if (flow?.phase === 'connect' && flow.revision === revision.current && grant?.origin === 'connect'
+      && grant.operationId === action.operationId && grant.grant.grantId === action.grantId) {
+      browseFlow.current = { ...flow, requestId };
+    }
+  };
   const sessionAction: StudioSessionsDrawerProps['onAction'] = (action, position) => {
     if (client.hasPending('sessions-action')) {
       const actions = [...owned.current.values()].filter(request => request.lane === 'sessions-action');
@@ -397,20 +406,9 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
       browseFlow.current = { kind: 'connect', phase: 'connect', revision: revision.current, requestId };
       return;
     }
-    if (action.type === 'source-grant-confirm') {
+    if (action.type === 'source-grant-confirm' || action.type === 'source-grant-cancel') {
       updateSessions(current => ({ ...current, busy: true, status: undefined }));
-      const grant = latest.current.sessions.pendingGrant;
-      const requestId = sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, ...action }, grant?.origin);
-      const flow = browseFlow.current;
-      if (flow?.phase === 'connect' && flow.revision === revision.current && grant?.origin === 'connect'
-        && grant.operationId === action.operationId && grant.grant.grantId === action.grantId) {
-        browseFlow.current = { ...flow, requestId };
-      }
-      return;
-    }
-    if (action.type === 'source-grant-cancel') {
-      updateSessions(current => ({ ...current, busy: true, status: undefined }));
-      sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, ...action }, latest.current.sessions.pendingGrant?.origin);
+      sendSourceGrantAction(action);
       return;
     }
     if (action.type === 'enable') {
@@ -666,7 +664,12 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         if (refuseTreePage(request)) return true;
         if (request.origin === 'studio-intake') setIntakeStatus(createIntakeStatusReply('error', message.payload.message));
         const flow = browseFlow.current;
-        if (flow?.requestId === message.requestId) failBrowse(request.action === 'source-grant-confirm' ? 'authorization' : flow.phase);
+        if (flow?.requestId === message.requestId) {
+          if (request.action === 'source-grant-cancel') {
+            browseFlow.current = undefined;
+            updateSessions(current => ({ ...current, busy: false, status: message.payload.message }));
+          } else failBrowse(request.action === 'source-grant-confirm' ? 'authorization' : flow.phase);
+        }
         else if (flow !== undefined && request.action === 'attention') return true;
         else if (request.collectionDestination) updateSessions(current => ({ ...current, collectionDestinations: { ...current.collectionDestinations, busy: false, status: message.payload.message } }));
         else if (request.action === 'collections-list' || request.action === 'collections-retry' || request.action === 'collection-mutate' || request.action === 'collection-select-reference') {
@@ -703,7 +706,7 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         return true;
       }
       if (request.action === 'source-grant-cancel') {
-        browseFlow.current = undefined;
+        if (browseFlow.current?.requestId === message.requestId) browseFlow.current = undefined;
         updateSessions(current => ({ ...current, pendingGrant: undefined, busy: false,
           status: reply.type === 'done' && (reply.outcome === 'cancelled' || reply.outcome === 'accepted') ? 'Source authorization cancelled.' : reply.type === 'done' ? `Source authorization: ${reply.outcome}.` : 'Source authorization cancel failed.',
           previewsBusy: false, previewsStatus: request.origin === 'preview-add-as-source' ? 'Source intake cancelled.' : current.previewsStatus }));
@@ -853,7 +856,12 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         ? sessions.collections.catalogCursors?.at(-1) : cursor); }, onCollectionRetry: () => { resourceReturn.retire('collections', false); collectionRetry(); },
     onCollectionPrevious: () => { resourceReturn.retire('collections', false); const cursors = sessions.collections.cursors.slice(0, -1); updateSessions(current => ({ ...current, collections: { ...current.collections, cursors } })); collectionList(sessions.collections.selectedCollectionId, cursors.at(-1)); },
     onCollectionPickReference: collectionPickReference, onCollectionMutation: collectionMutation, onCollectionOpen: collectionOpen,
-    onSourceGrantDismiss: () => { const grant = latest.current.sessions.pendingGrant; if (!grant) return; updateSessions(current => ({ ...current, busy: true, pendingGrant: undefined, previewsStatus: current.previewsStatus ?? 'Cancelling source intake…' })); sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, type: 'source-grant-cancel', grantId: grant.grant.grantId, operationId: grant.operationId }, grant.origin); },
+    onSourceGrantDismiss: () => {
+      const grant = latest.current.sessions.pendingGrant;
+      if (!grant) return;
+      updateSessions(current => ({ ...current, busy: true, pendingGrant: undefined, previewsStatus: current.previewsStatus ?? 'Cancelling source intake…' }));
+      sendSourceGrantAction({ type: 'source-grant-cancel', grantId: grant.grant.grantId, operationId: grant.operationId }, grant);
+    },
     onPreviewList: () => { resourceReturn.retire('previews'); previewsList(); }, onPreviewOpen: previewOpen, onPreviewSaveAs: previewSaveAs, onPreviewAddAsSource: previewAddAsSource, onPreviewFileInto: previewFileInto,
     onNext: () => pageSessions(current => ({ ...current, cursors: [...current.cursors, current.nextCursor] })),
     onPrevious: () => pageSessions(current => ({ ...current, cursors: current.cursors.slice(0, -1) })),
