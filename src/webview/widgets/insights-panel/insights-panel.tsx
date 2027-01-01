@@ -47,7 +47,7 @@ export function InsightsPanel({
               ? 'The requested query page could not be loaded. The previous page is retained.'
               : 'Preparing current-query-page dataset insights...'}</span>
             {projectionStatus === 'failed' ? (
-              <button type="button" onClick={onRetryProjection}>Retry</button>
+              <button type="button" disabled={toolbar.disabled} onClick={onRetryProjection}>Retry</button>
             ) : null}
           </div>
         ) : null}

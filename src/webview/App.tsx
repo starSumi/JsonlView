@@ -1034,8 +1034,9 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     ...queryShell.sessionsHeaderProps, sessionsVisible: false, onToggleSessions: () => studioWorkspace.showDocument(true),
   } : queryShell.sessionsHeaderProps;
   const retryRows = (): void => {
+    const client = clientRef.current;
     if (!readerActiveRef.current || !canReadSnapshot(invalidationRef.current)
-      || clientRef.current.hasPending('rows') || clientRef.current.hasPending('rebuild')) return;
+      || client.hasPending('rows') || client.hasPending('rebuild') || client.hasPending('profile')) return;
     const retryOptions = failedRowsRequestOptionsRef.current ?? queryController.currentViewportOptions();
     requestRows({ ...retryOptions,
       projection: rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary?.profileId, datasetTableLensRef.current) }, { preserveOnRebuild: true });

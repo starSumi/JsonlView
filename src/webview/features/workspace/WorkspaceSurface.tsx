@@ -214,6 +214,7 @@ export function WorkspaceSurface({
 }: WorkspaceSurfaceProps): React.JSX.Element {
   const pageWaterfall = datasetTable?.enabled || !pageWaterfallEligible(state.summary?.profileId) ? undefined : waterfall;
   const problemScan = snapshotReadable ? state.problems : undefined;
+  const pageRetryDisabled = !snapshotReadable || Boolean(state.pending.rebuild || state.pending.profile);
   const detailFocusScope = useRef('');
   // Publish from the parent even when this render removes the Inspector.
   detailFocusScope.current = `${clientDocumentId}:${state.summary?.snapshot.generation ?? ''}`;
@@ -257,7 +258,7 @@ export function WorkspaceSurface({
           {state.activeTab === 'table' && onRetryPage !== undefined && !datasetTable?.enabled ? (
             <div className="workspace-banner record-page-retry" role="status">
               <span>The page could not be loaded.</span>
-              <button type="button" disabled={Boolean(state.pending.rebuild)} onClick={onRetryPage}>Retry page</button>
+              <button type="button" disabled={pageRetryDisabled} onClick={onRetryPage}>Retry page</button>
             </div>
           ) : null}
           {state.activeTab === 'table' ? (
@@ -268,7 +269,7 @@ export function WorkspaceSurface({
                 ? datasetOverview ? <DatasetColumnOverview {...datasetOverview} />
                   : <div className="dataset-table-status" role="status">
                     {showRowsProjectionFailure ? <>Dataset page projections could not be loaded.{' '}
-                      <button type="button" disabled={!snapshotReadable || Boolean(state.pending.rebuild)}
+                      <button type="button" disabled={pageRetryDisabled}
                         onClick={onRetryRows}>Retry dataset projections</button></>
                       : 'Dataset overview unavailable while the current page projections are updating.'}
                   </div>
