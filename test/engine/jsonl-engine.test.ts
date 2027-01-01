@@ -1,5 +1,5 @@
 import { appendFile, mkdtemp, open, rm, truncate, utimes, writeFile } from 'node:fs/promises';
-import { appendFileSync } from 'node:fs';
+import { appendFileSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1677,6 +1677,59 @@ describe('JsonlFileEngine querying and pagination', () => {
     const retry = await engine.getRows({ limit: 3, sort });
     expect(retry.rows.map((row) => row.ref.ordinal)).toEqual(['2', '1', '0']);
     expect(retry.scan?.truncatedReason).toBeUndefined();
+  });
+
+  it('stops a field sort whose deadline expires during cold index reads', async () => {
+    const { engine } = await fixture('{"score":1}\n{"score":2}\n{"score":3}', { readChunkBytes: 4, newlineScanner: 'off' });
+    const handle = (engine as unknown as { handle: Awaited<ReturnType<typeof open>> }).handle;
+    const originalRead = handle.read.bind(handle) as PositionalRead;
+    const reads = spyOnPositionalReads(engine);
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const sort: RowSort = { columnId: JSON.stringify(keyPath('score').tokens), direction: 'desc' };
+    const onHydrated = vi.fn();
+    reads.mockImplementation(async (buffer, offset, length, position) => {
+      const result = await originalRead(buffer, offset, length, position);
+      clock.mockReturnValue(2_000);
+      return result;
+    });
+    try {
+      const page = await engine.getRows({ limit: 3, sort, scanBudget: { deadlineEpochMs: 2_000 }, onHydrated });
+      expect(reads.mock.calls.length).toBeGreaterThan(0);
+      expect(onHydrated).not.toHaveBeenCalled();
+      expect(page.rows).toEqual([]);
+      expect(page.scan).toEqual({ examinedRecords: '0', examinedBytes: '0', truncatedReason: 'time_limit' });
+      expect(page.sortNextOffset).toBeUndefined();
+    } finally {
+      reads.mockRestore();
+      clock.mockRestore();
+    }
+    const retry = await engine.getRows({ limit: 3, sort });
+    expect(retry.rows.map((row) => row.ref.ordinal)).toEqual(['2', '1', '0']);
+    expect(retry.scan?.truncatedReason).toBeUndefined();
+  });
+
+  it('rejects a field-sort page if the source changes during result hydration', async () => {
+    const { engine, path } = await fixture('{"score":1}\n{"score":2}\n{"score":3}');
+    const sort: RowSort = { columnId: JSON.stringify(keyPath('score').tokens), direction: 'desc' };
+    const projected: string[] = [];
+    await expect(engine.getRows({
+      limit: 1,
+      sort,
+      enricher: {
+        profileId: 'generic',
+        project: (_value, ref) => {
+          // Only the result pass sees an ordinal a second time.
+          if (projected.includes(ref.ordinal)) {
+            const mtime = new Date(Date.now() + 2_000);
+            writeFileSync(path, '{"score":1}\n{"score":2}\n{"score":0}');
+            utimesSync(path, mtime, mtime);
+          }
+          projected.push(ref.ordinal);
+          return undefined;
+        },
+      },
+    })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
+    expect(projected).toEqual(['0', '1', '2', '2']);
   });
 
   it('keeps sorted candidate memory bounded and exposes a hydration continuation', async () => {

@@ -31,6 +31,7 @@ import {
   type NormalizedScanBudget,
 } from '@shared/scan-budget';
 import { JsonlEngineError, isAbortError } from './errors';
+import { scanFieldSortedPage } from './field-sorted-page';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
 import { createNewlineScanner } from './newline-scanner';
@@ -38,13 +39,7 @@ import { evaluatePredicate } from './predicate';
 import { RecordHydrator, type HydratedRecord } from './record-hydrator';
 import { scanProblemPage } from './problem-page-scanner';
 import { defaultColumns, projectRow } from './row-projector';
-import {
-  insertSortCandidate,
-  isOrdinalSort,
-  normalizeRowSort,
-  sortColumnFromId,
-  sortValueForColumn,
-} from './row-sort';
+import { isOrdinalSort, normalizeRowSort } from './row-sort';
 import { ProgressiveSchemaTracker } from './schema';
 import { SerialExecutor, type QueuePriority } from './serial-executor';
 import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace, withTrace, type QueryTimingContext } from './query-timing';
@@ -111,11 +106,6 @@ interface NormalizedOptions {
   schemaMaxArrayEntries: number;
   schemaMaxExamples: number;
   newlineScanner: NativeNewlineScannerSetting;
-}
-
-interface SortCandidate {
-  internal: InternalRecordRef;
-  key: unknown;
 }
 
 /**
@@ -427,7 +417,28 @@ export class JsonlFileEngine {
           return this.getOrdinalSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait, scanBudget);
         }
         if (!isOrdinalSort(sort)) {
-          return this.getSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait, scanBudget);
+          return scanFieldSortedPage({
+            options,
+            offset: parseNonNegativeBigInt(options.sortOffset ?? '0', 'sortOffset'),
+            limit,
+            returnedByteLimit,
+            sort,
+            materializeRows,
+            projection,
+            requestedScanBudget: scanBudget,
+            guard,
+            timing,
+            onReadWait,
+          }, {
+            index: this.index,
+            hydrator: this.hydrator,
+            schema: this.schema,
+            defaultColumnLimit: this.options.defaultColumnLimit,
+            rowPreviewCharacters: this.options.rowPreviewCharacters,
+            matches: (hydrated, profile) => this.matches(hydrated, options.predicate, options.enricher, profile),
+            scanLimitBeforeNextRecord,
+            assertSnapshot: checkSnapshot,
+          });
         }
       }
       const anchor = options.anchorOrdinal === undefined
@@ -756,158 +767,6 @@ export class JsonlFileEngine {
         examinedBytes: examinedBytes.toString(),
         ...(scanCursor === undefined ? {} : { cursorOrdinal: scanCursor.toString() }),
         ...(truncatedReason === undefined ? {} : { truncatedReason, direction }),
-      },
-    };
-  }
-
-  /**
-   * Execute a globally ordered page without sorting only the already visible
-   * rows. Every matching record in the bounded scan contributes a lightweight
-   * key/reference candidate; only the best window is retained, and selected
-   * records are hydrated after ordering. `scan` makes an incomplete result
-   * explicit so the UI can distinguish an exact page from a budget-limited one.
-   */
-  private async getSortedRows(
-    options: GetRowsOptions,
-    guard: () => void,
-    limit: number,
-    sort: RowSort,
-    materializeRows: boolean,
-    projection: RowProjectionPlan,
-    timing: QueryTimingContext,
-    onReadWait: ReadWaitObserver | undefined,
-    requestedScanBudget: NormalizedScanBudget | undefined,
-  ): Promise<RowPage> {
-    const offset = parseNonNegativeBigInt(options.sortOffset ?? '0', 'sortOffset');
-    const windowEnd = offset + BigInt(limit);
-    if (windowEnd > SCAN_LIMITS.maxSortWindow) {
-      throw new JsonlEngineError(
-        'INVALID_ARGUMENT',
-        `sortOffset plus limit must not exceed ${String(SCAN_LIMITS.maxSortWindow)}.`,
-      );
-    }
-    const scanBudget = requestedScanBudget ?? defaultScanBudget(Date.now());
-    const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
-    let columns = options.columns === undefined
-      ? defaultColumns(options.enricher?.columns, this.options.defaultColumnLimit, this.schema)
-      : options.columns.slice(0, MAX_TABLE_COLUMNS);
-    const sortColumn = columns.find((column) => column.id === sort.columnId)
-      ?? (sort.columnId === '__ordinal'
-        ? { id: '__ordinal', label: '#', source: 'system' as const }
-        : sort.columnId === '$ordinal'
-          ? { id: '$ordinal', label: '#', source: 'system' as const }
-          : sortColumnFromId(sort.columnId));
-    if (sortColumn === undefined) {
-      throw new JsonlEngineError('INVALID_ARGUMENT', `Unknown sort column: ${sort.columnId}.`);
-    }
-    if (!columns.some((column) => column.id === sortColumn.id)) {
-      columns = [sortColumn, ...columns].slice(0, MAX_TABLE_COLUMNS);
-    }
-
-    const candidates: SortCandidate[] = [];
-    let matchedRecords = 0n;
-    let examinedRecords = 0n;
-    let examinedBytes = 0n;
-    let scanCursor: bigint | undefined;
-    let truncatedReason: ScanTruncationReason | undefined;
-    let sawUninspectableRecord = false;
-    const retainLimit = Number(windowEnd + 1n);
-    let ordinal = 0n;
-
-    while (true) {
-      guard();
-      if (scanBudget.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
-        truncatedReason = 'time_limit';
-        break;
-      }
-      const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
-      if (internal === undefined) break;
-      truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
-      if (truncatedReason !== undefined) break;
-      if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget.maxExaminedBytes)) {
-        truncatedReason = 'byte_limit';
-        break;
-      }
-      const hydrated = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
-      options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
-      if (options.predicate !== undefined && hydrated.value === undefined) {
-        sawUninspectableRecord = true;
-      }
-      const profile = hydrated.value === undefined
-        ? undefined
-        : withTrace(timing, 'projectionMs', () => options.enricher?.project(hydrated.value, hydrated.ref));
-      if (withTrace(timing, 'projectionMs', () =>
-        this.matches(hydrated, options.predicate, options.enricher, profile))) {
-        matchedRecords += 1n;
-        const candidate: SortCandidate = {
-          internal,
-          key: sortValueForColumn(hydrated, sortColumn, profile),
-        };
-        insertSortCandidate(candidates, candidate, sort.direction, retainLimit);
-      }
-      examinedRecords += 1n;
-      examinedBytes += internal.contentByteLength;
-      scanCursor = ordinal;
-      ordinal += 1n;
-    }
-
-    const ordered = candidates;
-    const selectedCandidates = ordered.slice(Number(offset), Number(windowEnd));
-    const selected: Array<{ hydrated: HydratedRecord; profile?: AgentRowProjection }> = [];
-    let retainedBytes = 0n;
-    let hydrationTruncated = false;
-    for (const candidate of selectedCandidates) {
-      guard();
-      if (
-        selected.length > 0
-        && retainedBytes + candidate.internal.contentByteLength > returnedByteLimit
-      ) {
-        hydrationTruncated = true;
-        break;
-      }
-      const hydrated = await this.hydrator.hydrate(candidate.internal, guard, false, undefined, timing, onReadWait);
-      const profile = hydrated.value === undefined
-        ? undefined
-        : withTrace(timing, 'projectionMs', () => options.enricher?.project(hydrated.value, hydrated.ref));
-      selected.push(profile === undefined ? { hydrated } : { hydrated, profile });
-      retainedBytes += candidate.internal.contentByteLength;
-    }
-    const rows = materializeRows
-      ? withTrace(timing, 'projectionMs', () => selected.map(({ hydrated, profile }) =>
-        projectRow(hydrated, columns, this.options.rowPreviewCharacters, profile, options.enricher?.profileId, projection)))
-      : [];
-    const hasMoreRetainedMatches = candidates.length > Number(windowEnd);
-    const hasAfter = hydrationTruncated || hasMoreRetainedMatches;
-    const firstOrdinal = selected[0]?.hydrated.internal.ordinal;
-    const lastOrdinal = selected.at(-1)?.hydrated.internal.ordinal;
-    const effectiveTruncatedReason = truncatedReason
-      ?? (hydrationTruncated ? 'hydration_limit' : undefined)
-      ?? (sawUninspectableRecord ? 'uninspectable_record' : undefined);
-    const sortNextOffset = selected.length < selectedCandidates.length
-      ? offset + BigInt(selected.length)
-      : undefined;
-    await withAsyncTrace(timing, 'snapshotCheckMs', () => this.snapshotValidation.assertUnchanged(guard, onReadWait));
-
-    return {
-      rows,
-      columns,
-      ...(options.projection === undefined ? {} : { projection }),
-      // Keep a physical anchor for detail/rebuild diagnostics. Sorted paging
-      // itself uses sortOffset and never interprets this as a logical rank.
-      anchorOrdinal: (lastOrdinal ?? firstOrdinal ?? 0n).toString(),
-      hasBefore: offset > 0n,
-      hasAfter,
-      indexedRecords: this.index.indexedRecords.toString(),
-      ...(this.index.totalRecords === undefined ? {} : { totalRecords: this.index.totalRecords.toString() }),
-      sort,
-      sortOffset: offset.toString(),
-      ...(sortNextOffset === undefined ? {} : { sortNextOffset: sortNextOffset.toString() }),
-      matchedRecords: matchedRecords.toString(),
-      scan: {
-        examinedRecords: examinedRecords.toString(),
-        examinedBytes: examinedBytes.toString(),
-        ...(scanCursor === undefined ? {} : { cursorOrdinal: scanCursor.toString() }),
-        ...(effectiveTruncatedReason === undefined ? {} : { truncatedReason: effectiveTruncatedReason }),
       },
     };
   }

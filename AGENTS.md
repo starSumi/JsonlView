@@ -99,6 +99,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   `snapshot-validation.ts` owns baseline fingerprints, read checks, refresh
   classification, and the metadata-only index commit check. The engine retains
   queue scheduling and closes its source handle after queued work settles.
+  `field-sorted-page.ts` owns bounded field-sort candidate selection and page
+  materialization. It applies the engine's scan admission and checks the source
+  snapshot before returning a page.
 - src/profiles/ owns additive Agent and dataset semantics. Profiles preserve
   unknown records and expose evidence paths for derived fields; bounded dataset
   adapters keep JSONL physical rows and raw values authoritative. The matching
