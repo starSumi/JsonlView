@@ -28,9 +28,12 @@ export interface QueryObservationHooks {
 
 /** Projects per-controller query observations to the existing Host sink. */
 export class QueryObservations {
+  private readonly hooks: QueryObservationHooks;
   private sequence = 0;
 
-  constructor(private readonly hooks: QueryObservationHooks) {}
+  constructor(hooks: QueryObservationHooks) {
+    this.hooks = hooks;
+  }
 
   begin(): QueryObservation | undefined {
     if (this.hooks.onQueryOperation === undefined || this.sequence === Number.MAX_SAFE_INTEGER) return undefined;
