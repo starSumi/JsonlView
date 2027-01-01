@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createMcpTrajectoryHandlers, MCP_TRAJECTORY_SPINE_TEMPLATE, MCP_TRAJECTORY_TOOL_NAME, sourceIdFromSpineUri } from '../../../src/extension/mcp/trajectory-tools';
 import { MCP_READ_ONLY_TOOL_NAME, McpReadOnlyServer, type McpReadOnlyResourceRequest, type McpReadOnlyServerOptions } from '../../../src/extension/mcp/read-only-server';
-import { createMcpRustQueryHandler, RustQueryBridge } from '../../../src/extension/rust-query-bridge';
-import { createMcpRustQueryHandler as createPortableQuery, RustQueryBridge as PortableBridge } from '../../../packages/mcp-server/src/rust-query-bridge';
+import { createMcpRustQueryHandler, RustQueryBridge } from '../../../packages/mcp-server/src/rust-query-bridge.js';
 import { createTrajectoryPositionIndex } from '../../../packages/mcp-server/src/trajectory-position-index';
 import { trajectorySnapshotId } from '../../../packages/mcp-server/src/trajectory-source';
 import { AgentProfileRegistry } from '../../../src/profiles/profile-registry';
@@ -171,7 +170,7 @@ describe('production MCP trajectory routing', () => {
     const authorized = (id: string) => id === 'source' ? grant.current() : undefined;
     const handlers = createMcpTrajectoryHandlers({ sources, allowedRoots: [grant.root],
       authorization: (id) => { const current = authorized(id); return current === undefined ? undefined : { path: current, epoch: 0 }; },
-      legacyQuery: createPortableQuery(new PortableBridge({ allowedRoots: [grant.root] }), sources, {
+      legacyQuery: createMcpRustQueryHandler(new RustQueryBridge({ allowedRoots: [grant.root] }), sources, {
         preferPortable: true, isSourceAuthorized: (id, sourcePath) => authorized(id) === sourcePath,
       }) });
     const server = start({ ...handlers, cancellationMode: 'cooperative' });

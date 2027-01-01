@@ -1690,8 +1690,8 @@
       "revisit": "before publishing the MCP package or changing its source-grant contract",
       "rollback": "restore extension-owned protocol adapters and keep the MCP workspace package private",
       "summary": "ADR-084: Private MCP CLI and Canonical Protocol Owner",
-      "bytes": 4676,
-      "sha256": "fcd553f339fd7a4c66dfa764f420ef42af393af959086e6954b45ace2fba8e87"
+      "bytes": 5029,
+      "sha256": "fb3e412d28b8e30ba4c96951cb3f5457fac65be7ab64a96dd5a7895849992e00"
     },
     {
       "id": "085-collections-reference-entrypoint",

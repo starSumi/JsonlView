@@ -10,7 +10,7 @@ import {
   type McpLineTransport,
   type McpReadOnlyQueryRequest,
 } from '../../../src/extension/mcp/read-only-server';
-import { createMcpRustQueryHandler, RustQueryBridge, RUST_QUERY_SCHEMA } from '../../../src/extension/rust-query-bridge';
+import { createMcpRustQueryHandler, RustQueryBridge, RUST_QUERY_SCHEMA } from '../../../packages/mcp-server/src/rust-query-bridge.js';
 
 function transport(): McpLineTransport & { lines: string[]; emit(line: string): void } {
   const lines: string[] = [];
