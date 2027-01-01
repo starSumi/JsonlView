@@ -3882,7 +3882,7 @@ describe('App column presentation and projection boundary', () => {
     expect(props(RecordTable).loading).toBe(false);
   });
 
-  it('keeps the current page readable after a missing-column supplement fails', () => {
+  it.each(['unchanged', 'appended', 'replaced'] as const)('handles a missing-column supplement failure when the source is %s', (source) => {
     boot();
     props(ColumnChooser).onVisibilityChange(prompt, false);
     commit();
@@ -3910,8 +3910,24 @@ describe('App column presentation and projection boundary', () => {
     expect(renderedWorkspaceSurfaceProps!.state.error).toBeUndefined();
     const retry = buttonWithin(elementByClassName('record-page-retry'), 'Retry page');
     expect(retry).toBeDefined();
-    retry?.props.onClick?.();
-    retry?.props.onClick?.();
+    if (source === 'replaced') {
+      deliverBroadcast('SOURCE_INVALIDATED', { reason: 'replace' });
+      deliverBroadcast('SOURCE_INVALIDATED', { reason: 'append' });
+      expect(elementByClassName('record-page-retry')).toBeUndefined();
+      retry?.props.onClick?.();
+      commit();
+      expect(rowRequests()).toHaveLength(count);
+      return;
+    }
+    if (source === 'appended') {
+      deliverBroadcast('SOURCE_INVALIDATED', { reason: 'append' });
+      expect(visibleValues()).toEqual(['21', '$.status 20']);
+      expect(rowRequests()).toHaveLength(count);
+    }
+    const currentRetry = buttonWithin(elementByClassName('record-page-retry'), 'Retry page');
+    expect(currentRetry).toBeDefined();
+    currentRetry?.props.onClick?.();
+    currentRetry?.props.onClick?.();
     commit();
     expect(rowRequests()).toHaveLength(count + 1);
     const retried = last('GET_ROWS');

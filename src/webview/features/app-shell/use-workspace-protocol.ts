@@ -169,9 +169,11 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
     invalidation.current = nextInvalidationReason(invalidation.current, message.payload.reason);
   } else if (openedGenerationChanged) invalidation.current = undefined;
   if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
-    failedRowsRequestOptions.current = undefined;
+    if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidation.current)) {
+      failedRowsRequestOptions.current = undefined;
+      queryResultRequest.current = undefined;
+    }
     pageActionOwner.current = {};
-    if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidation.current)) queryResultRequest.current = undefined;
     queryDraftScope.current = undefined;
     queryWorkbench.retire();
   }
