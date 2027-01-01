@@ -20,18 +20,29 @@ const INLINE_FULL_FINGERPRINT_BYTES = 8n * 1024n * 1024n;
 
 /** Source evidence for one immutable engine snapshot. The engine owns its open handle. */
 export class SnapshotValidation {
+  private readonly filePath: string;
+  private readonly handle: FileHandle;
+  private readonly original: BigIntStats;
+  private readonly prefix: SourceFingerprint;
+  private readonly tail: SourceFingerprint;
   private readonly fingerprintAbort = new AbortController();
   private fullFingerprint: Promise<FullSourceFingerprint | undefined> | undefined;
   private fullFingerprintKnown = false;
   private invalidated = false;
 
   private constructor(
-    private readonly filePath: string,
-    private readonly handle: FileHandle,
-    private readonly original: BigIntStats,
-    private readonly prefix: SourceFingerprint,
-    private readonly tail: SourceFingerprint,
-  ) {}
+    filePath: string,
+    handle: FileHandle,
+    original: BigIntStats,
+    prefix: SourceFingerprint,
+    tail: SourceFingerprint,
+  ) {
+    this.filePath = filePath;
+    this.handle = handle;
+    this.original = original;
+    this.prefix = prefix;
+    this.tail = tail;
+  }
 
   static async capture(filePath: string, handle: FileHandle, original: BigIntStats) {
     const boundaryBytes = original.size < BOUNDARY_FINGERPRINT_BYTES ? original.size : BOUNDARY_FINGERPRINT_BYTES;
