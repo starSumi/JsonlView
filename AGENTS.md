@@ -186,8 +186,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   owner's draft, while source retirement invalidates it synchronously.
   Both Sessions shells report failure at the actual owned discovery,
   confirmation, attention, enable or refresh step. They share the
-  session-browse-flow policy for stage progression. Each shell
-  correlates replies with its active browse request before applying a step.
+  session-browse-flow policy for stage progression.
+  session-browse-coordinator owns the standalone flow identity and ordered
+  transitions. Each shell correlates replies with its active browse request
+  before applying a step and owns its transport and lifetime.
   Internal version-1 done replies may include only the closed, path-free source-unavailable,
   grant-invalid or grant-expired reason. Old replies without a reason remain
   valid; Host and Webview changes ship together, with no mixed-bundle promise.

@@ -13,7 +13,7 @@ import { EXCLUDED_SOURCES_KEY, SOURCES_SETTING, SourceAuthorizationTransactions 
 import { sourceIdFor } from '../../src/experimental/session-navigator/source-config';
 import { CollectionsError } from '../../src/application';
 import { STUDIO_SESSION_PROVIDERS, isStudioSessionsReply, isStudioSessionsRequest, type StudioCollectionIdentity, type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionScope } from '../../src/shared/contracts/studio-sessions';
-import { createSessionsBrowseFlow, createSessionsBrowseRequest, SessionsBrowseCoordinator, type SessionsBrowseCurrent } from '../../src/webview/sessions-workbench';
+import { createSessionsBrowseFlow, createSessionsBrowseRequest, SessionsBrowseCoordinator, type SessionsBrowseCurrent } from '../../src/webview/features/app-shell/session-browse-coordinator';
 import { StudioSessionsTree } from '../../src/webview/features/app-shell/StudioSessionsTree';
 
 const host = vi.hoisted(() => {
