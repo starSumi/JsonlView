@@ -1588,6 +1588,20 @@ describe('JsonlFileEngine querying and pagination', () => {
     expect(backward.hasBefore).toBe(false);
   });
 
+  it('reports an exhausted record budget before the next-record byte limit', async () => {
+    const { engine } = await fixture('{"id":1}\n{"id":22222}');
+    const scanBudget = { maxExaminedRecords: 1, maxExaminedBytes: 9n };
+    const fieldSort: RowSort = { columnId: JSON.stringify(keyPath('id').tokens), direction: 'asc' };
+
+    for (const sort of [undefined, fieldSort, { columnId: '__ordinal', direction: 'asc' } as const]) {
+      const page = await engine.getRows({ limit: 5, scanBudget, ...(sort === undefined ? {} : { sort }) });
+      expect(page.rows.map((row) => row.ref.ordinal)).toEqual(['0']);
+      expect(page.scan).toMatchObject({
+        examinedRecords: '1', examinedBytes: '8', cursorOrdinal: '0', truncatedReason: 'record_limit',
+      });
+    }
+  });
+
   it('rejects mixing sorted logical paging with a physical cursor', async () => {
     const { engine } = await fixture('{"id":1}');
     await expect(engine.getRows({

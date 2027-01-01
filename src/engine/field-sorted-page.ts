@@ -1,4 +1,4 @@
-import { defaultScanBudget, exceedsScanByteBudget, SCAN_LIMITS, type NormalizedScanBudget } from '@shared/scan-budget';
+import { defaultScanBudget, SCAN_LIMITS, type NormalizedScanBudget } from '@shared/scan-budget';
 import {
   MAX_TABLE_COLUMNS,
   type AgentRowProjection,
@@ -13,6 +13,7 @@ import { withAsyncTrace, withTrace, type QueryTimingContext } from './query-timi
 import type { HydratedRecord, RecordHydrator } from './record-hydrator';
 import { defaultColumns, projectRow } from './row-projector';
 import { insertSortCandidate, sortColumnFromId, sortValueForColumn } from './row-sort';
+import { isScanDeadlineReached, scanLimitBeforeHydration } from './scan-admission';
 import type { ProgressiveSchemaTracker } from './schema';
 import type { AdaptiveSegmentIndex, InternalRecordRef } from './segment-index';
 import type { ReadWaitObserver } from './snapshot-fingerprint';
@@ -32,11 +33,6 @@ interface FieldSortedPageDependencies {
     hydrated: HydratedRecord,
     profile: AgentRowProjection | undefined,
   ) => boolean;
-  readonly scanLimitBeforeNextRecord: (
-    budget: NormalizedScanBudget | undefined,
-    examinedRecords: bigint,
-    examinedBytes: bigint,
-  ) => ScanTruncationReason | undefined;
   readonly assertSnapshot: () => Promise<void>;
 }
 
@@ -62,7 +58,7 @@ export async function scanFieldSortedPage(
   const { options, offset, limit, returnedByteLimit, sort, materializeRows, projection,
     requestedScanBudget, guard, timing, onReadWait } = request;
   const { index, hydrator, schema, defaultColumnLimit, rowPreviewCharacters,
-    matches, scanLimitBeforeNextRecord, assertSnapshot } = dependencies;
+    matches, assertSnapshot } = dependencies;
   const windowEnd = offset + BigInt(limit);
   if (windowEnd > SCAN_LIMITS.maxSortWindow) {
     throw new JsonlEngineError(
@@ -95,18 +91,14 @@ export async function scanFieldSortedPage(
 
   while (true) {
     guard();
-    if (scanBudget.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
+    if (isScanDeadlineReached(scanBudget)) {
       truncatedReason = 'time_limit';
       break;
     }
     const internal = await withAsyncTrace(timing, 'indexWorkMs', () => index.getRecord(ordinal, guard, onReadWait));
     if (internal === undefined) break;
-    truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
+    truncatedReason = scanLimitBeforeHydration(scanBudget, examinedRecords, examinedBytes, internal.contentByteLength);
     if (truncatedReason !== undefined) break;
-    if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget.maxExaminedBytes)) {
-      truncatedReason = 'byte_limit';
-      break;
-    }
     const hydrated = await hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
     options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
     if (options.predicate !== undefined && hydrated.value === undefined) {

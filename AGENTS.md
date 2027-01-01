@@ -102,6 +102,8 @@ summaries, timelines, and session catalog rows are disposable projections.
   `snapshot-validation.ts` owns baseline fingerprints, read checks, refresh
   classification, and the metadata-only index commit check. The engine retains
   queue scheduling and closes its source handle after queued work settles.
+  `scan-admission.ts` owns scan deadline and next-record budget checks.
+  Page scanners keep their own ordering of index reads and admission checks.
   `field-sorted-page.ts` owns bounded field-sort candidate selection and page
   materialization. It applies the engine's scan admission and checks the source
   snapshot before returning a page.
