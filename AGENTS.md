@@ -46,7 +46,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   source authorization and removal publication, compensation, and metadata-only
   admission. Its mutation methods queue the complete operation in call order,
   including any compensation. SessionNavigatorService retains discovery and
-  refresh orchestration. Its initial refresh and Load More share the bounded
+  refresh orchestration. studio-source-grants.ts issues pending Studio source
+  grants and linked intake intents with shared expiry and capacity rules.
+  SessionNavigatorService confirms grants and delegates publication to the
+  authorization transactions. Initial refresh and Load More share the bounded
   catalog continuation in experimental/session-navigator/catalog-continuation.ts.
   Recheck source authority and the exact catalog cursor before appending. A
   changed fingerprint retires the exact cursor and marks an update available in

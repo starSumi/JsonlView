@@ -1,6 +1,6 @@
 import { basename, resolve } from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
-import { createHash, randomUUID } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import { CatalogStore } from './catalog-store';
 import { loadCatalogContinuation } from './catalog-continuation';
@@ -26,6 +26,14 @@ import { checkStudioImportText } from '@shared/contracts/studio-import-text';
 import { runStudioIntake, type StudioIntakeCallbacks } from './studio-intake';
 import { EmbeddedSessions, type EmbeddedRefreshOutcome, type EmbeddedSessionsPort } from './embedded-sessions';
 import { STUDIO_SESSION_PROVIDERS, type StudioSessionAction, type StudioSessionProvider, type StudioSessionScope, type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionsChange, type StudioSessionsFailureReason } from '@shared/contracts/studio-sessions';
+import {
+  issueStudioSourceGrant,
+  isStudioSourceGrantExpired,
+  type LocalStudioGrantContext,
+  type PendingStudioIntake,
+  type PendingStudioSourceGrant,
+  type StudioSourceGrantInput,
+} from './studio-source-grants';
 import {
   EXCLUDED_SOURCES_KEY,
   SOURCES_SETTING,
@@ -55,24 +63,6 @@ interface EmbeddedBrowseFlow {
   readonly sourceId?: string;
 }
 
-interface PendingStudioSourceGrant {
-  readonly owner: string;
-  readonly ownerEpoch?: string;
-  readonly intakeId?: string;
-  readonly operationId: string;
-  readonly createdAt: number;
-  readonly displayName: string;
-  readonly settingsTarget: vscode.ConfigurationTarget;
-  readonly sourceKind: 'file' | 'folder' | 'agent';
-  readonly uris: readonly vscode.Uri[];
-  readonly providerId?: StudioSessionProvider;
-  readonly detectedSource?: { readonly setting: AuthorizedSourceSetting; readonly sourceId: string };
-  readonly metadataOnly?: boolean;
-  readonly context?: LocalStudioGrantContext;
-}
-
-type LocalStudioGrantContext = Readonly<Pick<StudioSessionsRequest, 'scope' | 'revision'>>;
-
 class StudioSourceUnavailableError extends Error {
   constructor(cause?: unknown) {
     super('SOURCE_UNAVAILABLE', { cause });
@@ -91,14 +81,6 @@ async function recheckStudioSource<T>(probe: Promise<T>): Promise<T> {
 
 function matchesLocalStudioGrant(context: LocalStudioGrantContext | undefined, request: LocalStudioGrantContext): boolean {
   return context === undefined || context.revision === request.revision && sameSessionScope(context.scope, request.scope);
-}
-
-interface PendingStudioIntake {
-  readonly owner: string;
-  readonly epoch: string;
-  readonly createdAt: number;
-  readonly message: Extract<SourceDropMessage, { type: 'preview-uris' }>;
-  authorized: boolean;
 }
 
 /**
@@ -194,7 +176,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     if (binding.viewId !== '@direct' && this.#studioIntakeOwners.get(binding.viewId) !== binding.epoch) return idle();
     if (message.type === 'resume-intake') {
       const intent = this.#pendingStudioIntakes.get(message.intakeId);
-      if (intent === undefined || !intent.authorized || intent.owner !== binding.viewId || intent.epoch !== binding.epoch || Date.now() - intent.createdAt > 5 * 60_000) return idle();
+      if (intent === undefined || !intent.authorized || intent.owner !== binding.viewId || intent.epoch !== binding.epoch || isStudioSourceGrantExpired(intent.createdAt)) return idle();
       // Resume is one-use. Material import owns durable delivery/recovery after this boundary.
       this.#pendingStudioIntakes.delete(message.intakeId);
       const uri = await validateLocalSourceUri(intent.message.uris[0]);
@@ -212,13 +194,10 @@ export class SessionNavigatorService implements vscode.Disposable {
     if (sourceKind === 'file' && this.studioSourceGrant(canonical) !== undefined) {
       return runStudioIntake({ intakeProtocolVersion: 1, type: 'preview-uris', uris: [canonical.toString(true)] }, signal, current, callbacks, { authorizeFile: async () => true, chooseFolder: async () => {} });
     }
-    const grantId = randomUUID(); const operationId = randomUUID(); const intakeId = sourceKind === 'file' ? randomUUID() : undefined;
-    const displayName = safeStudioSourceDisplayName(canonical);
-    const settingsTarget = this.configurationTarget(SOURCES_SETTING);
-    this.#pendingStudioSourceGrants.set(grantId, { owner: binding.viewId, ownerEpoch: binding.epoch, operationId, createdAt: Date.now(), displayName, settingsTarget, sourceKind, uris: [canonical], providerId: 'generic', ...(intakeId === undefined ? {} : { intakeId }) });
-    if (intakeId !== undefined) this.#pendingStudioIntakes.set(intakeId, { owner: binding.viewId, epoch: binding.epoch, createdAt: Date.now(), message: { intakeProtocolVersion: 1, type: 'preview-uris', uris: [canonical.toString(true)] }, authorized: false });
-    this.pruneStudioSourceGrants();
-    return { ...createIntakeStatusReply('idle', 'Confirm source access in the Sessions menu.'), sourceGrant: { grantId, displayName, sourceKind, providerId: 'generic', settingsScope: settingsTarget === vscode.ConfigurationTarget.Workspace ? 'workspace' : 'user' }, sourceGrantOperationId: operationId };
+    const { grant, operationId } = this.issueStudioSourceGrant({
+      owner: binding.viewId, ownerEpoch: binding.epoch, sourceKind, uris: [canonical], providerId: 'generic',
+    });
+    return { ...createIntakeStatusReply('idle', 'Confirm source access in the Sessions menu.'), sourceGrant: grant, sourceGrantOperationId: operationId };
   }
 
   public setStudioIntakeOwner(viewId: string, epoch?: string): void {
@@ -310,14 +289,14 @@ export class SessionNavigatorService implements vscode.Disposable {
           this.#pendingStudioSourceGrants.delete(request.grantId);
           return unavailableGrant();
         }
-        if (Date.now() - grant.createdAt > 5 * 60_000) {
+        if (isStudioSourceGrantExpired(grant.createdAt)) {
           this.#pendingStudioSourceGrants.delete(request.grantId);
           return unavailableGrant('grant-expired');
         }
         if (!this.isStudioSourceGrantCurrent(grant)) { this.#pendingStudioSourceGrants.delete(request.grantId); return unavailableGrant(); }
         this.#confirmingStudioSourceGrants.add(request.grantId);
         confirmingGrant = request.grantId;
-        const cancelled = () => this.#disposed || Date.now() - grant.createdAt > 5 * 60_000 || signal.aborted || !isCurrent()
+        const cancelled = () => this.#disposed || isStudioSourceGrantExpired(grant.createdAt) || signal.aborted || !isCurrent()
           || this.#pendingStudioSourceGrants.get(request.grantId) !== grant || !this.isStudioSourceGrantCurrent(grant)
           || (grant.ownerEpoch !== undefined && owner !== '@direct' && this.#studioIntakeOwners.get(owner) !== grant.ownerEpoch);
         const settings: AuthorizedSourceSetting[] = [];
@@ -343,7 +322,7 @@ export class SessionNavigatorService implements vscode.Disposable {
           settings.push({ provider: request.providerId, rootUri: canonical.toString(true), ...(state === undefined ? {} : { stateRootUri: state.toString(true) }) });
         }
         if (settings.length === 0) return unavailableGrant();
-        if (cancelled()) return Date.now() - grant.createdAt > 5 * 60_000 ? unavailableGrant('grant-expired') : done('cancelled');
+        if (cancelled()) return isStudioSourceGrantExpired(grant.createdAt) ? unavailableGrant('grant-expired') : done('cancelled');
         const split = settings.find(setting => setting.provider === 'codex' && setting.stateRootUri !== undefined
           && !sameLocalPath(vscode.Uri.parse(setting.rootUri).fsPath, vscode.Uri.parse(setting.stateRootUri).fsPath));
         let consent: DetectedCodexConsent | undefined;
@@ -354,14 +333,14 @@ export class SessionNavigatorService implements vscode.Disposable {
           const accepted = await this.#confirmSplitRoot?.({ rootUri: split.rootUri, stateRootUri: split.stateRootUri!, ...(replacesLegacy ? { replacesLegacy: true } : {}) });
           if (accepted !== true || cancelled()) {
             if (this.#pendingStudioSourceGrants.get(request.grantId) === grant) this.#pendingStudioSourceGrants.delete(request.grantId);
-            return Date.now() - grant.createdAt > 5 * 60_000 ? unavailableGrant('grant-expired') : done('cancelled');
+            return isStudioSourceGrantExpired(grant.createdAt) ? unavailableGrant('grant-expired') : done('cancelled');
           }
           if (!sameConsentSourceSettings(this.#sourceAuthorization.configuredCodexSourcesForRoot(consent.rootUri), consent.previous)) return unavailableGrant();
         }
         if (!await this.#sourceAuthorization.authorizeSourceSettings(settings, cancelled, false, grant.metadataOnly === true, grant.sourceKind, consent, grant.settingsTarget)) {
           const acknowledged = this.#completedStudioSourceGrants.get(request.operationId);
           return acknowledged?.owner === owner && acknowledged.grantId === request.grantId ? done('accepted', acknowledged.sourceId, acknowledged.resumeIntakeId)
-            : Date.now() - grant.createdAt > 5 * 60_000 ? unavailableGrant('grant-expired') : done('cancelled');
+            : isStudioSourceGrantExpired(grant.createdAt) ? unavailableGrant('grant-expired') : done('cancelled');
         }
         if (grant.metadataOnly) await this.registerSavedFileMetadata();
         const selectedSourceId = sourceIdFor(settings.at(-1)!);
@@ -419,12 +398,10 @@ export class SessionNavigatorService implements vscode.Disposable {
         const canonical = await validateLocalSourceUri(preview.savedUri.toString(true));
         const details = await lstat(canonical.fsPath);
         if (!details.isFile() || this.previewForId(request.previewId)?.savedUri?.toString() !== preview.savedUri.toString()) return done('unavailable');
-        const grantId = randomUUID();
-        const displayName = safeStudioSourceDisplayName(canonical);
-        const settingsTarget = this.configurationTarget(SOURCES_SETTING);
-        this.#pendingStudioSourceGrants.set(grantId, { owner, operationId: request.operationId, createdAt: Date.now(), displayName, settingsTarget, sourceKind: 'file', uris: [canonical], providerId: 'generic', metadataOnly: true });
-        this.pruneStudioSourceGrants();
-        return { version: 1, revision: request.revision, type: 'source-grant', grant: { grantId, displayName, sourceKind: 'file', providerId: 'generic', settingsScope: settingsTarget === vscode.ConfigurationTarget.Workspace ? 'workspace' : 'user' } };
+        const { grant } = this.issueStudioSourceGrant({
+          owner, operationId: request.operationId, sourceKind: 'file', uris: [canonical], providerId: 'generic', metadataOnly: true,
+        });
+        return { version: 1, revision: request.revision, type: 'source-grant', grant };
       }
       if (request.type === 'preview-file-into') {
         const preview = this.previews.list().find(item => item.id === request.previewId);
@@ -565,14 +542,10 @@ export class SessionNavigatorService implements vscode.Disposable {
     const detected = discoverDefaultSources().find(setting => setting.provider === providerId);
     if (signal.aborted || !isCurrent()) return { version: 1, revision, type: 'done', outcome: 'cancelled' };
     if (detected === undefined) return { version: 1, revision, type: 'done', outcome: 'unavailable', reason: 'source-unavailable' };
-    const grantId = randomUUID();
-    const uri = vscode.Uri.parse(detected.rootUri);
-    const displayName = safeStudioSourceDisplayName(uri);
-    const settingsTarget = this.configurationTarget(SOURCES_SETTING);
-    this.#pendingStudioSourceGrants.set(grantId, { owner, operationId, createdAt: Date.now(), displayName, settingsTarget, sourceKind: 'agent', uris: [uri], providerId,
-      detectedSource: { setting: { ...detected }, sourceId: sourceIdFor(detected) } });
-    this.pruneStudioSourceGrants();
-    return { version: 1, revision, type: 'source-grant', grant: { grantId, displayName, sourceKind: 'agent', providerId, settingsScope: settingsTarget === vscode.ConfigurationTarget.Workspace ? 'workspace' : 'user' } };
+    const { grant } = this.issueStudioSourceGrant({
+      owner, operationId, sourceKind: 'agent', uris: [vscode.Uri.parse(detected.rootUri)], providerId, detectedSource: detected,
+    });
+    return { version: 1, revision, type: 'source-grant', grant };
   }
 
   private isStudioSourceGrantCurrent(grant: PendingStudioSourceGrant): boolean {
@@ -609,21 +582,16 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   private prepareLocalStudioSourceGrant(canonical: readonly vscode.Uri[], action: 'file' | 'folder', operationId: string, revision: number, owner: string, context?: LocalStudioGrantContext): StudioSessionsReply {
-    const grantId = randomUUID();
-    const displayName = canonical.length === 1 ? safeStudioSourceDisplayName(canonical[0]!) : String(canonical.length) + ' files selected';
-    const settingsTarget = this.configurationTarget(SOURCES_SETTING);
-    this.#pendingStudioSourceGrants.set(grantId, { owner, operationId, createdAt: Date.now(), displayName, settingsTarget, sourceKind: action, uris: canonical, providerId: 'generic',
-      ...(context === undefined ? {} : { context: { revision, scope: { ...context.scope } } }) });
-    this.pruneStudioSourceGrants();
-    return { version: 1, revision, type: 'source-grant', grant: { grantId, displayName, sourceKind: action, providerId: 'generic', settingsScope: settingsTarget === vscode.ConfigurationTarget.Workspace ? 'workspace' : 'user' } };
+    const { grant } = this.issueStudioSourceGrant({
+      owner, operationId, sourceKind: action, uris: canonical, providerId: 'generic',
+      ...(context === undefined ? {} : { context: { revision, scope: { ...context.scope } } }),
+    });
+    return { version: 1, revision, type: 'source-grant', grant };
   }
 
-  private pruneStudioSourceGrants(): void {
-    const now = Date.now();
-    for (const [grantId, grant] of this.#pendingStudioSourceGrants) if (now - grant.createdAt > 5 * 60_000) this.#pendingStudioSourceGrants.delete(grantId);
-    while (this.#pendingStudioSourceGrants.size > 32) this.#pendingStudioSourceGrants.delete(this.#pendingStudioSourceGrants.keys().next().value!);
-    for (const [id, intake] of this.#pendingStudioIntakes) if (now - intake.createdAt > 5 * 60_000) this.#pendingStudioIntakes.delete(id);
-    while (this.#pendingStudioIntakes.size > 32) this.#pendingStudioIntakes.delete(this.#pendingStudioIntakes.keys().next().value!);
+  private issueStudioSourceGrant(input: StudioSourceGrantInput) {
+    return issueStudioSourceGrant(input, this.#pendingStudioSourceGrants, this.#pendingStudioIntakes,
+      () => this.configurationTarget(SOURCES_SETTING));
   }
 
   private async runSourceAction(source: NavigatorSourceSummary, action: 'reveal' | 'terminal' | 'copy-path' | 'copy-relative', signal: AbortSignal, isCurrent: () => boolean): Promise<StudioPlatformActionOutcome> {
@@ -1595,11 +1563,6 @@ export class SessionNavigatorService implements vscode.Disposable {
 function sameSourceSettings(left: readonly AuthorizedSourceSetting[], right: readonly AuthorizedSourceSetting[]): boolean {
   const keys = (values: readonly AuthorizedSourceSetting[]) => values.map(sourceIdFor).sort();
   return JSON.stringify(keys(left)) === JSON.stringify(keys(right));
-}
-
-function safeStudioSourceDisplayName(uri: vscode.Uri): string {
-  const value = basename(uri.fsPath).replace(/[\u0000-\u001f\u007f]/gu, '').trim();
-  return (value || 'Local source').slice(0, 200);
 }
 
 function sameSessionScope(left: StudioSessionScope, right: StudioSessionScope): boolean {

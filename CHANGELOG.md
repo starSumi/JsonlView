@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Use one Host path to issue pending Sessions source grants.
 - Isolate bounded field-sorted pagination in the read engine.
 - Share the startup lifecycle for native and attached readers, including the
   READY handshake, visibility resume, and startup status receipts.
