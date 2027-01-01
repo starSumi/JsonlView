@@ -22,7 +22,7 @@ export function StudioReaderDiagnostics({ phase, error, status, onDiagnose }: St
   </>;
 }
 
-export function StudioReaderSourceFeedback({ invalidationReason, error, summaryAvailable, status, onDiagnose, onDismiss, onReload, reloadBusy }: {
+export function StudioReaderSourceFeedback({ invalidationReason, error, summaryAvailable, status, onDiagnose, onDismiss, onReload, onRetryRows, reloadBusy }: {
   invalidationReason: WorkspaceState['invalidationReason'];
   error: WorkspaceError | undefined;
   summaryAvailable: boolean;
@@ -30,6 +30,7 @@ export function StudioReaderSourceFeedback({ invalidationReason, error, summaryA
   onDiagnose: StudioReaderDiagnosticsProps['onDiagnose'];
   onDismiss(): void;
   onReload(): void;
+  onRetryRows?: (() => void) | undefined;
   reloadBusy: boolean;
 }): React.JSX.Element {
   const sourceInvalidated = invalidationReason !== undefined && invalidationReason !== 'append';
@@ -47,6 +48,7 @@ export function StudioReaderSourceFeedback({ invalidationReason, error, summaryA
         <CircleAlert size={15} aria-hidden />
         <span><strong>{error.code}</strong> {error.message}</span>
         {!sourceInvalidated && summaryAvailable && (error.code === 'SNAPSHOT_MISMATCH' || error.code === 'SNAPSHOT_RELOAD_FAILED') ? reload : null}
+        {onRetryRows ? <button type="button" className="error-action" onClick={onRetryRows}>Retry page</button> : null}
         <button type="button" className="error-action" onClick={() => { void onDiagnose(error, 'explain'); }}>Explain with VS Code Chat</button>
         <button type="button" className="error-action" onClick={() => { void onDiagnose(error, 'copy'); }}>Copy context</button>
         <details className="diagnostic-context-fallback">

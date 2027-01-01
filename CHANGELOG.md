@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- Keep the current page readable if loading newly selected columns fails. Retry
+  the page from the error banner.
+
 - When ACP diagnostic sends overlap, wait for the old session to close before
   starting the latest confirmed send. Cancel pending sends when the extension stops.
 - Use the same v1 query wire validation in the extension and standalone MCP server.

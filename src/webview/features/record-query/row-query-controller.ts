@@ -82,7 +82,12 @@ export class RowQueryController {
   #pageInputRequestId: string | undefined;
   #viewport: QueryViewport | undefined;
   #retainedViewport: QueryViewport | undefined;
-  #pendingViewport: (PendingViewportIntent & { readonly followsTail?: boolean; readonly preservesAnchor?: boolean }) | undefined;
+  #pendingViewport: (PendingViewportIntent & {
+    readonly followsTail?: boolean;
+    readonly preservesAnchor?: boolean;
+    readonly columns?: readonly ColumnSpec[];
+    readonly filterColumns?: readonly ColumnSpec[];
+  }) | undefined;
   #rebuildViewport: RebuildViewportIntent | undefined;
   #restoreViewport: RestoreViewportIntent | undefined;
   #navigation: PageNavigation | undefined;
@@ -284,7 +289,12 @@ export class RowQueryController {
   public retryOptionsFor(requestId: string): RowsRequestOptions | undefined {
     const pending = this.#pendingViewport;
     if (pending?.requestId !== requestId) return undefined;
-    return { ...copyOptions(pending.options), query: pending.query };
+    return {
+      ...copyOptions(pending.options),
+      query: pending.query,
+      ...(pending.columns === undefined ? {} : { columns: pending.columns }),
+      ...(pending.filterColumns === undefined ? {} : { filterColumns: pending.filterColumns }),
+    };
   }
 
   /** Stage a validated explicit draft without sending, cancelling, or changing results. */
@@ -375,6 +385,8 @@ export class RowQueryController {
       restoreAfterRebuild: metadata.restoreAfterRebuild === true,
       followsTail: metadata.followsTail === true,
       preservesAnchor: metadata.restoreAfterRebuild === true || metadata.preserveOnRebuild === true,
+      ...(columns === undefined ? {} : { columns }),
+      filterColumns,
       options: pendingOptions,
     };
     this.#ports.dispatch({ type: 'REQUEST_SENT', request });

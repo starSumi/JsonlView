@@ -3642,6 +3642,7 @@ describe('App column presentation and projection boundary', () => {
     const retry = buttonWithin(newerFailedStatusChildren, 'Retry');
     expect(retry).toBeDefined();
     retry?.props.onClick?.();
+    retry?.props.onClick?.();
     commit();
     const retriedPage = last('GET_ROWS');
     expect(retriedPage.payload.projection).toEqual({ conversation: false, dataset: true });
@@ -3880,6 +3881,40 @@ describe('App column presentation and projection boundary', () => {
     expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
     expect(props(RecordPager).pageInput).toBe('2');
     expect(props(RecordTable).loading).toBe(false);
+  });
+
+  it('keeps the current page readable after a missing-column supplement fails', () => {
+    boot();
+    props(ColumnChooser).onVisibilityChange(prompt, false);
+    commit();
+    props(RecordPager).onNext();
+    commit();
+    const next = last('GET_ROWS');
+    props(ColumnChooser).onVisibilityChange(prompt, true);
+    commit();
+    deliver('ROWS', page([status], 20), next);
+    const supplement = last('GET_ROWS');
+    expect(supplement.requestId).not.toBe(next.requestId);
+    expect(supplement.payload.columns?.map((column) => column.id)).toEqual([status.id, prompt.id]);
+    const count = rowRequests().length;
+
+    deliver('ERROR', { code: 'REQUEST_FAILED', message: 'Synthetic column supplement failure', recoverable: true }, supplement);
+    commit();
+    expect(rowRequests()).toHaveLength(count);
+    expect(visibleValues()).toEqual(['21', '$.status 20']);
+    expect(props(RecordPager).pageInput).toBe('2');
+    expect(props(RecordTable).loading).toBe(false);
+
+    const feedback = props(StudioReaderSourceFeedback);
+    const retry = buttonWithin(StudioReaderSourceFeedback(feedback), 'Retry page');
+    expect(retry).toBeDefined();
+    retry?.props.onClick?.();
+    commit();
+    expect(rowRequests()).toHaveLength(count + 1);
+    const retried = last('GET_ROWS');
+    expect(retried.payload).toEqual(supplement.payload);
+    deliver('ROWS', page([status, prompt], 20), retried);
+    expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
   });
 
   it('refreshes a missing field and preserves the active query and viewport', () => {
