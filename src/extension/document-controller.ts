@@ -35,6 +35,7 @@ import {
 import { createProtocolEnvelope, readProtocolIdentity } from '@shared/transport';
 import { isNavigatorBridgeResult } from '@shared/protocol/navigator-bridge';
 import { validateWebviewRequest } from './message-validation';
+import { DocumentRequestAdmission } from './document-request-admission';
 import { documentRequestIdentityError } from './document-request-gate';
 import { SessionsChangeDelivery } from './sessions-change-delivery';
 import { RequestRegistry } from './request-registry';
@@ -147,6 +148,7 @@ export class DocumentController {
   private readonly channel: MessageChannel;
   private readonly hooks: DocumentControllerHooks;
   private readonly requests = new RequestRegistry();
+  private readonly admission = new DocumentRequestAdmission(this.requests);
   private readonly queryExecution: QueryExecutionPort;
   private readonly loadProblemPage: LoadProblemPage;
   private readonly lineage: DocumentLineageAuthority;
@@ -158,13 +160,6 @@ export class DocumentController {
   private firstRowsRequested = false;
   private firstRowsPosted = false;
   private queryRequestSequence = 0;
-  /** Bounded per-view replay protection. Never evict an accepted action ID. */
-  private readonly studioRequestIds = new Set<string>();
-  private readonly materialRequestIds = new Set<string>();
-  private readonly sessionsRequestIds = new Set<string>();
-  private readonly mcpRequestIds = new Set<string>();
-  private readonly operationsRequestIds = new Set<string>();
-  private readonly waterfallRequestIds = new Set<string>();
   private readonly unsubscribeWaterfall: (() => void) | undefined;
   private pendingReveal: { result: Omit<RevealResult, 'outcome'>; sourceId: string; guard?: () => boolean;
     resolve: (result: RevealResult) => void; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -303,13 +298,12 @@ export class DocumentController {
     try {
       switch (request.type) {
         case 'SET_WATERFALL_PREFERENCE': {
-          if (request.epoch !== acceptedIdentity.epoch || this.waterfallRequestIds.has(request.requestId)
-            || this.waterfallRequestIds.size >= 4096) {
+          signal = request.epoch === acceptedIdentity.epoch
+            ? this.admission.start('waterfall', request.requestId, 'waterfall-preference') : undefined;
+          if (signal === undefined) {
             await this.postError(request, acceptedIdentity, 'WATERFALL_PREFERENCE_REFUSED', 'This view preference cannot be saved.', true);
             return;
           }
-          signal = this.requests.startLatest('waterfall-preference', request.requestId);
-          this.waterfallRequestIds.add(request.requestId);
           const result = await this.hooks.waterfallPreference?.set(request.payload)
             ?? { preference: request.payload, revision: 0, persistence: 'failed' as const };
           if (!signal.aborted) await this.postIfCurrent(request, acceptedIdentity, 'WATERFALL_PREFERENCE', result);
@@ -320,12 +314,11 @@ export class DocumentController {
             await this.postError(request, acceptedIdentity, 'STALE_EPOCH', 'Configuration requires the current editor lifecycle.', true);
             return;
           }
-          if (this.operationsRequestIds.has(request.requestId) || this.operationsRequestIds.size >= 4096) {
+          signal = this.admission.start('operations', request.requestId, 'operations');
+          if (signal === undefined) {
             await this.postError(request, acceptedIdentity, 'OPERATIONS_ADMISSION_REFUSED', 'This configuration request cannot be admitted.', true);
             return;
           }
-          signal = this.requests.startLatest('operations', request.requestId);
-          this.operationsRequestIds.add(request.requestId);
           const operationsSignal = signal;
           const current = (): boolean => !this.disposed && !operationsSignal.aborted && this.isCurrentIdentity(acceptedIdentity);
           const result = await readCurrentOperationsConfiguration({
@@ -342,12 +335,11 @@ export class DocumentController {
             await this.postError(request, acceptedIdentity, 'STALE_EPOCH', 'MCP actions require the current editor lifecycle.', true);
             return;
           }
-          if (this.mcpRequestIds.has(request.requestId) || this.mcpRequestIds.size >= 4096) {
+          signal = this.admission.start('mcp', request.requestId, studioMcpIsObservation(request.payload) ? 'mcp-observation' : 'mcp-action');
+          if (signal === undefined) {
             await this.postError(request, acceptedIdentity, 'MCP_ADMISSION_REFUSED', 'This MCP request cannot be admitted.', true);
             return;
           }
-          signal = this.requests.startLatest(studioMcpIsObservation(request.payload) ? 'mcp-observation' : 'mcp-action', request.requestId);
-          this.mcpRequestIds.add(request.requestId);
           const mcpSignal = signal;
           const current = (): boolean => !this.disposed && !mcpSignal.aborted && this.isCurrentIdentity(acceptedIdentity);
           const reply = await this.hooks.onStudioMcpRequest?.(request.payload, mcpSignal, current);
@@ -364,16 +356,15 @@ export class DocumentController {
             await this.postError(request, acceptedIdentity, 'STALE_EPOCH', 'Sessions actions require the current source lifecycle.', true);
             return;
           }
-          if (this.sessionsRequestIds.has(request.requestId) || this.sessionsRequestIds.size >= 4096) {
-            await this.postError(request, acceptedIdentity, 'SESSIONS_ADMISSION_REFUSED', 'This Sessions request cannot be admitted.', true);
-            return;
-          }
           const lane = request.payload.type === 'list' ? 'sessions' : request.payload.type === 'attention' ? 'sessions-attention' : 'sessions-action';
           // Independent collection/destination/preview readers can share a wire shape.
           // Their UI owners cancel replacements explicitly; they must not retire siblings or dialogs.
           const projectionRead = request.payload.type === 'collections-list' || request.payload.type === 'previews-list';
-          signal = projectionRead ? this.requests.start(request.requestId) : this.requests.startLatest(lane, request.requestId);
-          this.sessionsRequestIds.add(request.requestId);
+          signal = this.admission.start('sessions', request.requestId, projectionRead ? undefined : lane);
+          if (signal === undefined) {
+            await this.postError(request, acceptedIdentity, 'SESSIONS_ADMISSION_REFUSED', 'This Sessions request cannot be admitted.', true);
+            return;
+          }
           const sessionSignal = signal;
           const current = (): boolean => !this.disposed && !sessionSignal.aborted && this.isCurrentIdentity(acceptedIdentity);
           const activationRevision = request.payload.type === 'open' ? this.hooks.getSessionsOpenActivationRevision?.() : undefined;
@@ -407,12 +398,11 @@ export class DocumentController {
             await this.postError(request, acceptedIdentity, 'STALE_EPOCH', 'Studio actions require the current source lifecycle.', true);
             return;
           }
-          if (this.studioRequestIds.has(request.requestId) || this.studioRequestIds.size >= 1024) {
+          signal = this.admission.start('studio', request.requestId, 'studio');
+          if (signal === undefined) {
             await this.postError(request, acceptedIdentity, 'STUDIO_ADMISSION_REFUSED', 'This Studio action cannot be admitted in the current view.', true);
             return;
           }
-          signal = this.requests.startLatest('studio', request.requestId);
-          this.studioRequestIds.add(request.requestId);
           const studioSignal = signal;
           const isCurrent = (): boolean => !this.disposed && !studioSignal.aborted && this.isCurrentIdentity(acceptedIdentity);
           if (!isCurrent()) return;
@@ -438,13 +428,13 @@ export class DocumentController {
             await this.postError(request, acceptedIdentity, 'STALE_EPOCH', 'Material actions require the current source lifecycle.', true);
             return;
           }
-          if (this.materialRequestIds.has(request.requestId) || this.materialRequestIds.size >= 1024) {
+          const lane = request.type === 'MATERIAL_LIST' ? 'materials-list'
+            : request.type === 'MATERIAL_ACK' ? 'materials-ack' : 'materials-action';
+          signal = this.admission.start('material', request.requestId, lane);
+          if (signal === undefined) {
             await this.postError(request, acceptedIdentity, 'MATERIAL_ADMISSION_REFUSED', 'This material action cannot be admitted in the current view.', true);
             return;
           }
-          signal = this.requests.startLatest(request.type === 'MATERIAL_LIST' ? 'materials-list'
-            : request.type === 'MATERIAL_ACK' ? 'materials-ack' : 'materials-action', request.requestId);
-          this.materialRequestIds.add(request.requestId);
           const materialSignal = signal;
           const materialIsCurrent = (): boolean => !this.disposed && !materialSignal.aborted && this.isCurrentIdentity(acceptedIdentity);
           if (!materialIsCurrent()) return;

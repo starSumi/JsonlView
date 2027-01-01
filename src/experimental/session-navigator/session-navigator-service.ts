@@ -2,7 +2,8 @@ import { basename, resolve } from 'node:path';
 import { lstat, realpath } from 'node:fs/promises';
 import { createHash, randomUUID } from 'node:crypto';
 import * as vscode from 'vscode';
-import { CatalogStore, type CatalogAppendGuard } from './catalog-store';
+import { CatalogStore } from './catalog-store';
+import { loadCatalogContinuation } from './catalog-continuation';
 import { catalogSourceKind, CollectionsError, type CatalogEntity, type CatalogSourceInput, type CollectionReferenceIdentity, type SessionCatalogPort } from '@application/index';
 import { CollectionsMetadataService } from './collections-metadata-service';
 import { createSessionNavigatorProvider } from './provider-factory';
@@ -16,7 +17,6 @@ import { isStudioResourceOpenPresentation, type StudioNavigationPresentation, ty
 import { SourceControllerRegistry } from './source-controller-registry';
 import { getSessionCatalogStrategy } from './session-catalog-strategy';
 import { isContainedFile, isRegularFile } from './session-location';
-import { isSessionSourceChangedError } from './provider-errors';
 import { rejectSourceAccess, SourcePreviewService, validateLocalSourceUri } from './source-intake';
 import { type SessionPreview, SessionPreviews } from './session-previews';
 import { DEFAULT_SESSION_NAVIGATOR_BUDGET, type AuthorizedSourceSetting, type CatalogPageCommit, type CatalogPageLoadResult, type OnCatalogPageCommitted, type NavigatorEntity, type NavigatorSourceSummary, type SessionNavigatorProvider, type SessionNavigatorSortKey } from './types';
@@ -963,67 +963,45 @@ export class SessionNavigatorService implements vscode.Disposable {
   }
 
   private async runLoadMorePage(store: SessionCatalogPort, setting: AuthorizedSourceSetting, sourceId: string, generation: string, fingerprint: string, cursor: string, epoch: number, controller: AbortController, owner: object): Promise<CatalogPageLoadResult> {
-    if (!this.canCommitPage(store, sourceId, generation, fingerprint, cursor, epoch, controller.signal)) return { kind: controller.signal.aborted ? 'cancelled' : 'stale' };
-    this.#sourceStatus.set(sourceId, { phase: 'loading', owner });
-    const sourceChanged = (): CatalogPageLoadResult => {
-      if (store.invalidateContinuationIfCurrent(sourceId, { generation, cursor, fingerprint })) {
-        store.markUpdateAvailable(sourceId, true);
-        if (this.#sourceStatus.get(sourceId)?.owner === owner) this.#sourceStatus.delete(sourceId);
-        this.#changed.fire({ reason: 'catalog-refresh' });
+    const isSourceCurrent = () => this.isPageSourceCurrent(sourceId, epoch);
+    const result = await loadCatalogContinuation(store, {
+      sourceId, generation, fingerprint, cursor, signal: controller.signal, isSourceCurrent,
+    }, () => {
+      this.#sourceStatus.set(sourceId, { phase: 'loading', owner });
+      return this.providerFor(setting);
+    });
+    if (result.kind === 'source-changed') {
+      if (this.#sourceStatus.get(sourceId)?.owner === owner) this.#sourceStatus.delete(sourceId);
+      this.#changed.fire({ reason: 'catalog-refresh' });
+    } else if (result.kind === 'failed') {
+      if (this.#sourceStatus.get(sourceId)?.owner === owner) {
+        const error = result.error;
+        this.#sourceStatus.set(sourceId, { phase: 'error', detail: error instanceof Error ? error.message : String(error), owner });
       }
-      return { kind: 'source-changed' };
-    };
-    try {
-      const provider = this.providerFor(setting);
-      const page = provider.scanPage === undefined ? await provider.scan(controller.signal, DEFAULT_SESSION_NAVIGATOR_BUDGET) : await provider.scanPage(controller.signal, DEFAULT_SESSION_NAVIGATOR_BUDGET, cursor);
-      if (!this.canCommitPage(store, sourceId, generation, fingerprint, cursor, epoch, controller.signal)) return { kind: controller.signal.aborted ? 'cancelled' : 'stale' };
-      if (page.fingerprint !== fingerprint) return sourceChanged();
-      const returnedCursor = page.nextCursor ?? page.snapshot.nextCursor;
-      const nextCursor = returnedCursor === cursor ? undefined : returnedCursor;
-      const { nextCursor: _pageCursor, ...pageSnapshot } = page.snapshot;
-      const snapshot = {
-        ...pageSnapshot,
-        truncated: nextCursor !== undefined,
-        ...(nextCursor === undefined ? {} : { nextCursor }),
-      };
-      const guard: CatalogAppendGuard = {
-        expectedGeneration: generation,
-        expectedCursor: cursor,
-        expectedFingerprint: fingerprint,
-        signal: controller.signal,
-      };
-      const committed = store.appendSnapshot(sourceId, snapshot, page.fingerprint, guard);
-      const receipt: CatalogPageCommit = {
-        flightOwner: owner, sourceId, sourceEpoch: epoch, fromGeneration: generation, toGeneration: committed.sourceGeneration,
-        expectedCursor: cursor, nextCursor: committed.nextCursor ?? null, fingerprint,
-        isCurrent: () => {
-          if (this.#disposed || !this.isEnabled() || controller.signal.aborted || this.sourceEpoch(sourceId) !== epoch
-            || !this.settings().some(candidate => sourceIdFor(candidate) === sourceId)) return false;
-          const current = store.getSourcePageState(sourceId);
-          return current?.generation === committed.sourceGeneration && current.fingerprint === fingerprint
-            && (current.nextCursor ?? null) === (committed.nextCursor ?? null)
-            && store.listSources().some(candidate => candidate.sourceId === sourceId && !candidate.updateAvailable);
-        },
-      };
-      return { kind: 'committed', receipt };
-    } catch (error) {
-      if (controller.signal.aborted || this.#disposed) return { kind: 'cancelled' };
-      if (!this.canCommitPage(store, sourceId, generation, fingerprint, cursor, epoch, controller.signal)) return { kind: 'stale' };
-      if (isSessionSourceChangedError(error)) return sourceChanged();
-      if (this.#sourceStatus.get(sourceId)?.owner === owner) this.#sourceStatus.set(sourceId, { phase: 'error', detail: error instanceof Error ? error.message : String(error), owner });
-      return { kind: 'failed' };
     }
+    if (result.kind !== 'committed') return { kind: result.kind };
+    const committed = result.snapshot;
+    const receipt: CatalogPageCommit = {
+      flightOwner: owner, sourceId, sourceEpoch: epoch, fromGeneration: generation, toGeneration: committed.sourceGeneration,
+      expectedCursor: cursor, nextCursor: committed.nextCursor ?? null, fingerprint,
+      isCurrent: () => {
+        if (controller.signal.aborted || !isSourceCurrent()) return false;
+        const current = store.getSourcePageState(sourceId);
+        return current?.generation === committed.sourceGeneration && current.fingerprint === fingerprint
+          && (current.nextCursor ?? null) === (committed.nextCursor ?? null)
+          && store.listSources().some(candidate => candidate.sourceId === sourceId && !candidate.updateAvailable);
+      },
+    };
+    return { kind: 'committed', receipt };
   }
 
   private sourceEpoch(sourceId: string): number {
     return this.#sourceEpochs.get(sourceId) ?? 0;
   }
 
-  private canCommitPage(store: SessionCatalogPort, sourceId: string, generation: string, fingerprint: string, cursor: string, epoch: number, signal: AbortSignal): boolean {
-    if (signal.aborted || this.#disposed || !this.isEnabled() || this.sourceEpoch(sourceId) !== epoch) return false;
-    if (!this.settings().some((setting) => sourceIdFor(setting) === sourceId)) return false;
-    const state = store.getSourcePageState(sourceId);
-    return state?.generation === generation && state.nextCursor === cursor && state.fingerprint === fingerprint;
+  private isPageSourceCurrent(sourceId: string, epoch: number): boolean {
+    return !this.#disposed && this.sourceEpoch(sourceId) === epoch
+      && this.settings().some(setting => sourceIdFor(setting) === sourceId);
   }
 
   private invalidateSource(sourceId: string): void {
@@ -1084,6 +1062,7 @@ export class SessionNavigatorService implements vscode.Disposable {
       const scanOrder = [...scanSettings].sort((left, right) => getSessionCatalogStrategy(left.provider).refreshPriority - getSessionCatalogStrategy(right.provider).refreshPriority);
       await forEachBounded(scanOrder, SOURCE_SCAN_CONCURRENCY, async (setting) => {
         const sourceId = sourceIdFor(setting);
+        const epoch = this.sourceEpoch(sourceId);
         if (signal.aborted || this.#disposed || !this.isEnabled()) {
           outcomes.set(sourceId, 'cancelled');
           return;
@@ -1141,63 +1120,39 @@ export class SessionNavigatorService implements vscode.Disposable {
             }
           }
           this.#transientEmptyScans.delete(sourceId);
+          const nextCursor = scan.nextCursor ?? scan.snapshot.nextCursor;
           const snapshot = {
             ...scan.snapshot,
+            truncated: scan.snapshot.truncated || nextCursor !== undefined,
+            ...(nextCursor === undefined ? {} : { nextCursor }),
             entities: scan.snapshot.entities.map((entity) => ({ ...entity, sourceId })),
             relations: scan.snapshot.relations.map((relation) => ({ ...relation, sourceId })),
           };
           const expectedPageState = store.getSourcePageState(sourceId);
-          const committed = store.replaceSnapshot(sourceId, { ...snapshot, ...(scan.nextCursor === undefined ? {} : { nextCursor: scan.nextCursor }) }, scan.fingerprint, expectedPageState === undefined ? undefined : {
+          const committed = store.replaceSnapshot(sourceId, snapshot, scan.fingerprint, expectedPageState === undefined ? undefined : {
             expectedGeneration: expectedPageState.generation,
             ...(expectedPageState.nextCursor === undefined ? {} : { expectedCursor: expectedPageState.nextCursor }),
             ...(expectedPageState.fingerprint === undefined ? {} : { expectedFingerprint: expectedPageState.fingerprint }),
             signal,
           });
           if (provider.scanPage !== undefined && strategy.initialLoad.maximumPages > 1) {
-            let continuation = scan.nextCursor ?? scan.snapshot.nextCursor;
-            let pages = 1;
-            let generation = committed.sourceGeneration;
-            let currentFingerprint = scan.fingerprint;
-            while (continuation !== undefined && pages < strategy.initialLoad.maximumPages) {
-              let page: Awaited<ReturnType<NonNullable<SessionNavigatorProvider['scanPage']>>>;
-              try { page = await provider.scanPage(signal, DEFAULT_SESSION_NAVIGATOR_BUDGET, continuation); }
-              catch (error) {
-                if (signal.aborted || this.#disposed || !this.isEnabled()) {
-                  outcomes.set(sourceId, 'cancelled');
-                  return;
-                }
-                if (isSessionSourceChangedError(error)) {
-                  if (store.invalidateContinuationIfCurrent(sourceId, { generation, cursor: continuation, fingerprint: currentFingerprint })) {
-                    store.markUpdateAvailable(sourceId, true);
-                  }
-                  this.#changed.fire({ reason: 'catalog-refresh' });
-                  break;
-                }
-                throw error;
-              }
-              if (signal.aborted || this.#disposed || !this.isEnabled()) {
+            let latest = committed;
+            const isSourceCurrent = () => this.isPageSourceCurrent(sourceId, epoch);
+            for (let pages = 1; latest.nextCursor !== undefined && pages < strategy.initialLoad.maximumPages; pages += 1) {
+              const result = await loadCatalogContinuation(store, {
+                sourceId, generation: latest.sourceGeneration, fingerprint: scan.fingerprint,
+                cursor: latest.nextCursor, signal, isSourceCurrent,
+              }, () => provider);
+              if (signal.aborted || !isSourceCurrent() || result.kind === 'cancelled' || result.kind === 'stale') {
                 outcomes.set(sourceId, 'cancelled');
                 return;
               }
-              if (!this.settings().some((current) => sourceIdFor(current) === sourceId)) {
-                outcomes.set(sourceId, 'cancelled');
-                return;
+              if (result.kind === 'failed') throw result.error;
+              if (result.kind === 'source-changed') {
+                this.#changed.fire({ reason: 'catalog-refresh' });
+                break;
               }
-              const pageSnapshot = {
-                ...page.snapshot,
-                entities: page.snapshot.entities.map((entity) => ({ ...entity, sourceId })),
-                relations: page.snapshot.relations.map((relation) => ({ ...relation, sourceId })),
-              };
-              const appended = store.appendSnapshot(sourceId, { ...pageSnapshot, ...(page.nextCursor === undefined ? {} : { nextCursor: page.nextCursor }) }, page.fingerprint, {
-                expectedGeneration: generation,
-                expectedCursor: continuation,
-                expectedFingerprint: currentFingerprint,
-                signal,
-              });
-              generation = appended.sourceGeneration;
-              currentFingerprint = page.fingerprint;
-              continuation = page.nextCursor ?? page.snapshot.nextCursor;
-              pages += 1;
+              if (result.kind === 'committed') latest = result.snapshot;
             }
           }
           this.#sourceStatus.delete(sourceId);

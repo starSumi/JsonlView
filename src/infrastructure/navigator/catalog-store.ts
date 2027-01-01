@@ -500,7 +500,8 @@ export class CatalogStore implements SessionCatalogPort {
   public invalidateContinuationIfCurrent(sourceId: string, expected: CatalogContinuationExpectation): boolean {
     const generation = generationNumber(expected.generation);
     if (generation === undefined) return false;
-    const result = this.#db.prepare('UPDATE sources SET next_cursor = NULL WHERE source_id = ? AND generation = ? AND next_cursor = ? AND fingerprint = ?')
+    const result = this.#db.prepare(`UPDATE sources SET next_cursor = NULL, update_available = 1
+      WHERE source_id = ? AND generation = ? AND next_cursor = ? AND fingerprint = ?`)
       .run(sourceId, generation, expected.cursor, expected.fingerprint);
     return Number(result.changes) === 1;
   }
