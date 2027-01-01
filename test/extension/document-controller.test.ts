@@ -788,6 +788,49 @@ describe('GET_ROWS local operation observations', () => {
     expect(second.events[0]?.attributes.request_seq).toBe(1);
   });
 
+  it('retires the request before its terminal observer can reuse the same ID', async () => {
+    const events: ObservabilityEvent[] = [];
+    const messages: ExtensionMessage[] = [];
+    const query = request('GET_ROWS', { limit: 10 }, 'reused-query');
+    let replay: Promise<void> | undefined;
+    const controller = new DocumentController(fakeSession(), {
+      postMessage: async (message) => { messages.push(message); return true; },
+    }, {
+      onQueryOperation: (event) => {
+        events.push(event);
+        if (event.name === 'jsonlview.query.settled' && event.attributes.request_seq === 1) {
+          replay = controller.handleMessage(query);
+        }
+      },
+    });
+
+    await controller.handleMessage(query);
+    expect(replay).toBeDefined();
+    await replay;
+
+    expect(events.map((event) => [event.name, event.attributes.request_seq])).toEqual([
+      ['jsonlview.query.started', 1], ['jsonlview.query.settled', 1],
+      ['jsonlview.query.started', 2], ['jsonlview.query.settled', 2],
+    ]);
+    expect(messages.map((message) => message.type)).toEqual(['ROWS', 'ROWS']);
+  });
+
+  it('reads and posts rows without requesting execution timings when observation is disabled', async () => {
+    const session = fakeSession();
+    const getRows = vi.fn(session.getRows);
+    session.getRows = getRows;
+    const messages: ExtensionMessage[] = [];
+    const controller = new DocumentController(session, {
+      postMessage: async (message) => { messages.push(message); return true; },
+    });
+
+    await controller.handleMessage(request('GET_ROWS', { limit: 10 }));
+
+    expect(getRows).toHaveBeenCalledTimes(1);
+    expect(getRows.mock.calls[0]?.[0]).not.toHaveProperty('onTiming');
+    expect(messages.map((message) => message.type)).toEqual(['ROWS']);
+  });
+
   it.each([false, true])('carries internal timings with read diagnostics=%s only to the local terminal event', async (withReads) => {
     const f = fixture();
     const page = await f.session.getRows({ limit: 10 }, new AbortController().signal);

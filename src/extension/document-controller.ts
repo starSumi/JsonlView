@@ -47,8 +47,8 @@ import type { DocumentGraphController } from './document-graph';
 import { summaryIdentityMatches } from './summary-identity';
 import { classifyErrorMetadata } from './observability/error-metadata';
 import { JsonlEngineError } from '../engine/errors';
-import { createObservabilityEvent, type ObservabilityEvent, type ObservabilityScalar,
-  type QueryOperationOutcome, type QueryOperationDelivery, type QueryStaleReason } from './observability/observability-contract';
+import type { QueryStaleReason } from './observability/observability-contract';
+import { QueryObservations, type QueryObservation, type QueryObservationHooks } from './observability/query-observations';
 
 type ExtensionMessageByType = {
   [TType in ExtensionMessage['type']]: Extract<ExtensionMessage, { type: TType }>;
@@ -59,19 +59,6 @@ type RequestAddress = Pick<WebviewRequest, 'requestId'>;
 type AcceptedRequestIdentity = Readonly<Pick<SnapshotIdentity, 'documentId' | 'generation' | 'epoch'>>;
 function sameRawExportProfile(left: DocumentSummary, right: DocumentSummary): boolean {
   return left.profileId === right.profileId && left.profileVersion === right.profileVersion && left.profileEpoch === right.profileEpoch;
-}
-
-interface QueryObservation {
-  readonly sequence: number;
-  readonly startedAt: number;
-  outcome: QueryOperationOutcome;
-  delivery: QueryOperationDelivery;
-  rows?: number;
-  staleReason?: QueryStaleReason;
-  errorName?: string;
-  errorCode?: string;
-  snapshotRecovery?: 'published' | 'not-published';
-  timing?: RecordPageExecutionTiming;
 }
 
 /** @deprecated Import IJsonlSessionPort from application ports for new code. */
@@ -87,7 +74,7 @@ export interface MessageChannel {
   postMessage(message: HostExtensionMessage): PromiseLike<boolean>;
 }
 
-export interface DocumentControllerHooks {
+export interface DocumentControllerHooks extends QueryObservationHooks {
   waterfallPreference?: WaterfallPreferencePort;
   graph?: DocumentGraphController;
   /** Host export authority only after successful, current, non-superseded delivery. */
@@ -106,8 +93,6 @@ export interface DocumentControllerHooks {
   onOpenedDelivery?: (delivered: boolean) => void;
   onFirstRowsRequest?: () => void;
   onFirstRowsResult?: (result: { status: 'posted' | 'rejected' | 'stale' | 'failed' | 'cancelled'; rows?: number; indexedRecords?: string }) => void;
-  /** Local metadata only; observer failures cannot change request behavior. */
-  onQueryOperation?: (event: ObservabilityEvent) => void;
   /**
    * Run the Host-owned Navigator bridge without changing the document. The
    * result is intentionally opaque at this layer; the shared protocol adapter
@@ -150,6 +135,7 @@ export class DocumentController {
   private readonly requests = new RequestRegistry();
   private readonly admission = new DocumentRequestAdmission(this.requests);
   private readonly queryExecution: QueryExecutionPort;
+  private readonly queryObservations: QueryObservations;
   private readonly loadProblemPage: LoadProblemPage;
   private readonly lineage: DocumentLineageAuthority;
   private lineageRequestId: string | undefined;
@@ -159,7 +145,6 @@ export class DocumentController {
   private rebuildRequestSequence = 0;
   private firstRowsRequested = false;
   private firstRowsPosted = false;
-  private queryRequestSequence = 0;
   private readonly unsubscribeWaterfall: (() => void) | undefined;
   private pendingReveal: { result: Omit<RevealResult, 'outcome'>; sourceId: string; guard?: () => boolean;
     resolve: (result: RevealResult) => void; timer: ReturnType<typeof setTimeout> } | undefined;
@@ -172,6 +157,7 @@ export class DocumentController {
     this.session = session;
     this.channel = channel;
     this.hooks = hooks;
+    this.queryObservations = new QueryObservations(hooks);
     this.sessionsChangeDelivery = new SessionsChangeDelivery(
       () => this.disposed,
       () => captureSnapshotIdentity(this.session.getSummary().snapshot),
@@ -521,7 +507,7 @@ export class DocumentController {
         case 'GET_ROWS': {
           signal = this.requests.startLatest('viewport', request.requestId);
           this.invalidateLineage();
-          queryObservation = this.beginQueryObservation();
+          queryObservation = this.queryObservations.begin();
           firstRowsRequest = !this.firstRowsPosted;
           if (firstRowsRequest) {
             if (!this.firstRowsRequested) {
@@ -719,7 +705,7 @@ export class DocumentController {
       await this.postError(request, acceptedIdentity, 'REQUEST_FAILED', message, true);
     } finally {
       if (signal !== undefined) this.requests.finish(request.requestId, signal);
-      if (queryObservation !== undefined) this.finishQueryObservation(queryObservation, signal);
+      if (queryObservation !== undefined) this.queryObservations.finish(queryObservation, signal);
     }
   }
 
@@ -871,56 +857,6 @@ export class DocumentController {
       queryObservation.staleReason = mismatch;
     }
     return mismatch === undefined;
-  }
-
-  private beginQueryObservation(): QueryObservation | undefined {
-    if (this.hooks.onQueryOperation === undefined || this.queryRequestSequence === Number.MAX_SAFE_INTEGER) return undefined;
-    const observation: QueryObservation = {
-      sequence: ++this.queryRequestSequence, startedAt: performance.now(), outcome: 'failed', delivery: 'skipped',
-    };
-    this.recordQueryObservation('jsonlview.query.started', { stage: 'get_rows', request_seq: observation.sequence });
-    return observation;
-  }
-
-  private finishQueryObservation(observation: QueryObservation, signal: AbortSignal | undefined): void {
-    this.recordQueryObservation('jsonlview.query.settled', {
-      stage: 'get_rows',
-      request_seq: observation.sequence,
-      outcome: observation.outcome,
-      delivery: observation.delivery,
-      abort_observed: signal?.aborted ?? false,
-      duration_ms: Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.round(performance.now() - observation.startedAt))),
-      ...(observation.rows === undefined ? {} : { rows: observation.rows }),
-      ...(observation.outcome === 'stale' ? { stale_reason: observation.staleReason! } : {}),
-      ...(observation.outcome === 'failed' ? { error_name: observation.errorName ?? 'UnknownError',
-        ...(observation.errorCode === undefined ? {} : { error_code: observation.errorCode }),
-        ...(observation.snapshotRecovery === undefined ? {} : { snapshot_recovery: observation.snapshotRecovery }) } : {}),
-      ...(observation.timing === undefined ? {} : {
-        queue_wait_ms: observation.timing.queueWaitMs,
-        engine_exec_ms: observation.timing.engineExecMs,
-        queue_blocked_by: observation.timing.queueBlockedBy,
-        index_work_ms: observation.timing.indexWorkMs,
-        read_wait_ms: observation.timing.readWaitMs,
-        ...(observation.timing.readCalls === undefined ? {} : { read_calls: observation.timing.readCalls }),
-        ...(observation.timing.readBytes === undefined ? {} : { read_bytes: observation.timing.readBytes }),
-        ...(observation.timing.readMaxWaitMs === undefined ? {} : { read_max_wait_ms: observation.timing.readMaxWaitMs }),
-        parse_ms: observation.timing.parseMs,
-        projection_ms: observation.timing.projectionMs,
-        snapshot_check_ms: observation.timing.snapshotCheckMs,
-      }),
-    });
-  }
-
-  private recordQueryObservation(
-    name: 'jsonlview.query.started' | 'jsonlview.query.settled',
-    attributes: Readonly<Record<string, ObservabilityScalar>>,
-  ): void {
-    try {
-      const event = createObservabilityEvent(name, attributes);
-      if (event !== undefined) this.hooks.onQueryOperation?.(event);
-    } catch {
-      // Logging is synchronous, bounded and best-effort; never affect a request.
-    }
   }
 
   private matchesAnalysisIntent(intent: AnalysisIntentV1): boolean {
