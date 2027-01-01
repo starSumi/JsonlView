@@ -168,6 +168,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   `reader-startup` owns READY retries, retained-reader resume, and startup
   receipts per mounted reader. The workspace protocol subscribes before READY
   and owns accepted source identity for incoming messages.
+  `reader-page-supplement` shares the projection check for automatic hydration
+  and failed rows, and retains the viewport retry before the query controller
+  consumes the reply. Readable append preserves that retry. Source replacement
+  and profile changes retire it.
   Operations uses the existing request registry and document identity for an
   explicit, cancellable safe-configuration read. Its six sections never read
   on entry or resume; hidden, retired and replaced readers clear settings.
@@ -926,8 +930,8 @@ invent scan progress or stronger Host cancellation guarantees.
 Field-filter and column-chooser glyph changes preserve their existing native
 disclosure, accessible names, field/type tree and selection behavior.
 WorkspaceSurface extracts only the existing workspace body JSX and typed render
-inputs. App retains reducer/state, IPC client/listener, query controller,
-hydration/projection effects, viewport ownership and transaction callbacks.
+inputs. App composes reducer/state, the protocol subscription, the query
+controller, page hydration effects, viewport ownership and transaction callbacks.
 The record Inspector is non-modal at every width; narrow overlay geometry
 does not add a backdrop, background inertness, a focus trap or opening autofocus.
 DetailDrawer opts into the shared focus hook's non-modal close return, scoped

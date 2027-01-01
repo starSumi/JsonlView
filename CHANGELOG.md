@@ -7,6 +7,7 @@
   READY handshake, visibility resume, and startup status receipts.
 - Keep the current page readable if loading newly selected columns fails. Retry
   the page from the table.
+- Share page projection checks between automatic hydration and retry handling.
 
 - When ACP diagnostic sends overlap, wait for the old session to close before
   starting the latest confirmed send. Cancel pending sends when the extension stops.

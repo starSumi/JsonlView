@@ -3915,7 +3915,7 @@ describe('App column presentation and projection boundary', () => {
     expect(props(RecordTable).loading).toBe(false);
   });
 
-  it.each(['unchanged', 'appended', 'replaced', 'profile changed', 'profile failed'] as const)('handles a failed column supplement (%s)', (transition) => {
+  it.each(['unchanged', 'appended', 'replaced', 'profile changed', 'profile failed', 'retry failed'] as const)('handles a failed column supplement (%s)', (transition) => {
     boot();
     props(ColumnChooser).onVisibilityChange(prompt, false);
     commit();
@@ -3982,8 +3982,21 @@ describe('App column presentation and projection boundary', () => {
     currentRetry?.props.onClick?.();
     commit();
     expect(rowRequests()).toHaveLength(count + 1);
-    const retried = last('GET_ROWS');
+    let retried = last('GET_ROWS');
     expect(retried.payload).toEqual(supplement.payload);
+    if (transition === 'retry failed') {
+      deliver('ERROR', { code: 'REQUEST_FAILED', message: 'Synthetic repeated column supplement failure', recoverable: true }, retried);
+      currentRetry?.props.onClick?.();
+      commit();
+      expect(rowRequests()).toHaveLength(count + 1);
+      const latestRetry = buttonWithin(elementByClassName('record-page-retry'), 'Retry page');
+      expect(latestRetry).toBeDefined();
+      latestRetry?.props.onClick?.();
+      commit();
+      expect(rowRequests()).toHaveLength(count + 2);
+      retried = last('GET_ROWS');
+      expect(retried.payload).toEqual(supplement.payload);
+    }
     deliver('ROWS', page([status, prompt], 20), retried);
     expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
     expect(elementByClassName('record-page-retry')).toBeUndefined();
