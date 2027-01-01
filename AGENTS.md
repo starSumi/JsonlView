@@ -211,6 +211,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   of the document snapshot. Reject stale messages and mark a session current
   only after its matching authorized physical reveal. A pending target cannot
   replace the last confirmed marker merely by being requested or attached.
+  `use-studio-reader-attachment.ts` owns these Webview transitions for both
+  shells. Update the address synchronously to retire captured actions, and
+  preserve physical confirmation when the catalog only clears its current row.
   Keep Session info's exact inspection intent separate from that marker;
   resolve metadata only from the current accepted authorized catalog
   projection, with unavailable targets and intent/reader ownership governed by

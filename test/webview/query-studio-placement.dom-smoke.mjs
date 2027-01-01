@@ -25,6 +25,7 @@ const manifestPaths = ['src/webview/App.tsx', 'src/webview/features/app-shell/Ap
   'src/webview/features/app-shell/AppWorkspaceHeader.tsx', 'src/webview/features/app-shell/StudioWorkspacePanels.tsx',
   'src/webview/features/app-shell/use-detail-selection.ts', 'src/webview/features/app-shell/use-embedded-studio.tsx',
   'src/webview/features/app-shell/use-studio-mcp.tsx', 'src/webview/features/app-shell/use-studio-reader-tools.tsx',
+  'src/webview/features/app-shell/use-studio-reader-attachment.ts',
   'src/webview/features/studio-reader/StudioReader.tsx', 'src/webview/features/studio-reader/StudioReaderToolsSurface.tsx',
   'src/webview/features/studio-reader/presentation.ts', 'src/webview/widgets/detail-drawer/use-detail-drawer-interactions.ts',
   'src/webview/widgets/workspace-header/workspace-header.tsx', 'test/webview/query-studio-placement.dom-smoke.mjs',

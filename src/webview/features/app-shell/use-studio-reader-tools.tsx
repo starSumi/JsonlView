@@ -1,49 +1,18 @@
 import React from 'react';
-import { confirmsStudioReader, isStudioReaderEnvelope, sameStudioReaderAddress, type StudioReaderAttached, type StudioReaderShown } from '@shared/contracts/studio-reader';
+import { sameStudioReaderAddress, type StudioReaderAttached } from '@shared/contracts/studio-reader';
 import type { StudioReaderTool, StudioReaderToolsPresentation } from '@features/studio-reader/presentation';
 import type { StudioWorkspaceRoute } from './studio-workspace-state';
 import { OperationsNavigation, type OperationsTab } from '@features/operations-console';
-import { retiresStudioReader } from './studio-reader-retirement';
+import { useStudioReaderAttachment } from './use-studio-reader-attachment';
 
 export function useEmbeddedStudioReader(attachmentGeneration: string | undefined, onShow: () => void) {
-  const [attachedSession, setAttachedSession] = React.useState<StudioReaderAttached>();
-  const [confirmedSession, setConfirmedSession] = React.useState<StudioReaderShown>();
-  const attachedAddress = React.useRef<StudioReaderAttached | undefined>(undefined);
-  const attachedRevision = React.useRef(0);
+  const { reader: attachedSession, readerAddress: attachedAddress, currentSession, retireReader, clearConfirmation } =
+    useStudioReaderAttachment(attachmentGeneration, { onAttached: onShow });
   const clearAttachedSession = React.useCallback(() => {
-    attachedAddress.current = undefined;
-    setAttachedSession(undefined);
-    setConfirmedSession(undefined);
-  }, []);
-  const showAttachedSession = React.useEffectEvent(onShow);
-
-  React.useEffect(() => {
-    if (attachmentGeneration === undefined) return;
-    const receive = ({ data }: MessageEvent<unknown>): void => {
-      if (!isStudioReaderEnvelope(data) || data.generation !== attachmentGeneration) return;
-      if (data.type === 'STUDIO_READER_ATTACHED' && data.navigationRevision > attachedRevision.current) {
-        attachedRevision.current = data.navigationRevision;
-        attachedAddress.current = data;
-        setAttachedSession(data);
-        showAttachedSession();
-      } else if (data.type === 'STUDIO_READER_SHOWN') {
-        const attached = attachedAddress.current;
-        if (attached !== undefined && data.navigationRevision === attachedRevision.current && confirmsStudioReader(data, attached)) {
-          setConfirmedSession(data);
-        }
-      } else if (data.type === 'STUDIO_READER_RETIRED') {
-        if (!retiresStudioReader(data, attachedAddress.current, attachedRevision.current)) return;
-        attachedRevision.current = data.navigationRevision;
-        attachedAddress.current = undefined;
-        setAttachedSession(undefined);
-        if (data.reason !== 'superseded') setConfirmedSession(undefined);
-      }
-    };
-    window.addEventListener('message', receive);
-    return () => window.removeEventListener('message', receive);
-  }, [attachmentGeneration]);
-
-  return { attachedSession, attachedAddress, currentSession: confirmedSession?.selected, clearAttachedSession };
+    retireReader();
+    clearConfirmation();
+  }, [retireReader, clearConfirmation]);
+  return { attachedSession, attachedAddress, currentSession, clearAttachedSession };
 }
 
 interface ToolHost { readonly owner: StudioReaderAttached; readonly node: HTMLDivElement }

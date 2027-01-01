@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Use the same reader confirmation and retirement rules in native editors and
+  the Sessions workbench.
 - Reload the Agent Sessions list from the Sessions workbench overview.
 - Restore the native document when its editor is selected again, and finish
   refreshing the Sessions list even when a session is opening.

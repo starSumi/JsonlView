@@ -26,6 +26,7 @@ import { AppWorkspaceHeader } from '../../src/webview/features/app-shell/AppWork
 import type { StudioSessionsDrawerProps } from '../../src/webview/features/app-shell/StudioSessionsDrawer';
 import type { AppProps } from '../../src/webview/App';
 import { createStudioReaderRuntime } from '../../src/webview/features/studio-reader/runtime';
+import { StudioReader } from '../../src/webview/features/studio-reader/StudioReader';
 import type { StudioReaderAttached } from '../../src/shared/contracts/studio-reader';
 import type { StudioInspectorActions, StudioReaderToolsPresentation } from '../../src/webview/features/studio-reader/presentation';
 import { useStudioReaderTools } from '../../src/webview/features/app-shell/use-studio-reader-tools';
@@ -1236,6 +1237,13 @@ describe('App column presentation and projection boundary', () => {
     send(retired);
     activateNative(2);
     expect(nativeReader()).toMatchObject({ hidden: true, inert: true });
+    const previousTools = props(StudioReader).tools!;
+    expect(previousTools.isCurrent()).toBe(true);
+    const replacement = { ...attached, attachmentId: '00000000-0000-4000-8000-000000000129', navigationRevision: 4 };
+    browser.dispatchEvent(new MessageEvent('message', { data: replacement }));
+    expect(previousTools.isCurrent()).toBe(false);
+    commit();
+    expect(props(StudioReader).attached).toEqual(replacement);
     activateNative(3);
     expect(nativeReader()).toMatchObject({ hidden: false, inert: false });
   });
