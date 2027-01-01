@@ -643,6 +643,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     queryOwnerActive: queryOwnerActiveRef,
     schemaRequestId: schemaRequestIdRef,
     projectionRefreshAttempt: projectionRefreshAttemptRef,
+    failedRowsRequestOptions: failedRowsRequestOptionsRef,
     datasetTableLens: datasetTableLensRef,
     readerPageError: setRowsProjectionFailed,
     insightsError: setInsightsRequestError,
@@ -731,11 +732,12 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       requestRows(queryController.currentViewportOptions(), { preserveOnRebuild: true });
       return;
     }
+    if (rowsProjectionFailed) return;
     const selected = selectedRecordColumns(state.columns, state.schema, state.columnVisibility);
     if (!selected?.some((column) => state.columnVisibility[column.id] === true
       && !state.columns.some((current) => current.id === column.id))) return;
     requestRows({ ...queryController.currentViewportOptions(), columns: selected }, { preserveOnRebuild: true });
-  }, [datasetTable.enabled, readerActive, requestRows, queuedReveal, revealController.pending, queryController, state]);
+  }, [datasetTable.enabled, readerActive, requestRows, queuedReveal, revealController.pending, queryController, rowsProjectionFailed, state]);
 
   useEffect(() => {
     if (!readerActive) return;
@@ -1031,6 +1033,15 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const navigatorProps = dockedWorkspaceQuery ? {
     ...queryShell.sessionsHeaderProps, sessionsVisible: false, onToggleSessions: () => studioWorkspace.showDocument(true),
   } : queryShell.sessionsHeaderProps;
+  const retryRows = (): void => {
+    const client = clientRef.current;
+    if (!readerActiveRef.current || !canReadSnapshot(invalidationRef.current)
+      || client.hasPending('rows') || client.hasPending('rebuild') || client.hasPending('profile')) return;
+    const retryOptions = failedRowsRequestOptionsRef.current ?? queryController.currentViewportOptions();
+    requestRows({ ...retryOptions,
+      projection: rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary?.profileId, datasetTableLensRef.current) }, { preserveOnRebuild: true });
+  };
+  const failedRowsRequest = failedRowsRequestOptionsRef.current;
   const sourceFeedback = <StudioReaderSourceFeedback invalidationReason={state.invalidationReason} error={state.error}
     summaryAvailable={summary !== undefined} status={diagnosticActionStatus} onDiagnose={diagnoseError}
     onReload={rebuild} reloadBusy={Boolean(state.pending.rebuild)}
@@ -1193,14 +1204,11 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         onReturnToLatest={returnToLatest}
         onSelectProblem={selectProblem}
         onContinueProblems={continueProblems}
-        onRetryRows={() => {
-          const retryOptions = failedRowsRequestOptionsRef.current
-            ?? queryController.currentViewportOptions();
-          failedRowsRequestOptionsRef.current = undefined;
-          setRowsProjectionFailed(false);
-          requestRows({ ...retryOptions,
-            projection: rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary?.profileId, datasetTableLensRef.current) }, { preserveOnRebuild: true });
-        }}
+        onRetryRows={retryRows}
+        onRetryPage={showRowsProjectionFailure && canReadSnapshot(state.invalidationReason)
+          && failedRowsRequest !== undefined ? () => {
+            if (failedRowsRequestOptionsRef.current === failedRowsRequest) retryRows();
+          } : undefined}
         onInsightDimensionChange={(dimension) => {
           dispatch({ type: 'SET_INSIGHT_DIMENSION', dimension });
           requestInsights({ dimension, minimumRevision: state.analysisIntentRevision + 1 });

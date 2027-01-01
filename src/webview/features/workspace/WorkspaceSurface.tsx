@@ -107,6 +107,7 @@ export interface WorkspaceSurfaceProps {
   onSelectProblem: (ordinal: string) => void;
   onContinueProblems: () => void;
   onRetryRows: () => void;
+  onRetryPage?: (() => void) | undefined;
   onInsightDimensionChange: (dimension: InsightDimension) => void;
   onInsightScopeChange: (scope: InsightScope) => void;
   onInsightRefresh: () => void;
@@ -189,6 +190,7 @@ export function WorkspaceSurface({
   onSelectProblem,
   onContinueProblems,
   onRetryRows,
+  onRetryPage,
   onInsightDimensionChange,
   onInsightScopeChange,
   onInsightRefresh,
@@ -212,6 +214,7 @@ export function WorkspaceSurface({
 }: WorkspaceSurfaceProps): React.JSX.Element {
   const pageWaterfall = datasetTable?.enabled || !pageWaterfallEligible(state.summary?.profileId) ? undefined : waterfall;
   const problemScan = snapshotReadable ? state.problems : undefined;
+  const pageRetryDisabled = !snapshotReadable || Boolean(state.pending.rebuild || state.pending.profile);
   const detailFocusScope = useRef('');
   // Publish from the parent even when this render removes the Inspector.
   detailFocusScope.current = `${clientDocumentId}:${state.summary?.snapshot.generation ?? ''}`;
@@ -252,6 +255,12 @@ export function WorkspaceSurface({
         <div {...getPanelProps('table')} className="workspace-tab-panel">
           {state.activeTab === 'table' ? <RecordQueryBanner scan={state.page?.scan} sort={state.page?.sort}
             matchedRecords={state.page?.matchedRecords} pageIdentity={partialBannerIdentity} /> : null}
+          {state.activeTab === 'table' && onRetryPage !== undefined && !datasetTable?.enabled ? (
+            <div className="workspace-banner record-page-retry" role="status">
+              <span>The page could not be loaded.</span>
+              <button type="button" disabled={pageRetryDisabled} onClick={onRetryPage}>Retry page</button>
+            </div>
+          ) : null}
           {state.activeTab === 'table' ? (
             <div className={`record-page-body${pageWaterfall ? ' has-page-waterfall' : ''}`}
               style={{ '--record-table-min-height': `${2 * GRID_HEADER_HEIGHT + GRID_ROW_HEIGHT}px` } as React.CSSProperties}>
@@ -260,7 +269,8 @@ export function WorkspaceSurface({
                 ? datasetOverview ? <DatasetColumnOverview {...datasetOverview} />
                   : <div className="dataset-table-status" role="status">
                     {showRowsProjectionFailure ? <>Dataset page projections could not be loaded.{' '}
-                      <button type="button" onClick={onRetryRows}>Retry dataset projections</button></>
+                      <button type="button" disabled={pageRetryDisabled}
+                        onClick={onRetryRows}>Retry dataset projections</button></>
                       : 'Dataset overview unavailable while the current page projections are updating.'}
                   </div>
                 : pageWaterfall ? <PageWaterfall {...pageWaterfall.view} /> : null}

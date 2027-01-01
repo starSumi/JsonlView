@@ -275,13 +275,19 @@ function elementByClassName(className: string): ReactElement | undefined {
   return find(tree);
 }
 
-function buttonWithin(node: ReactNode, label: string): ReactElement<{ children?: ReactNode; onClick?: () => void }> | undefined {
+interface TestButtonProps {
+  children?: ReactNode;
+  disabled?: boolean;
+  onClick?: () => void;
+}
+
+function buttonWithin(node: ReactNode, label: string): ReactElement<TestButtonProps> | undefined {
   if (Array.isArray(node)) {
     for (const child of node) {
       const found = buttonWithin(child, label);
       if (found !== undefined) return found;
     }
-  } else if (React.isValidElement<{ children?: ReactNode; onClick?: () => void }>(node)) {
+  } else if (React.isValidElement<TestButtonProps>(node)) {
     if (node.type === 'button' && React.Children.toArray(node.props.children)
       .filter(child => typeof child === 'string').join('').trim() === label) return node;
     return buttonWithin(node.props.children, label);
@@ -3880,6 +3886,80 @@ describe('App column presentation and projection boundary', () => {
     expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
     expect(props(RecordPager).pageInput).toBe('2');
     expect(props(RecordTable).loading).toBe(false);
+  });
+
+  it.each(['unchanged', 'appended', 'replaced', 'profile changed', 'profile failed'] as const)('handles a failed column supplement (%s)', (transition) => {
+    boot();
+    props(ColumnChooser).onVisibilityChange(prompt, false);
+    commit();
+    props(RecordPager).onNext();
+    commit();
+    const next = last('GET_ROWS');
+    props(ColumnChooser).onVisibilityChange(prompt, true);
+    commit();
+    deliver('ROWS', page([status], 20), next);
+    const supplement = last('GET_ROWS');
+    expect(supplement.requestId).not.toBe(next.requestId);
+    expect(supplement.payload.columns?.map((column) => column.id)).toEqual([status.id, prompt.id]);
+    const count = rowRequests().length;
+
+    deliver('ERROR', { code: 'REQUEST_FAILED', message: 'Synthetic column supplement failure', recoverable: true }, supplement);
+    commit();
+    expect(rowRequests()).toHaveLength(count);
+    expect(visibleValues()).toEqual(['21', '$.status 20']);
+    expect(props(RecordPager).pageInput).toBe('2');
+    expect(props(RecordTable).loading).toBe(false);
+
+    const feedback = props(StudioReaderSourceFeedback);
+    feedback.onDismiss();
+    commit();
+    expect(renderedWorkspaceSurfaceProps!.state.error).toBeUndefined();
+    const retry = buttonWithin(elementByClassName('record-page-retry'), 'Retry page');
+    expect(retry).toBeDefined();
+    if (transition === 'replaced') {
+      deliverBroadcast('SOURCE_INVALIDATED', { reason: 'replace' });
+      deliverBroadcast('SOURCE_INVALIDATED', { reason: 'append' });
+      expect(elementByClassName('record-page-retry')).toBeUndefined();
+      retry?.props.onClick?.();
+      commit();
+      expect(rowRequests()).toHaveLength(count);
+      return;
+    }
+    if (transition === 'appended') {
+      deliverBroadcast('SOURCE_INVALIDATED', { reason: 'append' });
+      expect(visibleValues()).toEqual(['21', '$.status 20']);
+      expect(rowRequests()).toHaveLength(count);
+    }
+    if (transition === 'profile changed' || transition === 'profile failed') {
+      const profile = props('select' as unknown as ComponentType<{ onChange: (event: { target: { value: string } }) => void }>);
+      profile.onChange({ target: { value: 'codex' } });
+      retry?.props.onClick?.();
+      expect(rowRequests()).toHaveLength(count);
+      commit();
+      expect(buttonWithin(elementByClassName('record-page-retry'), 'Retry page')?.props.disabled).toBe(true);
+      if (transition === 'profile changed') {
+        deliver('PROFILE_CHANGED', { profileId: 'codex', profileVersion: '1', profileEpoch: 1, columns: [status, prompt] }, last('SET_PROFILE'));
+        expect(rowRequests()).toHaveLength(count + 1);
+        retry?.props.onClick?.();
+        commit();
+        expect(rowRequests()).toHaveLength(count + 1);
+        expect(elementByClassName('record-page-retry')).toBeUndefined();
+        return;
+      }
+      deliver('ERROR', { code: 'REQUEST_FAILED', message: 'Synthetic profile change failure', recoverable: true }, last('SET_PROFILE'));
+    }
+    const currentRetry = buttonWithin(elementByClassName('record-page-retry'), 'Retry page');
+    expect(currentRetry).toBeDefined();
+    expect(currentRetry?.props.disabled).toBe(false);
+    currentRetry?.props.onClick?.();
+    currentRetry?.props.onClick?.();
+    commit();
+    expect(rowRequests()).toHaveLength(count + 1);
+    const retried = last('GET_ROWS');
+    expect(retried.payload).toEqual(supplement.payload);
+    deliver('ROWS', page([status, prompt], 20), retried);
+    expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
+    expect(elementByClassName('record-page-retry')).toBeUndefined();
   });
 
   it('refreshes a missing field and preserves the active query and viewport', () => {

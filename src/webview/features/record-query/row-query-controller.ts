@@ -7,7 +7,7 @@ import {
 import type { PendingRequest, ProtocolSession, VsCodeMessageClient } from '@webview/protocol-client';
 import {
   captureRebuild, copyOptions, operationScanBudget, planEmptyRestore, planOpened, queryWindowForPage,
-  type AcceptedSnapshotFlags, type PageNavigation, type PendingViewportIntent, type QueryViewport, type RebuildViewportIntent,
+  type AcceptedSnapshotFlags, type PageNavigation, type PendingRowsRequest, type QueryViewport, type RebuildViewportIntent,
   type RecoveryRowsOptions, type RestoreViewportIntent, type RestoreViewportPhase,
 } from './row-query-recovery-policy';
 import { snapshotIdentityChanged } from '@webview/snapshot-identity';
@@ -82,7 +82,7 @@ export class RowQueryController {
   #pageInputRequestId: string | undefined;
   #viewport: QueryViewport | undefined;
   #retainedViewport: QueryViewport | undefined;
-  #pendingViewport: (PendingViewportIntent & { readonly followsTail?: boolean; readonly preservesAnchor?: boolean }) | undefined;
+  #pendingViewport: PendingRowsRequest | undefined;
   #rebuildViewport: RebuildViewportIntent | undefined;
   #restoreViewport: RestoreViewportIntent | undefined;
   #navigation: PageNavigation | undefined;
@@ -284,7 +284,7 @@ export class RowQueryController {
   public retryOptionsFor(requestId: string): RowsRequestOptions | undefined {
     const pending = this.#pendingViewport;
     if (pending?.requestId !== requestId) return undefined;
-    return { ...copyOptions(pending.options), query: pending.query };
+    return { ...copyOptions(pending.options), ...pending.retryColumns, query: pending.query };
   }
 
   /** Stage a validated explicit draft without sending, cancelling, or changing results. */
@@ -375,6 +375,7 @@ export class RowQueryController {
       restoreAfterRebuild: metadata.restoreAfterRebuild === true,
       followsTail: metadata.followsTail === true,
       preservesAnchor: metadata.restoreAfterRebuild === true || metadata.preserveOnRebuild === true,
+      retryColumns: { ...(columns === undefined ? {} : { columns }), filterColumns },
       options: pendingOptions,
     };
     this.#ports.dispatch({ type: 'REQUEST_SENT', request });

@@ -7,7 +7,7 @@ import { acceptedRowsNeedProfileRefresh, projectionIntentKey, navigatorUiState }
 import { rowProjectionPlanForView } from '@features/record-query/row-projection-policy';
 import type { AppRuntime } from '@webview/runtime/app-runtime';
 import type { VsCodeMessageClient } from '@webview/protocol-client';
-import type { RowQueryController } from '@webview/features/record-query/row-query-controller';
+import type { RowQueryController, RowsRequestOptions } from '@webview/features/record-query/row-query-controller';
 import type { LineageNavigation } from '@webview/features/record-lineage/use-lineage-navigation';
 import type { RecordLineageUiController } from '@webview/features/record-lineage/controller';
 import type { useDatasetTableLens } from '@webview/features/record-query';
@@ -58,6 +58,7 @@ export interface WorkspaceProtocolOptions {
   readonly queryOwnerActive: RefBox<boolean>;
   readonly schemaRequestId: RefBox<string>;
   readonly projectionRefreshAttempt: RefBox<string>;
+  readonly failedRowsRequestOptions: RefBox<RowsRequestOptions | undefined>;
   readonly datasetTableLens: RefBox<boolean>;
   readonly readerPageError: (value: boolean) => void;
   readonly insightsError: (value: string | undefined) => void;
@@ -79,7 +80,7 @@ export function useWorkspaceProtocol(options: WorkspaceProtocolOptions): void {
 function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: ExtensionMessage): void {
   const {
     acceptedNavigationId, acceptedSession, automaticFullDetailKey, bodySession, cancelReadRequests, client,
-    consumedNavigationId, datasetTable, datasetTableLens, detailIntent, dispatch, embeddedStudio, finishCancelled,
+    consumedNavigationId, datasetTable, datasetTableLens, detailIntent, dispatch, embeddedStudio, failedRowsRequestOptions, finishCancelled,
     followMode, indexingComplete, initialNavigationPending, insightsError, invalidation, lineageController, lineageNavigation,
     navigatorState, navigation, operations, pageActionOwner, previewStatus, projectionRefreshAttempt, queryController,
     queryDraftScope, queryOwnerActive, queryResultRequest, queryWorkbench, readerActive, readerIsEmbedded, readerPageError,
@@ -124,14 +125,13 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
   } else if (message.type === 'INSIGHTS' && state.current.pending.insights?.id === message.requestId) {
     insightsError(undefined);
   }
-  if (message.type === 'ERROR' && state.current.pending.rows?.id === message.requestId) {
-    readerPageError(true);
-  } else if (message.type === 'ROWS') {
-    readerPageError(false);
-  }
   if (message.type === 'PREVIEW_STATUS') { previewStatus(message.payload); return; }
   if (message.type === 'NAVIGATOR_STATUS') navigatorState(navigatorUiState(message.payload));
   if (message.type === 'ERROR' && state.current.pending.rows?.id === message.requestId) {
+    failedRowsRequestOptions.current = message.payload.recoverable
+      && message.payload.code !== 'SNAPSHOT_MISMATCH' && message.payload.code !== 'SNAPSHOT_RELOAD_FAILED'
+      ? queryController.retryOptionsFor(message.requestId) : undefined;
+    readerPageError(true);
     const failedState = state.current;
     if (failedState.page !== undefined && failedState.summary !== undefined) {
       const required = rowProjectionPlanForView(
@@ -147,6 +147,9 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
         projectionRefreshAttempt.current = projectionIntentKey(failedState, required);
       }
     }
+  } else if (message.type === 'ROWS' && state.current.pending.rows?.id === message.requestId) {
+    failedRowsRequestOptions.current = undefined;
+    readerPageError(false);
   }
   if (message.type === 'ERROR' && acceptedSession.current === undefined
     && startupReadyIds.current.has(message.requestId)) {
@@ -166,8 +169,11 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
     invalidation.current = nextInvalidationReason(invalidation.current, message.payload.reason);
   } else if (openedGenerationChanged) invalidation.current = undefined;
   if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
+    if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidation.current)) {
+      failedRowsRequestOptions.current = undefined;
+      queryResultRequest.current = undefined;
+    }
     pageActionOwner.current = {};
-    if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidation.current)) queryResultRequest.current = undefined;
     queryDraftScope.current = undefined;
     queryWorkbench.retire();
   }
