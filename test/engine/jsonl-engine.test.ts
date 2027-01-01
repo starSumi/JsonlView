@@ -1449,6 +1449,48 @@ describe('JsonlFileEngine querying and pagination', () => {
       expect(retry.scan?.truncatedReason).toBeUndefined();
     });
 
+    it(`preserves the ordinal ${direction} admission rules when a record lookup crosses the deadline`, async () => {
+      const { engine } = await fixture('{"x":0}\n{"x":1}\n{"x":2}\n');
+      await engine.finishIndexing();
+      const { index } = engine as unknown as { index: AdaptiveSegmentIndex };
+      const getRecord = index.getRecord.bind(index);
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+      const locator = vi.spyOn(index, 'getRecord').mockImplementation(async (...args) => {
+        const record = await getRecord(...args);
+        clock.mockReturnValue(2_000);
+        return record;
+      });
+      const onHydrated = vi.fn();
+      const request = {
+        limit: 2, sort: { columnId: '__ordinal', direction }, scanBudget: { deadlineEpochMs: 2_000 }, onHydrated,
+      };
+      try {
+        const direct = await engine.getRows(request);
+        expect(direct.rows).toEqual([]);
+        expect(direct.scan).toEqual({
+          examinedRecords: '0', examinedBytes: '0', truncatedReason: 'time_limit',
+          direction: direction === 'asc' ? 'forward' : 'backward',
+        });
+        expect(onHydrated).not.toHaveBeenCalled();
+
+        clock.mockReturnValue(1_000);
+        const filtered = await engine.getRows({
+          ...request, predicate: { op: 'compare', path: keyPath('x'), cmp: 'gte', value: 0 },
+        });
+        const firstOrdinal = direction === 'asc' ? '0' : '2';
+        expect(filtered.rows.map((row) => row.ref.ordinal)).toEqual([firstOrdinal]);
+        expect(filtered.scan).toMatchObject({
+          examinedRecords: '1', examinedBytes: '7', cursorOrdinal: firstOrdinal, truncatedReason: 'time_limit',
+        });
+        expect(filtered.hasAfter).toBe(false);
+        expect(filtered.sortNextOffset).toBeUndefined();
+        expect(onHydrated).toHaveBeenCalledTimes(1);
+      } finally {
+        locator.mockRestore();
+        clock.mockRestore();
+      }
+    });
+
     it(`stops an expired ordinal ${direction} request before cold index reads and preserves cancellation errors`, async () => {
       const { engine } = await fixture('{"x":0}\n{"x":1}\n', { readChunkBytes: 4, newlineScanner: 'off' });
       const reads = spyOnPositionalReads(engine);

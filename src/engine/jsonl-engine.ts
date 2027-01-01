@@ -13,9 +13,7 @@ import type {
   RecordDetail,
   RecordRef,
   RowPage,
-  RowProjectionPlan,
   RowScanBudget,
-  RowSort,
   ScanTruncationReason,
   SnapshotIdentity,
 } from '@shared/types';
@@ -25,7 +23,6 @@ import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
 import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 import {
   defaultScanBudget,
-  exceedsScanByteBudget,
   SCAN_LIMITS,
   validateScanBudget,
   type NormalizedScanBudget,
@@ -35,15 +32,16 @@ import { scanFieldSortedPage } from './field-sorted-page';
 import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard } from './source-observation';
 import { ForwardPageReadWindow } from './forward-page-read-window';
 import { createNewlineScanner } from './newline-scanner';
+import { scanOrdinalSortedPage } from './ordinal-sorted-page';
 import { evaluatePredicate } from './predicate';
 import { RecordHydrator, type HydratedRecord } from './record-hydrator';
 import { scanProblemPage } from './problem-page-scanner';
 import { defaultColumns, projectRow } from './row-projector';
 import { isOrdinalSort, normalizeRowSort } from './row-sort';
-import { isScanDeadlineReached, scanLimitBeforeHydration, scanLimitBeforeNextRecord } from './scan-admission';
+import { isScanDeadlineReached, scanLimitBeforeHydration } from './scan-admission';
 import { ProgressiveSchemaTracker } from './schema';
 import { SerialExecutor, type QueuePriority } from './serial-executor';
-import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace, withTrace, type QueryTimingContext } from './query-timing';
+import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace, withTrace } from './query-timing';
 import {
   AdaptiveSegmentIndex,
   type InternalRecordRef,
@@ -83,7 +81,6 @@ export type {
   SourceRefreshKind,
   SourceRefreshResult,
 } from './jsonl-engine-types';
-import type { ReadWaitObserver } from './snapshot-fingerprint';
 import { SnapshotValidation } from './snapshot-validation';
 
 const FORWARD_PAGE_READ_WINDOW_BYTES = 16 * 1024;
@@ -415,7 +412,27 @@ export class JsonlFileEngine {
           );
         }
         if (isOrdinalSort(sort) && !physicalCursor) {
-          return this.getOrdinalSortedRows(options, guard, limit, sort, materializeRows, projection, timing, onReadWait, scanBudget);
+          return scanOrdinalSortedPage({
+            options,
+            offset: parseNonNegativeBigInt(options.sortOffset ?? '0', 'sortOffset'),
+            limit,
+            returnedByteLimit: normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes),
+            sort,
+            materializeRows,
+            projection,
+            scanBudget,
+            guard,
+            timing,
+            onReadWait,
+          }, {
+            index: this.index,
+            hydrator: this.hydrator,
+            schema: this.schema,
+            defaultColumnLimit: this.options.defaultColumnLimit,
+            rowPreviewCharacters: this.options.rowPreviewCharacters,
+            matches: (hydrated, profile) => this.matches(hydrated, options.predicate, options.enricher, profile),
+            assertSnapshot: () => this.snapshotValidation.assertUnchanged(guard, onReadWait),
+          });
         }
         if (!isOrdinalSort(sort)) {
           return scanFieldSortedPage({
@@ -588,180 +605,6 @@ export class JsonlFileEngine {
         // Timing callbacks are observational and cannot change query results.
       }
     }, priority);
-  }
-
-  /**
-   * Physical ordinal sorting is a cursor operation, not a field sort. It can
-   * read the newest records from EOF without retaining a global candidate set.
-   */
-  private async getOrdinalSortedRows(
-    options: GetRowsOptions,
-    guard: () => void,
-    limit: number,
-    sort: RowSort,
-    materializeRows: boolean,
-    projection: RowProjectionPlan,
-    timing: QueryTimingContext,
-    onReadWait: ReadWaitObserver | undefined,
-    scanBudget: NormalizedScanBudget | undefined,
-  ): Promise<RowPage> {
-    const offset = parseNonNegativeBigInt(options.sortOffset ?? '0', 'sortOffset');
-    const direction = sort.direction === 'desc' ? 'backward' : 'forward';
-    const returnedByteLimit = normalizeReturnedByteLimit(options.maxReturnedBytes, this.options.pageHydrationMaxBytes);
-    const selected: Array<{ hydrated: HydratedRecord; profile?: AgentRowProjection }> = [];
-    let retainedBytes = 0n;
-    let examinedRecords = 0n;
-    let examinedBytes = 0n;
-    let matchedRecords = 0n;
-    let scanCursor: bigint | undefined;
-    let truncatedReason: ScanTruncationReason | undefined;
-    let sawUninspectableRecord = false;
-    let hydrationTruncated = false;
-    const deadlineExceeded = Symbol('ordinal-index-deadline');
-    const indexGuard = () => {
-      guard();
-      if (isScanDeadlineReached(scanBudget)) {
-        throw deadlineExceeded;
-      }
-    };
-    try {
-      indexGuard();
-      await withAsyncTrace(timing, 'indexWorkMs', () => this.index.finish(indexGuard, onReadWait));
-      indexGuard();
-    } catch (error) {
-      if (error !== deadlineExceeded) throw error;
-      truncatedReason = 'time_limit';
-    }
-    const total = this.index.totalRecords ?? this.index.indexedRecords;
-
-    if (truncatedReason === undefined && options.predicate === undefined) {
-      // With no predicate, logical offset maps directly to a physical ordinal.
-      const first = direction === 'forward' ? offset : total - 1n - offset;
-      for (let index = 0; index < limit; index += 1) {
-        const ordinal = direction === 'forward' ? first + BigInt(index) : first - BigInt(index);
-        if (ordinal < 0n || ordinal >= total) break;
-        guard();
-        truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
-        if (truncatedReason !== undefined) break;
-        const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
-        if (internal === undefined) break;
-        truncatedReason = scanLimitBeforeHydration(scanBudget, examinedRecords, examinedBytes, internal.contentByteLength);
-        if (truncatedReason !== undefined) break;
-        if (
-          selected.length > 0
-          && retainedBytes + internal.contentByteLength > returnedByteLimit
-        ) {
-          hydrationTruncated = true;
-          truncatedReason = 'hydration_limit';
-          break;
-        }
-        const hydrated = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
-        options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
-        guard();
-        const profile = hydrated.value === undefined
-          ? undefined
-          : withTrace(timing, 'projectionMs', () => options.enricher?.project(hydrated.value, hydrated.ref));
-        selected.push(profile === undefined ? { hydrated } : { hydrated, profile });
-        retainedBytes += internal.contentByteLength;
-        examinedRecords += 1n;
-        examinedBytes += internal.contentByteLength;
-        scanCursor = ordinal;
-      }
-      matchedRecords = total;
-    } else if (truncatedReason === undefined) {
-      let ordinal = direction === 'forward' ? 0n : total - 1n;
-      const targetEnd = offset + BigInt(limit);
-      while (ordinal >= 0n && ordinal < total) {
-        guard();
-        truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
-        if (truncatedReason !== undefined) break;
-        const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
-        if (internal === undefined) break;
-        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
-          truncatedReason = 'byte_limit';
-          break;
-        }
-        const hydrated = await this.hydrator.hydrate(internal, guard, false, undefined, timing, onReadWait);
-        options.onHydrated?.({ value: hydrated.value, ref: hydrated.ref, parseState: hydrated.state });
-        if (hydrated.value === undefined) sawUninspectableRecord = true;
-        const profile = hydrated.value === undefined
-          ? undefined
-          : withTrace(timing, 'projectionMs', () => options.enricher?.project(hydrated.value, hydrated.ref));
-        if (withTrace(timing, 'projectionMs', () =>
-          this.matches(hydrated, options.predicate, options.enricher, profile))) {
-          matchedRecords += 1n;
-          if (matchedRecords > offset && selected.length < limit) {
-            if (
-              selected.length > 0
-              && retainedBytes + internal.contentByteLength > returnedByteLimit
-            ) {
-              hydrationTruncated = true;
-              truncatedReason = 'hydration_limit';
-              break;
-            }
-            selected.push(profile === undefined ? { hydrated } : { hydrated, profile });
-            retainedBytes += internal.contentByteLength;
-          }
-          if (matchedRecords >= targetEnd + 1n) {
-            scanCursor = ordinal;
-            examinedRecords += 1n;
-            examinedBytes += internal.contentByteLength;
-            break;
-          }
-        }
-        examinedRecords += 1n;
-        examinedBytes += internal.contentByteLength;
-        scanCursor = ordinal;
-        ordinal += direction === 'forward' ? 1n : -1n;
-      }
-      if (truncatedReason === undefined && sawUninspectableRecord) {
-        truncatedReason = 'uninspectable_record';
-      }
-    }
-
-    // Hydration observes schema fields needed by a cold page's default columns.
-    const columns = materializeRows
-      ? options.columns === undefined
-        ? defaultColumns(options.enricher?.columns, this.options.defaultColumnLimit, this.schema)
-        : options.columns.slice(0, MAX_TABLE_COLUMNS)
-      : [];
-    const rows = materializeRows
-      ? withTrace(timing, 'projectionMs', () => selected.map(({ hydrated, profile }) =>
-        projectRow(hydrated, columns, this.options.rowPreviewCharacters, profile, options.enricher?.profileId, projection)))
-      : [];
-    const firstOrdinal = selected[0]?.hydrated.internal.ordinal;
-    const lastOrdinal = selected.at(-1)?.hydrated.internal.ordinal;
-    const hasMoreMatches = options.predicate === undefined
-      ? selected.length > 0 && offset + BigInt(selected.length) < total
-      : matchedRecords > offset + BigInt(selected.length);
-    // A scan limit establishes an incomplete result, not another logical page.
-    // Restarting a rank-based request cannot continue beyond that same budget.
-    const hasAfter = hydrationTruncated || hasMoreMatches;
-    await withAsyncTrace(timing, 'snapshotCheckMs', () => this.snapshotValidation.assertUnchanged(guard, onReadWait));
-
-    return {
-      rows,
-      columns,
-      ...(options.projection === undefined ? {} : { projection }),
-      anchorOrdinal: (lastOrdinal ?? firstOrdinal ?? 0n).toString(),
-      hasBefore: offset > 0n,
-      hasAfter,
-      indexedRecords: this.index.indexedRecords.toString(),
-      ...(this.index.totalRecords === undefined ? {} : { totalRecords: total.toString() }),
-      sort,
-      sortOffset: offset.toString(),
-      ...(selected.length > 0 && selected.length < limit
-        && (hydrationTruncated || (options.predicate === undefined && truncatedReason !== undefined))
-        ? { sortNextOffset: (offset + BigInt(selected.length)).toString() }
-        : {}),
-      matchedRecords: matchedRecords.toString(),
-      scan: {
-        examinedRecords: examinedRecords.toString(),
-        examinedBytes: examinedBytes.toString(),
-        ...(scanCursor === undefined ? {} : { cursorOrdinal: scanCursor.toString() }),
-        ...(truncatedReason === undefined ? {} : { truncatedReason, direction }),
-      },
-    };
   }
 
   /**
