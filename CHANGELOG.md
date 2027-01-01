@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- When ACP diagnostic sends overlap, wait for the old session to close before
+  starting the latest confirmed send. Cancel pending sends when the extension stops.
 - Use the same reader confirmation and retirement rules in native editors and
   the Sessions workbench.
 - Reload the Agent Sessions list from the Sessions workbench overview.

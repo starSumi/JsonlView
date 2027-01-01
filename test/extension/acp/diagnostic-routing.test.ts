@@ -306,7 +306,10 @@ describe('ACP side-agent diagnostic routing', () => {
     for (const status of host.statusItems) expect(status.dispose).toHaveBeenCalledOnce();
   }, 15_000);
 
-  it('waits for predecessor settlement and starts only the latest confirmed send', async () => {
+  it.each([
+    { name: 'starts only the latest confirmed send after predecessor settlement', deactivate: false },
+    { name: 'waits for predecessor settlement during shutdown and discards pending sends', deactivate: true },
+  ])('$name', async ({ deactivate }) => {
     host.trusted = true;
     host.command = process.execPath;
     const { createAcpDiagnosticHost } = await import('../../../src/extension/diagnostics/acp-diagnostic-host');
@@ -334,8 +337,9 @@ describe('ACP side-agent diagnostic routing', () => {
       .mockReturnValueOnce(firstPrompt)
       .mockResolvedValue({ stopReason: 'end_turn' });
     const close = vi.spyOn(AcpSessionManager.prototype, 'close')
-      .mockReturnValueOnce(firstSettlement)
-      .mockResolvedValue(undefined);
+      .mockImplementation(function (this: InstanceType<typeof AcpSessionManager>) {
+        return this === start.mock.instances[0] ? firstSettlement : Promise.resolve(undefined);
+      });
 
     diagnosticHost.open();
     try {
@@ -346,18 +350,22 @@ describe('ACP side-agent diagnostic routing', () => {
       const third = send('third diagnostic');
       // Yield through profile selection and launch admission while the predecessor is held.
       await new Promise<void>((resolve) => setImmediate(resolve));
-      const startsBeforeSettlement = start.mock.calls.length;
+      expect(start).toHaveBeenCalledOnce();
       finishFirstPrompt();
+      let shutdownFinished = false;
+      const shutdown = deactivate ? diagnosticHost.shutdown().then(() => { shutdownFinished = true; }) : undefined;
+      if (shutdown !== undefined) {
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        expect(shutdownFinished).toBe(false);
+      }
       settleFirst();
-      await Promise.all([first, second, third]);
+      await Promise.all([first, second, third, shutdown]);
 
-      expect(startsBeforeSettlement).toBe(1);
-      expect(start).toHaveBeenCalledTimes(2);
-      expect(prompt.mock.calls.map(([content]) => content)).toEqual([
-        expect.stringContaining('first diagnostic'),
-        expect.stringContaining('third diagnostic'),
-      ]);
-      expect(host.showTextDocument).toHaveBeenCalledOnce();
+      const expectedPrompts = deactivate ? ['first diagnostic'] : ['first diagnostic', 'third diagnostic'];
+      expect(start).toHaveBeenCalledTimes(expectedPrompts.length);
+      expect(prompt.mock.calls.map(([content]) => content)).toEqual(expectedPrompts.map(message => expect.stringContaining(message)));
+      expect(host.documents).toHaveLength(deactivate ? 0 : 1);
+      expect(host.showTextDocument).toHaveBeenCalledTimes(deactivate ? 0 : 1);
     } finally {
       finishFirstPrompt();
       settleFirst();
