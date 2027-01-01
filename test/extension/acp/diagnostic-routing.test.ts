@@ -306,6 +306,68 @@ describe('ACP side-agent diagnostic routing', () => {
     for (const status of host.statusItems) expect(status.dispose).toHaveBeenCalledOnce();
   }, 15_000);
 
+  it('waits for predecessor settlement and starts only the latest confirmed send', async () => {
+    host.trusted = true;
+    host.command = process.execPath;
+    const { createAcpDiagnosticHost } = await import('../../../src/extension/diagnostics/acp-diagnostic-host');
+    const { buildDiagnosticEnvelope } = await import('../../../src/extension/diagnostics/diagnostic-context');
+    const { AcpSessionManager } = await import('../../../src/extension/acp/session-manager');
+    const diagnosticHost = createAcpDiagnosticHost({
+      activeResourceUri: () => undefined,
+      output: () => undefined,
+      sideAgentDiagnostics: () => undefined,
+    });
+    const context = { extensionPath: fixtureExtensionPath } as never;
+    const send = (message: string) => diagnosticHost.sendConfiguredDiagnosticViaAcp(
+      buildDiagnosticEnvelope({ stage: 'test', name: 'Error', message }), context,
+    );
+    let settleFirst!: () => void;
+    const firstSettlement = new Promise<undefined>((resolve) => {
+      settleFirst = () => resolve(undefined);
+    });
+    let finishFirstPrompt!: () => void;
+    const firstPrompt = new Promise((resolve) => {
+      finishFirstPrompt = () => resolve({ stopReason: 'end_turn' });
+    });
+    const start = vi.spyOn(AcpSessionManager.prototype, 'start').mockResolvedValue('session');
+    const prompt = vi.spyOn(AcpSessionManager.prototype, 'prompt')
+      .mockReturnValueOnce(firstPrompt)
+      .mockResolvedValue({ stopReason: 'end_turn' });
+    const close = vi.spyOn(AcpSessionManager.prototype, 'close')
+      .mockReturnValueOnce(firstSettlement)
+      .mockResolvedValue(undefined);
+
+    diagnosticHost.open();
+    try {
+      const first = send('first diagnostic');
+      await vi.waitFor(() => expect(prompt).toHaveBeenCalledOnce());
+      const second = send('second diagnostic');
+      await vi.waitFor(() => expect(close).toHaveBeenCalledOnce());
+      const third = send('third diagnostic');
+      // Yield through profile selection and launch admission while the predecessor is held.
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      const startsBeforeSettlement = start.mock.calls.length;
+      finishFirstPrompt();
+      settleFirst();
+      await Promise.all([first, second, third]);
+
+      expect(startsBeforeSettlement).toBe(1);
+      expect(start).toHaveBeenCalledTimes(2);
+      expect(prompt.mock.calls.map(([content]) => content)).toEqual([
+        expect.stringContaining('first diagnostic'),
+        expect.stringContaining('third diagnostic'),
+      ]);
+      expect(host.showTextDocument).toHaveBeenCalledOnce();
+    } finally {
+      finishFirstPrompt();
+      settleFirst();
+      await diagnosticHost.shutdown();
+      close.mockRestore();
+      prompt.mockRestore();
+      start.mockRestore();
+    }
+  }, 15_000);
+
   it('closes an active ACP session when the extension deactivates', async () => {
     host.trusted = true;
     host.command = process.execPath;

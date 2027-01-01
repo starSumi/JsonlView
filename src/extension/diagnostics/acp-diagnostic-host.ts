@@ -22,6 +22,8 @@ interface AcpDiagnosticHostPorts {
 export function createAcpDiagnosticHost(ports: AcpDiagnosticHostPorts) {
   const acpOperationLifetime = new AcpOperationLifetime();
   let acpSession: AcpSessionManager | undefined;
+  let sessionSettlement: ReturnType<AcpSessionManager['close']> | undefined;
+  let latestLaunch: symbol | undefined;
 
   async function sendDiagnosticToSideAgent(
     diagnostic: SideAgentDiagnosticEvent,
@@ -89,15 +91,19 @@ export function createAcpDiagnosticHost(ports: AcpDiagnosticHostPorts) {
   }
 
   async function runDiagnosticViaAcp(envelope: JsonlViewDiagnosticEnvelope, context: vscode.ExtensionContext, profile: AcpAgentProfile): Promise<void> {
-    if (!acpOperationLifetime.isOpen) return;
-    if (!vscode.workspace.isTrusted) {
-      void vscode.window.showErrorMessage('ACP agents can only be launched in a trusted workspace.');
-      return;
-    }
+    if (!acpOperationLifetime.isOpen || !requireTrustedWorkspace()) return;
+    const launch = Symbol();
+    latestLaunch = launch;
+    // Keep the predecessor's settlement available to every confirmed replacement.
     const previousSession = acpSession;
-    acpSession = undefined;
-    await previousSession?.close();
-    if (!acpOperationLifetime.isOpen) return;
+    if (previousSession !== undefined) {
+      acpSession = undefined;
+      sessionSettlement = previousSession.close();
+    }
+    await sessionSettlement;
+    if (!acpOperationLifetime.isOpen || latestLaunch !== launch) return;
+    sessionSettlement = undefined;
+    if (!requireTrustedWorkspace()) return;
     const workspacePath = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
     const source = ports.activeResourceUri();
     const mcpServers: readonly AcpMcpServerStdio[] = source !== undefined && source.scheme === 'file' && isJsonlResource(source)
@@ -250,12 +256,20 @@ export function createAcpDiagnosticHost(ports: AcpDiagnosticHostPorts) {
     sendConfiguredDiagnosticViaAcp,
     async shutdown(): Promise<void> {
       const pendingAcpOperations = acpOperationLifetime.close();
+      latestLaunch = undefined;
       const sessionClose = acpSession?.close();
       acpSession = undefined;
-      const [, sessionSettlement] = await Promise.all([pendingAcpOperations, sessionClose]);
-      if (sessionSettlement?.outcome === 'unknown') {
+      const [, settlement] = await Promise.all([pendingAcpOperations, sessionClose]);
+      sessionSettlement = undefined;
+      if (settlement?.outcome === 'unknown') {
         appendOutputLog(ports.output(), 'acp-process-tree', 'outcome=unknown');
       }
     },
   };
+}
+
+function requireTrustedWorkspace(): boolean {
+  if (vscode.workspace.isTrusted) return true;
+  void vscode.window.showErrorMessage('ACP agents can only be launched in a trusted workspace.');
+  return false;
 }
