@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Isolate bounded field-sorted pagination in the read engine.
 - Share the startup lifecycle for native and attached readers, including the
   READY handshake, visibility resume, and startup status receipts.
 - Keep the current page readable if loading newly selected columns fails. Retry
