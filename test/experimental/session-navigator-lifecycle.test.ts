@@ -3265,18 +3265,82 @@ describe('Session Navigator host lifecycle', () => {
     expect(host.scanPage).toHaveBeenCalledWith(expect.any(AbortSignal), expect.any(Object), 'page-2', 'claude');
   });
 
-  it.each(['claude', 'generic', 'kimi'] as const)('invalidates a changed %s continuation while retaining committed sessions', async (provider) => {
+  it.each([
+    { provider: 'claude', returnsMismatch: false },
+    { provider: 'claude', returnsMismatch: true },
+    { provider: 'generic', returnsMismatch: false },
+    { provider: 'kimi', returnsMismatch: false },
+  ] as const)('invalidates a changed $provider continuation while retaining committed sessions (returns mismatch: $returnsMismatch)', async ({ provider, returnsMismatch }) => {
     host.focus?.({ focused: false });
     host.roots = [{ ...host.roots[0]!, provider }]; host.config.set('sessionNavigator.sources', host.roots);
-    host.scan.mockResolvedValueOnce({ ...snapshot, fingerprint: 'page-1', nextCursor: 'page-2', snapshot: { ...snapshot.snapshot, provider, truncated: true } });
-    host.scanPage.mockRejectedValueOnce(Object.assign(new Error('Source changed'), { code: 'SESSION_SOURCE_CHANGED' }));
+    host.scan.mockResolvedValueOnce({ ...snapshot, fingerprint: 'page-1', nextCursor: 'page-2', snapshot: { ...snapshot.snapshot, provider } });
+    if (returnsMismatch) host.scanPage.mockResolvedValueOnce({ ...snapshot, fingerprint: 'different', snapshot: {
+      ...snapshot.snapshot, provider, entities: [{ ...snapshot.snapshot.entities[0]!, nativeId: 'wrong-fingerprint' }], locations: [],
+    } });
+    else host.scanPage.mockRejectedValueOnce(Object.assign(new Error('Source changed'), { code: 'SESSION_SOURCE_CHANGED' }));
     await tree.refresh(); const sourceId = sourceIdFor(host.roots[0]!);
     const page = await studioPage(sourceId);
     if (provider !== 'claude') expect(await studioRequest({ type: 'load-more', selected: { sourceId, generation: page.sources[0]!.generation } }, { sourceId })).toMatchObject({ type: 'done', outcome: 'stale' });
     const after = await studioPage(sourceId);
-    expect(after.rows).toMatchObject([{ nativeId: 'thread-1' }]); expect(after.sources[0]?.hasMore).toBe(false);
+    expect(after.rows).toMatchObject([{ nativeId: 'thread-1' }]); expect(after.sources[0]).toMatchObject({ hasMore: false, status: 'cached' });
     const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
-    expect(store.listSources()[0]?.updateAvailable).toBe(true);
+    expect(store.listSources()[0]).toMatchObject({ entityCount: 1, truncated: true, updateAvailable: true });
+    expect(store.getFingerprint(sourceId)).toBe('page-1');
+  });
+
+  it.each(['automatic', 'manual'] as const)('stops a repeated %s continuation without claiming a complete source', async mode => {
+    host.focus?.({ focused: false });
+    const provider = mode === 'automatic' ? 'claude' : 'codex';
+    host.roots = [{ ...host.roots[0]!, provider }];
+    host.config.set('sessionNavigator.sources', host.roots);
+    const sourceId = sourceIdFor(host.roots[0]!);
+    host.scan.mockResolvedValueOnce({ ...snapshot, nextCursor: 'page-2', snapshot: { ...snapshot.snapshot, provider } });
+    host.scanPage.mockResolvedValueOnce({ ...snapshot, snapshot: { ...snapshot.snapshot, provider, nextCursor: 'page-2',
+      entities: [{ ...snapshot.snapshot.entities[0]!, nativeId: 'second' }], locations: [],
+    } });
+    await tree.refresh();
+    const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
+    if (mode === 'manual') expect(await tree.loadMoreSource(store.listSources()[0]!)).toMatchObject({ kind: 'committed', receipt: { nextCursor: null } });
+    const source = store.listSources()[0]!;
+    expect(source).toMatchObject({ entityCount: 2, truncated: true, updateAvailable: false });
+    expect(source.nextCursor).toBeUndefined();
+    expect(store.getChildren(sourceId).map(entity => entity.nativeId).sort()).toEqual(['second', 'thread-1']);
+    expect(await tree.loadMoreSource(source)).toEqual({ kind: 'unavailable' });
+    expect(host.scanPage).toHaveBeenCalledOnce();
+  });
+
+  it.each(['disabled', 'revoked without a delivered configuration event'] as const)(
+    'discards a late automatic continuation when the source is %s', async scenario => {
+    host.focus?.({ focused: false });
+    host.roots = [{ ...host.roots[0]!, provider: 'claude' }];
+    host.config.set('sessionNavigator.sources', host.roots);
+    const sourceId = sourceIdFor(host.roots[0]!);
+    const firstPage = { ...snapshot, nextCursor: 'page-2', snapshot: { ...snapshot.snapshot, provider: 'claude' as const } };
+    host.scan.mockResolvedValueOnce(firstPage);
+    let finish!: (value: SessionNavigatorScanResult) => void;
+    let signal!: AbortSignal;
+    host.scanPage.mockImplementationOnce((current: AbortSignal) => {
+      signal = current;
+      return new Promise<SessionNavigatorScanResult>(resolve => { finish = resolve; });
+    });
+    const pending = tree.refresh();
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    try {
+      if (scenario === 'disabled') {
+        host.config.set('sessionNavigator.enabled', false);
+        host.configuration?.({ affectsConfiguration: key => key === 'jsonlView.sessionNavigator' || key === 'jsonlView.sessionNavigator.enabled' });
+        expect(signal.aborted).toBe(true);
+      } else {
+        host.config.set('sessionNavigator.sources', []);
+        expect(signal.aborted).toBe(false);
+      }
+    } finally {
+      finish({ ...snapshot, snapshot: { ...firstPage.snapshot, entities: [{ ...snapshot.snapshot.entities[0]!, nativeId: 'late' }], locations: [] } });
+      await pending;
+    }
+    const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
+    expect(store.getChildren(sourceId).map(entity => entity.nativeId)).toEqual(['thread-1']);
+    expect(store.getSourcePageState(sourceId)).toMatchObject({ fingerprint: 'stable', nextCursor: 'page-2' });
   });
 
   it('retains an appended Claude continuation through the next unchanged polling tick', async () => {
@@ -3325,11 +3389,25 @@ describe('Session Navigator host lifecycle', () => {
     } finally { tree.dispose(); vi.useRealTimers(); }
   });
 
-  it('retains a retryable provider cursor after a temporary continuation failure', async () => {
-    host.scan.mockResolvedValueOnce({ ...snapshot, nextCursor: 'page-2', snapshot: { ...snapshot.snapshot, truncated: true } });
-    const { entity } = await loadedEntity(); host.scanPage.mockRejectedValueOnce(new Error('Temporary page read failure'));
-    await studioRequest({ type: 'load-more', selected: { sourceId: entity.sourceId, generation: entity.generation } }, { sourceId: entity.sourceId });
-    expect(await studioPage(entity.sourceId)).toMatchObject({ rows: [{ nativeId: entity.nativeId }], sources: [{ hasMore: true, status: 'error' }] });
+  it.each(['automatic', 'manual'] as const)('retains a retryable cursor after a temporary %s continuation failure', async mode => {
+    host.focus?.({ focused: false });
+    const provider = mode === 'automatic' ? 'claude' : 'codex';
+    host.roots = [{ ...host.roots[0]!, provider }];
+    host.config.set('sessionNavigator.sources', host.roots);
+    const sourceId = sourceIdFor(host.roots[0]!);
+    host.scan.mockResolvedValueOnce({ ...snapshot, nextCursor: 'page-2', snapshot: { ...snapshot.snapshot, provider } });
+    host.scanPage.mockRejectedValueOnce(new Error('Temporary page read failure'));
+    await tree.refresh();
+    const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
+    const source = store.listSources()[0]!;
+    if (mode === 'manual') expect(await tree.loadMoreSource(source)).toEqual({ kind: 'failed' });
+    expect(await studioPage(sourceId)).toMatchObject({ rows: [{ nativeId: 'thread-1' }], sources: [{ hasMore: true, status: 'error' }] });
+    expect(store.getSourcePageState(sourceId)).toMatchObject({ generation: source.generation, nextCursor: 'page-2', fingerprint: 'stable' });
+    host.scanPage.mockResolvedValueOnce({ ...snapshot, snapshot: { ...snapshot.snapshot, provider, truncated: true,
+      entities: [{ ...snapshot.snapshot.entities[0]!, nativeId: 'second' }], locations: [],
+    } });
+    expect(await tree.loadMoreSource(source)).toMatchObject({ kind: 'committed', receipt: { fromGeneration: source.generation, nextCursor: null } });
+    expect(store.listSources()[0]).toMatchObject({ entityCount: 2, truncated: true });
   });
 
   it('starts Kimi within the bounded three-provider scan window even when listed last', async () => {

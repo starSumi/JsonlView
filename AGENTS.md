@@ -46,7 +46,12 @@ summaries, timelines, and session catalog rows are disposable projections.
   source authorization and removal publication, compensation, and metadata-only
   admission. Its mutation methods queue the complete operation in call order,
   including any compensation. SessionNavigatorService retains discovery and
-  refresh orchestration.
+  refresh orchestration. Its initial refresh and Load More share the bounded
+  catalog continuation in experimental/session-navigator/catalog-continuation.ts.
+  Recheck source authority and the exact catalog cursor before appending. A
+  changed fingerprint retires the cursor while retaining committed rows. A
+  repeated cursor stops pagination while preserving partial coverage, and a
+  transient scan failure leaves the current cursor available to retry.
   views/sessions-workbench-provider.ts owns the singleton Studio panel,
   consumer and selected-target handoff; views/studio-reader-attachments.ts owns
   at most one active real-URI reader and one supersedable pending open. Reuse
