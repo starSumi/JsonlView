@@ -43,7 +43,9 @@ without source paths.
 | Concern | Owner | Evidence |
 | --- | --- | --- |
 | MCP JSON-RPC server, stdio framing, limit parser and trajectory wire schemas/serializers | `packages/mcp-server/src/` | Extension facades resolve to the package-owned exports; paired tests compare protocol metadata, schemas, errors and stop behavior. |
-| Extension source grants and product query integration | `src/mcp-server.ts`, `src/extension/mcp/trajectory-tools.ts`, `src/extension/rust-query-bridge.ts` | The sidecar receives the active authorized source; identity and authorization are rechecked at the product boundary. |
+| Extension source grants and product query integration | `src/mcp-server.ts`, `src/extension/mcp/trajectory-tools.ts` | The sidecar receives the active authorized source and rechecks identity and authorization at the product boundary. |
+| Shared bounded MCP raw queries | `packages/mcp-server/src/rust-query-bridge.ts` | The extension sidecar and standalone runtime use the same cancellation, grant recheck, budget, and settlement logic. |
+| Extension Rust query command | `src/extension/rust-query-bridge.ts` | The editor command loads the optional native addon and validates results against its bounded native-query contract. |
 | Standalone explicit file grants and portable query integration | `packages/mcp-server/src/mcp-server-runtime.ts`, `packages/mcp-server/src/cli.ts` | Synthetic stdio tests cover initialization, listing, bounded reads, invalid grants, EOF, signals and cancellation. |
 | Build integration | `esbuild.mjs`, package TypeScript build | The extension bundle contains the shared source; `verify:mcp-client` checks the built stdio sidecar against the official SDK client. |
 

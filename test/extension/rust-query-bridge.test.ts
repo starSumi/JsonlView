@@ -4,8 +4,8 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import { createMcpRustQueryHandler, RUST_QUERY_SCHEMA, RustQueryAuthorizationError, RustQueryBridge, readPortableRustQuery, type RustQueryBinding, type RustQueryRequest } from '../../src/extension/rust-query-bridge';
-import { createMcpRustQueryHandler as createPackageHandler, readPortableRustQuery as readPackagePortableRustQuery, RustQueryBridge as PackageBridge, type PortableRawOrdinalLocator } from '../../packages/mcp-server/src/rust-query-bridge.js';
+import { RUST_QUERY_SCHEMA, RustQueryAuthorizationError, RustQueryBridge, type RustQueryBinding, type RustQueryRequest } from '../../src/extension/rust-query-bridge';
+import { createMcpRustQueryHandler, readPortableRustQuery, RustQueryBridge as PackageBridge, type PortableRawOrdinalLocator } from '../../packages/mcp-server/src/rust-query-bridge.js';
 import { createPortableRawRecordIndex } from '../../packages/mcp-server/src/portable-raw-record-index.js';
 import { JsonlFileEngine } from '../../src/engine/jsonl-engine';
 
@@ -28,7 +28,7 @@ describe('standalone portable ordinal locator', () => {
   }
 
   function query(path: string, root: string, portableRawOrdinalLocator?: PortableRawOrdinalLocator) {
-    return createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+    return createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
       preferPortable: true,
       ...(portableRawOrdinalLocator === undefined ? {} : { portableRawOrdinalLocator }),
     });
@@ -62,7 +62,7 @@ describe('standalone portable ordinal locator', () => {
 
   it('learns a real SQLite checkpoint and invalidates it on append and shutdown', () => withSource(async (path, root) => {
     const cache = createPortableRawRecordIndex();
-    const indexed = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+    const indexed = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
       preferPortable: true, portableRawOrdinalLocator: cache.locate, portableRawOrdinalObserver: cache.observe,
     });
     const { reads, restore } = await trackReads(path);
@@ -92,7 +92,7 @@ describe('standalone portable ordinal locator', () => {
 
   it('reuses the verified boundary from a short page without changing its continuation', () => withSource(async (path, root) => {
     const cache = createPortableRawRecordIndex();
-    const indexed = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+    const indexed = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
       preferPortable: true, portableRawOrdinalLocator: cache.locate, portableRawOrdinalObserver: cache.observe,
     });
     const { reads, restore } = await trackReads(path);
@@ -113,7 +113,7 @@ describe('standalone portable ordinal locator', () => {
 
   it('keeps exact continuation checkpoints across more than 128 short pages', () => withSource(async (path, root) => {
     const cache = createPortableRawRecordIndex();
-    const indexed = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+    const indexed = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
       preferPortable: true, portableRawOrdinalLocator: cache.locate, portableRawOrdinalObserver: cache.observe,
     });
     const { reads, restore } = await trackReads(path);
@@ -136,7 +136,7 @@ describe('standalone portable ordinal locator', () => {
   it('does not publish observations after cancellation or grant withdrawal', () => withSource(async (path, root) => {
     const cache = createPortableRawRecordIndex();
     const grants = new Map([['source', path]]);
-    const indexed = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), grants, {
+    const indexed = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), grants, {
       preferPortable: true, portableRawOrdinalLocator: cache.locate, portableRawOrdinalObserver: cache.observe,
     });
     const controller = new AbortController();
@@ -160,7 +160,7 @@ describe('standalone portable ordinal locator', () => {
 
   it('does not hide a cold line-budget failure after learning at a larger budget', () => withSource(async (path, root) => {
     const cache = createPortableRawRecordIndex();
-    const indexed = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+    const indexed = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
       preferPortable: true, portableRawOrdinalLocator: cache.locate, portableRawOrdinalObserver: cache.observe,
     });
     try {
@@ -232,7 +232,7 @@ describe('standalone portable ordinal locator', () => {
         rows[start + stride - 1] = 10;
       }
       writeFileSync(path, rows);
-      const indexed = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+      const indexed = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
         preferPortable: true, portableRawOrdinalLocator: cache.locate, portableRawOrdinalObserver: cache.observe,
       });
       for (let ordinal = 0; ordinal <= 64; ordinal += 8) {
@@ -315,7 +315,7 @@ describe('standalone portable ordinal locator', () => {
 
   it('rejects a grant withdrawn during a cold read without an index', () => withSource(async (path, root) => {
     const grants = new Map([['source', path]]);
-    const cold = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), grants, { preferPortable: true });
+    const cold = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), grants, { preferPortable: true });
     const { restore } = await trackReads(path, (position) => {
       if (position === 0) grants.delete('source');
     });
@@ -334,7 +334,7 @@ describe('standalone portable ordinal locator', () => {
       if (failure === 'revoked') grants.delete('source');
       else controller.abort();
     }));
-    const execute = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), grants, {
+    const execute = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), grants, {
       preferPortable: true,
       portableRawOrdinalObserver: () => ({ line: () => undefined, publish }),
     });
@@ -343,7 +343,7 @@ describe('standalone portable ordinal locator', () => {
   }));
 
   it('does not deliver a page for a file rotated during query settlement', () => withSource(async (path, root) => {
-    const execute = createPackageHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
+    const execute = createMcpRustQueryHandler(new PackageBridge({ allowedRoots: [root] }), new Map([['source', path]]), {
       preferPortable: true,
       portableRawOrdinalObserver: () => ({ line: () => undefined, publish: () => queueMicrotask(() => {
         renameSync(path, join(root, 'settled-prior.jsonl'));
@@ -391,8 +391,7 @@ const physicalRecordCases = [
 ];
 
 describe.each([
-  { name: 'extension portable', read: readPortableRustQuery, skip: false },
-  { name: 'standalone portable', read: readPackagePortableRustQuery, skip: false },
+  { name: 'shared MCP portable', read: readPortableRustQuery, skip: false },
   {
     name: 'explicit rebuilt native addon',
     read: async (request: RustQueryRequest, _signal: AbortSignal) => {
@@ -498,7 +497,7 @@ describe('RustQueryBridge', () => {
       nextOrdinal: null,
       truncated: false,
     }));
-    const bridge = new RustQueryBridge({ binding: { abiVersion: () => 2, capabilities: () => 4, queryRecords: native } });
+    const bridge = new PackageBridge({ binding: { abiVersion: () => 2, capabilities: () => 4, queryRecords: native } });
     try {
       const query = createMcpRustQueryHandler(bridge, new Map([['local', file]]), { preferPortable: true });
       const result = await query({ arguments: { sourceId: 'local' }, signal: new AbortController().signal });

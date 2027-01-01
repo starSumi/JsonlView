@@ -19,7 +19,7 @@ import { createMcpServer } from '../../../packages/mcp-server/src/mcp-server-run
 import { MCP_QUERY_GUIDE } from '../../../packages/mcp-server/src/mcp-query-guide.js';
 import { isQueryAstV1 } from '../../../packages/mcp-server/src/contracts/query-ast.js';
 import { MCP_READ_PROFILE_IDS } from '../../../packages/mcp-server/src/profiles/mcp-visible-text.js';
-import { createMcpRustQueryHandler, RustQueryBridge } from '../../../src/extension/rust-query-bridge';
+import { createMcpRustQueryHandler, RustQueryBridge } from '../../../packages/mcp-server/src/rust-query-bridge.js';
 
 function transport() {
   return {
