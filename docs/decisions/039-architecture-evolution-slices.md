@@ -79,13 +79,14 @@ application use-case behind a reader port. The existing facades and wire shape
 remain in place for rollback; filesystem, provider, native, and domain roots
 remain deferred until their own contracts and evidence are ready.
 
-The query execution DTO now has a canonical owner in
-`src/shared/contracts/query-dto.ts`. The previous `src/shared/query-dto.ts`
-path remains as a deprecated compatibility facade, and production consumers
-use the canonical contract. Canonical-path serialization and parsing tests
-characterize the existing v1 wire shape and export surface; the rollback point
-is to restore the former implementation behind the retained facade. This
-contract-only move does not change query execution behavior.
+The product imports the query execution DTO and AST through
+`src/shared/contracts/query-dto.ts` and `src/shared/contracts/query-ast.ts`.
+Both facades re-export the canonical v1 validators from
+`packages/mcp-server/src/contracts/`, so the product and standalone runtime
+validate the same wire shape. The previous `src/shared/query-dto.ts` path
+remains available for compatibility. Serialization, parsing, and rejection
+tests characterize the v1 contract. To roll back the consolidation, restore
+the former implementations behind the same import paths.
 
 The paired measurement for these slices used the fixed 100,000-record,
 47,167,597-byte synthetic corpus with the Node scanner on Windows x64 / Node

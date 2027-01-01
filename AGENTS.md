@@ -75,6 +75,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   contracts/record-page-reader.ts owns shared page request validation and
   errors. The application port re-exports those contracts and keeps the
   product RowPage response type.
+  contracts/query-ast.ts and contracts/query-dto.ts own the bounded v1 query
+  wire validators used by the product and standalone runtime. Product
+  consumers import through the corresponding src/shared/contracts facades.
   Stdio servers expose a bundled query guide through resources/list and
   resources/read. Guide reads never consult registered source paths or grants;
   advertised tool schemas own the accepted tool arguments.
