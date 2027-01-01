@@ -247,7 +247,7 @@ export class StudioReaderAttachments {
     this.retireActive(undefined, 'unavailable', 'disposed');
   }
   /** The retained singleton must revalidate before requests or source publication resume. */
-  public async resume(): Promise<boolean> {
+  public async resume({ retryNativeRetirement = false }: { retryNativeRetirement?: boolean } = {}): Promise<boolean> {
     this.resumption?.abort();
     this.sourceValidation?.lifetime.abort();
     const resumption = new AbortController();
@@ -264,7 +264,7 @@ export class StudioReaderAttachments {
       // A delivery begun before this visibility barrier may fail while we join it.
       if (!delivered && earlierFlight?.retired === retired && ownsRetirement()) delivered = await this.replayRetirement();
       // OPENED completes the client handshake. Retry one fresh rejection for this exact retirement.
-      if (!delivered && ownsRetirement()) delivered = await this.replayRetirement();
+      if (!delivered && retryNativeRetirement && active === undefined && ownsRetirement()) delivered = await this.replayRetirement();
       if (!delivered || !current()) return false;
       if (!active) return this.active === undefined;
       if (this.active !== active) return false;

@@ -493,7 +493,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
         if (!readerReady && reader !== undefined) {
           const currentPanel = () => isCurrent() && panelReady && panel.visible && !panelDisposed;
           if (!currentPanel()) return;
-          const resumed = await reader.resume();
+          const resumed = await reader.resume({ retryNativeRetirement: true });
           if (!currentPanel()) return;
           readerReady = resumed;
         }

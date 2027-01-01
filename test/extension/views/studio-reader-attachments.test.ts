@@ -685,7 +685,7 @@ describe('Studio reader attachment owner', () => {
     expect(coordinator.captureActionDocument()).toBe(false);
 
     usable = true;
-    expect(await coordinator.resume()).toBe(true);
+    expect(await coordinator.resume({ retryNativeRetirement: true })).toBe(true);
     expect(attempts).toEqual([retirement, retirement, retirement]);
     expect(coordinator.captureActionDocument()).toBeUndefined();
     expect(document.dispose).toHaveBeenCalledTimes(1);
