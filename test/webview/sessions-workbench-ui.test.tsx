@@ -6,10 +6,9 @@ import {
   createSessionsBrowseRequest,
   resolveSessionsBrowseFlowReply,
   SessionsBrowseCoordinator,
-  SessionsWorkbenchRequestIdSequence,
-  SessionsWorkbenchLayout,
   type SessionsBrowseFlow,
-} from '../../src/webview/sessions-workbench';
+} from '../../src/webview/features/app-shell/session-browse-coordinator';
+import { SessionsWorkbenchLayout, SessionsWorkbenchRequestIdSequence } from '../../src/webview/sessions-workbench';
 import type { StudioSessionScope } from '../../src/shared/contracts/studio-sessions';
 import type { StudioWorkspaceRoute } from '../../src/webview/features/app-shell/studio-workspace-state';
 import { StudioInspectorPanel, type StudioInspector } from '../../src/webview/features/app-shell/StudioInspectorPanel';

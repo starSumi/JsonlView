@@ -4,6 +4,7 @@
 
 - Use one Host path to issue pending Sessions source grants.
 - Share scan-budget checks across physical, ordinal, field-sorted, and problem pages.
+- Isolate standalone Sessions browse sequencing from the workbench UI.
 - Isolate bounded field-sorted pagination in the read engine.
 - Share the startup lifecycle for native and attached readers, including the
   READY handshake, visibility resume, and startup status receipts.
