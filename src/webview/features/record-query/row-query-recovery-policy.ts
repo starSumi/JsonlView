@@ -1,4 +1,4 @@
-import type { RowPage, RowSort } from '@shared/types';
+import type { ColumnSpec, RowPage, RowSort } from '@shared/types';
 import type { WireRowScanBudget } from '@shared/scan-budget';
 import type { QueryMode } from '@webview/state';
 import {
@@ -59,6 +59,15 @@ export interface PendingViewportIntent extends AcceptedSnapshotIdentity {
   readonly options: RecoveryRowsOptions;
   readonly preserveOnRebuild: boolean;
   readonly restoreAfterRebuild: boolean;
+}
+
+export interface PendingRowsRequest extends PendingViewportIntent {
+  readonly followsTail?: boolean;
+  readonly preservesAnchor?: boolean;
+  readonly retryColumns: {
+    readonly columns?: readonly ColumnSpec[];
+    readonly filterColumns: readonly ColumnSpec[];
+  };
 }
 
 export interface RebuildViewportCapture extends AcceptedSnapshotIdentity {
