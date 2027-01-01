@@ -2,11 +2,16 @@
 
 ## Unreleased
 
+- Use the same reader confirmation and retirement rules in native editors and
+  the Sessions workbench.
 - Reload the Agent Sessions list from the Sessions workbench overview.
 - Restore the native document when its editor is selected again, and finish
   refreshing the Sessions list even when a session is opening.
 - Keep attached sessions independent in split editors. Export scope, index
   rebuild, Query Studio and MCP Operations follow the reader in the active split.
+- Run Sessions source authorization and removal through one queue so a failed
+  settings change can finish rolling back before the next change starts.
+- Consolidate snapshot validation for record reads, index updates, and source refresh.
 - Share the dataset adapter and shape discovery implementation across product and MCP imports.
 - Apply the same scan ceilings to physical, ordinal, and sorted row queries
   and problem scans. Require decimal strings for Webview scan byte limits.

@@ -41,8 +41,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   material metadata never grants source access. Embedded Sessions reuse the
   Navigator's catalog, refresh flights and polling owner.
   experimental/session-navigator/source-authorization-transactions.ts owns
-  serialized source authorization and removal publication, compensation, and
-  metadata-only admission. SessionNavigatorService retains discovery and
+  source authorization and removal publication, compensation, and metadata-only
+  admission. Its mutation methods queue the complete operation in call order,
+  including any compensation. SessionNavigatorService retains discovery and
   refresh orchestration.
   views/sessions-workbench-provider.ts owns the singleton Studio panel,
   consumer and selected-target handoff; views/studio-reader-attachments.ts owns
@@ -84,6 +85,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   Code APIs, Webview code, or provider-private storage.
 - src/engine/ owns bounded reads, byte/record indexes, parsing, schema, and
   query execution. It never writes the source file.
+  `snapshot-validation.ts` owns baseline fingerprints, read checks, refresh
+  classification, and the metadata-only index commit check. The engine retains
+  queue scheduling and closes its source handle after queued work settles.
 - src/profiles/ owns additive Agent and dataset semantics. Profiles preserve
   unknown records and expose evidence paths for derived fields; bounded dataset
   adapters keep JSONL physical rows and raw values authoritative. The matching
@@ -207,6 +211,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   of the document snapshot. Reject stale messages and mark a session current
   only after its matching authorized physical reveal. A pending target cannot
   replace the last confirmed marker merely by being requested or attached.
+  `use-studio-reader-attachment.ts` owns these Webview transitions for both
+  shells. Update the address synchronously to retire captured actions, and
+  preserve physical confirmation when the catalog only clears its current row.
   Keep Session info's exact inspection intent separate from that marker;
   resolve metadata only from the current accepted authorized catalog
   projection, with unavailable targets and intent/reader ownership governed by

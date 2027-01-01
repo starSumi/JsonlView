@@ -9,7 +9,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type * as vscode from 'vscode';
 import type { AuthorizedSourceSetting, SessionNavigatorBudget, SessionNavigatorScanResult } from '../../src/experimental/session-navigator/types';
 import { createNativeSessionNavigatorProvider } from '../../src/experimental/session-navigator/native-provider';
-import { SourceAuthorizationTransactions } from '../../src/experimental/session-navigator/source-authorization-transactions';
+import { EXCLUDED_SOURCES_KEY, SOURCES_SETTING, SourceAuthorizationTransactions } from '../../src/experimental/session-navigator/source-authorization-transactions';
 import { sourceIdFor } from '../../src/experimental/session-navigator/source-config';
 import { CollectionsError } from '../../src/application';
 import { STUDIO_SESSION_PROVIDERS, isStudioSessionsReply, isStudioSessionsRequest, type StudioCollectionIdentity, type StudioSessionsReply, type StudioSessionsRequest, type StudioSessionScope } from '../../src/shared/contracts/studio-sessions';
@@ -776,6 +776,21 @@ function grantOperation(grantId: string): string {
 
 function hostStudioRequest(body: Record<string, unknown>, signal = new AbortController().signal, owner?: string): Promise<StudioSessionsReply> {
   return tree.handleStudioCollections({ version: 1, revision: 1, scope: { provider: 'all', sort: 'activity' }, ...body } as StudioSessionsRequest, signal, () => true, owner);
+}
+
+async function holdSourceRemoval(setting: AuthorizedSourceSetting): Promise<() => Promise<StudioSessionsReply>> {
+  const controller = new AbortController();
+  let release!: () => void;
+  let entered!: () => void;
+  const started = new Promise<void>(resolve => { entered = resolve; });
+  host.persist.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; entered(); }));
+  const removal = hostStudioRequest({ type: 'source-remove', selected: { sourceId: sourceIdFor(setting), generation: 'unscanned' } }, controller.signal);
+  await Promise.race([started, removal.then(() => { throw new Error('Expected a pending source removal'); })]);
+  return () => {
+    controller.abort();
+    release();
+    return removal;
+  };
 }
 
 async function savedPreviewGrant() {
@@ -2073,26 +2088,25 @@ describe('Session Navigator host lifecycle', () => {
   it.each([false, true])('rejects a queued grant after Workspace owner presence changes from %s', async workspace => {
     const claude = { ...host.roots[0]!, provider: 'claude' as const };
     host.roots = [claude]; host.config.delete('sessionNavigator.sources');
-    if (workspace) host.workspaceConfig.set('sessionNavigator.sources', []);
+    const blocker: AuthorizedSourceSetting = { provider: 'generic', rootUri: pathToFileURL(join(root, 'blocking.jsonl')).href };
+    const initialLayer = workspace ? host.workspaceConfig : host.config;
+    initialLayer.set(SOURCES_SETTING, [blocker]);
     const grant = await studioRequest({ type: 'connect', providerId: 'claude', operationId: studioOperationId() });
     if (grant.type !== 'source-grant') throw new Error('Expected explicit consent');
-    const owner = tree as unknown as {
-      serializeSourceMutation(action: () => Promise<void>): Promise<void>;
-      authorizeSourceSettings(...args: unknown[]): Promise<boolean>;
-    };
-    let release!: () => void;
-    const blocking = owner.serializeSourceMutation(() => new Promise<void>(resolve => { release = resolve; }));
-    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-    const authorization = vi.spyOn(owner, 'authorizeSourceSettings');
+    const release = await holdSourceRemoval(blocker);
+    const enqueue = vi.spyOn(SourceAuthorizationTransactions.prototype, 'authorizeSourceSettings');
     const confirming = studioRequest({ type: 'source-grant-confirm', grantId: grant.grant.grantId, providerId: 'claude',
       operationId: grantOperation(grant.grant.grantId) });
-    await vi.waitFor(() => expect(authorization).toHaveBeenCalledOnce());
-    if (workspace) host.workspaceConfig.delete('sessionNavigator.sources');
-    else host.workspaceConfig.set('sessionNavigator.sources', []);
-    release(); await blocking;
+    try {
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      if (workspace) host.workspaceConfig.delete(SOURCES_SETTING);
+      else host.workspaceConfig.set(SOURCES_SETTING, []);
+    } finally {
+      expect(await release()).toMatchObject({ outcome: 'cancelled' });
+    }
     expect(await confirming).toMatchObject({ type: 'done', outcome: 'cancelled' });
-    expect(host.config.has('sessionNavigator.sources')).toBe(false);
-    expect(host.workspaceConfig.has('sessionNavigator.sources')).toBe(!workspace);
+    expect(host.config.get(SOURCES_SETTING)).toEqual(workspace ? undefined : [blocker]);
+    expect(host.workspaceConfig.get(SOURCES_SETTING)).toEqual(workspace ? undefined : []);
     expect(host.configurationWrites).toEqual([]);
     expect(host.scan).not.toHaveBeenCalled(); expect(host.probe).not.toHaveBeenCalled();
   });
@@ -3187,18 +3201,17 @@ describe('Session Navigator host lifecycle', () => {
   it('cancels a queued source grant after disposal without starting its publication', async () => {
     host.config.set('sessionNavigator.enabled', false); host.config.set('sessionNavigator.sources', []);
     const active = await savedPreviewGrant(); const queued = await savedPreviewGrant();
-    const enqueueAuthorization = vi.spyOn(SourceAuthorizationTransactions.prototype, 'serialize');
-    const startAuthorization = vi.spyOn(SourceAuthorizationTransactions.prototype, 'authorizeSourceSettings');
     host.persist.mockClear();
     let finish!: () => void;
     host.persist.mockImplementationOnce(() => new Promise<void>(resolve => { finish = resolve; }));
     const activeConfirmation = confirmSavedGrant(active);
     await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    const enqueue = vi.spyOn(SourceAuthorizationTransactions.prototype, 'authorizeSourceSettings');
     const queuedConfirmation = confirmSavedGrant(queued);
 
     try {
-      await vi.waitFor(() => expect(enqueueAuthorization).toHaveBeenCalledTimes(2));
-      expect(startAuthorization).toHaveBeenCalledOnce();
+      await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+      expect(host.persist).toHaveBeenCalledOnce();
     } finally {
       tree.dispose();
       finish();
@@ -3207,7 +3220,6 @@ describe('Session Navigator host lifecycle', () => {
 
     expect(await activeConfirmation).toMatchObject({ outcome: 'cancelled' });
     expect(await queuedConfirmation).toMatchObject({ outcome: 'cancelled' });
-    expect(startAuthorization).toHaveBeenCalledTimes(2);
     expect(host.persist).toHaveBeenCalledOnce();
     expect(host.config.get('sessionNavigator.sources')).toEqual([]);
     expect(host.updates).not.toHaveBeenCalled();
@@ -3384,6 +3396,62 @@ describe('Session Navigator host lifecycle', () => {
     expect(results).toEqual([expect.objectContaining({ outcome: 'accepted' }), expect.objectContaining({ outcome: 'accepted' })]);
     expect((host.config.get('sessionNavigator.sources') as AuthorizedSourceSetting[]).map(source => source.rootUri).sort()).toEqual(paths.map(path => pathToFileURL(path).toString()).sort());
     expect(host.picker).not.toHaveBeenCalled(); expect(host.input).not.toHaveBeenCalled();
+  });
+
+  it('finishes compensating a failed transaction before starting a queued removal and subsequent authorization', async () => {
+    const original = host.roots[0]!;
+    const rejected: AuthorizedSourceSetting = { provider: 'generic', rootUri: pathToFileURL(join(root, 'rejected.jsonl')).href };
+    const accepted: AuthorizedSourceSetting = { provider: 'generic', rootUri: pathToFileURL(join(root, 'accepted.jsonl')).href };
+    const sources = () => host.config.get(SOURCES_SETTING) as readonly AuthorizedSourceSetting[];
+    let failPublication!: () => void;
+    let completeCompensation!: () => void;
+    const publication = new Promise<void>(resolve => { failPublication = resolve; });
+    const compensation = new Promise<void>(resolve => { completeCompensation = resolve; });
+    const publish = vi.fn(async (value: unknown) => { host.config.set(SOURCES_SETTING, value); })
+      .mockImplementationOnce(async value => {
+        host.config.set(SOURCES_SETTING, value);
+        await publication;
+        throw new Error('Synthetic lost publication response');
+      })
+      .mockImplementationOnce(async value => {
+        await compensation;
+        host.config.set(SOURCES_SETTING, value);
+      });
+    const invalidate = vi.fn();
+    const sameSettings = (left: readonly AuthorizedSourceSetting[], right: readonly AuthorizedSourceSetting[]) =>
+      JSON.stringify(left.map(sourceIdFor).sort()) === JSON.stringify(right.map(sourceIdFor).sort());
+    const owner = new SourceAuthorizationTransactions({
+      context: { globalState: { ...collectionsState(), get: (key: string, fallback: unknown) => host.state.get(key) ?? fallback } } as unknown as vscode.ExtensionContext,
+      isDisposed: () => false, configuredSources: sources, registeredSettings: sources,
+      configurationMutation: () => ({
+        previous: sources(), read: sources, current: () => true,
+        matches: value => JSON.stringify(sources()) === JSON.stringify(value), update: publish,
+      }),
+      sameSourceSettings: sameSettings, sameLocalPath: (left, right) => left === right,
+      validateSetting: async () => undefined, abortAndInvalidate: invalidate, afterRemovalCommitted: () => undefined,
+      registerSavedFileMetadata: async () => undefined, fireChanged: () => undefined, isEnabled: () => false, refresh: async () => undefined,
+    });
+    const failed = expect(owner.authorizeSourceSetting(rejected)).rejects.toThrow('Synthetic lost publication response');
+    await vi.waitFor(() => expect(publish).toHaveBeenCalledOnce());
+    const removal = owner.removeSource(sourceIdFor(original), () => false);
+    const next = owner.authorizeSourceSettings([accepted], () => false, false, false);
+    try {
+      expect(invalidate).not.toHaveBeenCalled();
+      failPublication();
+      await vi.waitFor(() => expect(publish).toHaveBeenCalledTimes(2));
+      expect(invalidate).not.toHaveBeenCalled();
+      expect(sources()).toEqual([original, rejected]);
+    } finally {
+      failPublication();
+      completeCompensation();
+      await Promise.allSettled([failed, removal, next]);
+    }
+    await failed;
+    await expect(removal).resolves.toBe(true);
+    await expect(next).resolves.toBe(true);
+    expect(invalidate).toHaveBeenCalledExactlyOnceWith(sourceIdFor(original));
+    expect(sources()).toEqual([accepted]);
+    expect(host.state.get(EXCLUDED_SOURCES_KEY)).toEqual([sourceIdFor(original)]);
   });
 
   it('expires a prepared grant during pending canonical validation without publishing authorization', async () => {
@@ -3645,7 +3713,8 @@ describe('Session Navigator host lifecycle', () => {
   });
 
   it.each(['enqueue', 'start', 'commit'] as const)('revalidates grant expiry at the %s mutation boundary', async boundary => {
-    host.config.set('sessionNavigator.sources', []); host.config.set('sessionNavigator.enabled', false);
+    const initial = boundary === 'start' ? host.roots : [];
+    host.config.set(SOURCES_SETTING, initial); host.config.set('sessionNavigator.enabled', false);
     const path = join(root, 'ttl.jsonl'); await writeFile(path, '{}\n');
     host.dialog.mockResolvedValueOnce([{ toString: () => pathToFileURL(path).toString() }]);
     const operationId = studioOperationId();
@@ -3653,18 +3722,22 @@ describe('Session Navigator host lifecycle', () => {
     if (grant.type !== 'source-grant') throw new Error('Expected file grant');
     const expire = () => { vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 5 * 60_000 + 1); };
     let release!: () => void;
-    let blocking: Promise<unknown> | undefined;
     if (boundary === 'enqueue') expire();
-    if (boundary === 'start') {
-      blocking = (tree as unknown as { serializeSourceMutation(action: () => Promise<void>): Promise<void> }).serializeSourceMutation(() => new Promise<void>(resolve => { release = resolve; }));
-      await vi.waitFor(() => expect(release).toBeTypeOf('function'));
-    }
+    const cancelRemoval = boundary === 'start' ? await holdSourceRemoval(host.roots[0]!) : undefined;
     if (boundary === 'commit') host.updates.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+    const enqueue = vi.spyOn(SourceAuthorizationTransactions.prototype, 'authorizeSourceSettings');
     const pending = hostStudioRequest({ type: 'source-grant-confirm', providerId: 'generic', grantId: grant.grant.grantId, operationId });
-    if (boundary === 'start') { await vi.waitFor(() => expect(host.validateSource).toHaveBeenCalledTimes(2)); expire(); release(); }
+    if (cancelRemoval !== undefined) {
+      try {
+        await vi.waitFor(() => expect(enqueue).toHaveBeenCalledOnce());
+        expire();
+      } finally {
+        expect(await cancelRemoval()).toMatchObject({ outcome: 'cancelled' });
+      }
+    }
     if (boundary === 'commit') { await vi.waitFor(() => expect(release).toBeTypeOf('function')); expire(); release(); }
-    expect(await pending).toMatchObject({ outcome: 'unavailable', reason: 'grant-expired' }); await blocking;
-    expect(host.config.get('sessionNavigator.sources')).toEqual([]);
+    expect(await pending).toMatchObject({ outcome: 'unavailable', reason: 'grant-expired' });
+    expect(host.config.get(SOURCES_SETTING)).toEqual(initial);
     expect(host.updates).toHaveBeenCalledTimes(boundary === 'commit' ? 2 : 0);
     expect(host.state.get('sessionNavigator.excludedDefaultSources') ?? []).toEqual([]);
     expect(host.scan).not.toHaveBeenCalled(); expect(host.probe).not.toHaveBeenCalled();
@@ -3937,16 +4010,24 @@ describe('Host consent for a detected Codex split state root', () => {
     const grant = await splitRootGrant(true, true);
     const competitor: AuthorizedSourceSetting = { ...grant.setting, stateRootUri: pathToFileURL(root).toString() };
     host.state.set('sessionNavigator.excludedDefaultSources', [sourceIdFor(grant.setting)]);
-    let release!: () => void; let queued: Promise<void> | undefined;
+    let release!: () => void;
     if (boundary === 'consent') host.warning.mockImplementationOnce(() => new Promise<string>(resolve => { release = () => resolve('Authorize source'); }));
     else host.warning.mockResolvedValueOnce('Authorize source');
-    if (boundary === 'queue') queued = (tree as unknown as { serializeSourceMutation(action: () => Promise<void>): Promise<void> })
-      .serializeSourceMutation(() => new Promise<void>(resolve => { release = resolve; }));
+    const cancelRemoval = boundary === 'queue' ? await holdSourceRemoval(grant.legacySetting) : undefined;
+    const enqueue = vi.spyOn(SourceAuthorizationTransactions.prototype, 'authorizeSourceSettings');
     if (boundary === 'exclusion') host.persist.mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
     const pending = grant.confirm();
-    await vi.waitFor(() => { expect(release).toBeTypeOf('function'); expect(host.warning).toHaveBeenCalledOnce(); });
-    host.config.set('sessionNavigator.sources', [grant.legacySetting, competitor]);
-    release(); await queued;
+    try {
+      await vi.waitFor(() => {
+        expect(host.warning).toHaveBeenCalledOnce();
+        if (cancelRemoval === undefined) expect(release).toBeTypeOf('function');
+        else expect(enqueue).toHaveBeenCalledOnce();
+      });
+      host.config.set(SOURCES_SETTING, [grant.legacySetting, competitor]);
+    } finally {
+      if (cancelRemoval !== undefined) expect(await cancelRemoval()).toMatchObject({ outcome: 'cancelled' });
+      else release?.();
+    }
     expect(await pending).toMatchObject({ outcome: boundary === 'consent' ? 'unavailable' : 'cancelled' });
     expect(host.config.get('sessionNavigator.sources')).toEqual([grant.legacySetting, competitor]);
     expect(host.state.get('sessionNavigator.excludedDefaultSources')).toEqual([sourceIdFor(grant.setting)]);

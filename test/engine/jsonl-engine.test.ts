@@ -2118,6 +2118,57 @@ describe('JsonlFileEngine refresh classification and lifecycle', () => {
     await expect(engine.getRows({ limit: 10 })).rejects.toMatchObject({ code: 'SOURCE_CHANGED' });
   });
 
+  it.each(['append', 'mtime change'] as const)('retries snapshot validation after a second write overlaps the %s check', async (change) => {
+    const { engine, path } = await fixture('{"a":1}\n');
+    if (change === 'append') {
+      await appendFile(path, '{"a":2}\n');
+    } else {
+      const later = new Date(Date.now() + 2_000);
+      await utimes(path, later, later);
+    }
+
+    const fingerprint = sourceReads.fingerprintWholeRange;
+    const scan = vi.spyOn(sourceReads, 'fingerprintWholeRange').mockImplementationOnce(async (...args) => {
+      const oldRange = await fingerprint(...args);
+      await appendFile(path, '{"a":3}\n');
+      return oldRange;
+    });
+    try {
+      await expect(engine.getRows({ limit: 1 })).rejects.toMatchObject({ code: 'SOURCE_CHANGED', sourceUpdating: true });
+      expect(scan).toHaveBeenCalledOnce();
+    } finally {
+      scan.mockRestore();
+    }
+
+    const recovered = await engine.getRows({ limit: 1 });
+    expect(recovered.rows[0]?.genericSummary).toBe('{"a":1}');
+
+    await writeFile(path, '{"b":1}\n{"a":2}\n{"a":3}\n');
+    await expect(engine.getRows({ limit: 1 })).rejects.toMatchObject({ code: 'SOURCE_CHANGED', sourceUpdating: false });
+    await writeFile(path, '{"a":1}\n{"a":2}\n{"a":3}\n');
+    await expect(engine.getRows({ limit: 1 })).rejects.toMatchObject({ code: 'SOURCE_CHANGED', sourceUpdating: false });
+  });
+
+  it('returns unknown when a second append lands before refresh classification settles', async () => {
+    const { engine, path } = await fixture('{"a":1}\n');
+    await appendFile(path, '{"a":2}\n');
+
+    const fingerprint = sourceReads.fingerprintWholeRange;
+    const scan = vi.spyOn(sourceReads, 'fingerprintWholeRange').mockImplementationOnce(async (...args) => {
+      const oldRange = await fingerprint(...args);
+      await appendFile(path, '{"a":3}\n');
+      return oldRange;
+    });
+    try {
+      await expect(engine.classifyRefresh()).resolves.toMatchObject({ kind: 'unknown' });
+      expect(scan).toHaveBeenCalledOnce();
+    } finally {
+      scan.mockRestore();
+    }
+
+    await expect(engine.classifyRefresh()).resolves.toMatchObject({ kind: 'append' });
+  });
+
   it('does not classify a middle rewrite followed by append as append-only growth', async () => {
     const lines = Array.from(
       { length: 20_000 },

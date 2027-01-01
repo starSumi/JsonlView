@@ -45,7 +45,12 @@ vi.mock('react', async importOriginal => {
     const effect: Effect = { deps }; hooks.slots[index] = effect;
     hooks[phase].push(() => { previous?.cleanup?.(); effect.cleanup = setup() || undefined; });
   };
-  const replacements = { useState, useRef, useMemo, useEffect: effectHook('effects'), useLayoutEffect: effectHook('layoutEffects'),
+  const useEffectEvent = <Args extends readonly unknown[], Result>(callback: (...args: Args) => Result) => {
+    const latest = useRef(callback);
+    latest.current = callback;
+    return useMemo(() => (...args: Args) => latest.current(...args), []);
+  };
+  const replacements = { useState, useRef, useMemo, useEffect: effectHook('effects'), useLayoutEffect: effectHook('layoutEffects'), useEffectEvent,
     useCallback: <T,>(callback: T, deps: readonly unknown[]) => useMemo(() => callback, deps) };
   return { ...react, ...replacements, default: { ...react, ...replacements } };
 });
@@ -1337,7 +1342,7 @@ describe('standalone Sessions typed invalidation', () => {
     expect((f.layout().center as ReactElement<Parameters<typeof StudioReader>[0]>).props.dataActive).toBe(true);
   });
 
-  it('keeps Query disabled until the matching reader is shown and disables it after retirement', () => {
+  it('enables Query for the shown reader even after the catalog clears its current row', () => {
     const f = fixture();
     const address = { generation, attachmentId: '00000000-0000-4000-8000-000000000003', navigationRevision: 3 };
     const source = { uri: 'file:///synthetic-query.jsonl', documentId: 'query-doc', generation: 'query-physical', epoch: 1, pageSize: 100 };
@@ -1347,6 +1352,13 @@ describe('standalone Sessions typed invalidation', () => {
     f.dispatch({ ...address, protocolVersion: 1, type: 'STUDIO_READER_SHOWN',
       selected: { sourceId: 'source', generation: 'catalog-1', nativeId: 'session-query' },
       source: { documentId: source.documentId, generation: source.generation, epoch: source.epoch } }); f.commit();
+    expect(f.layout().onOpenQuery).toBeTypeOf('function');
+    expect(f.projection().currentSession?.nativeId).toBe('session-query');
+
+    f.changed(undefined, 'catalog-refresh'); f.commit();
+    const list = f.sent.filter(message => message.payload.type === 'list').at(-1)!;
+    f.reply(list, { version: 1, revision: list.payload.revision, type: 'page', enabled: false, sources: [], rows: [] });
+    expect(f.projection().currentSession).toBeUndefined();
     expect(f.layout().onOpenQuery).toBeTypeOf('function');
 
     f.dispatch({ ...address, protocolVersion: 1, type: 'STUDIO_READER_RETIRED', reason: 'unavailable' }); f.commit();
