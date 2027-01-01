@@ -1,13 +1,11 @@
 import { useEffect, useEffectEvent, useState, type Dispatch } from 'react';
 import type { ExtensionMessage } from '@shared/types';
 import { acceptedProfileSession, profileTransition, type AcceptedProfileSession } from './profile-transition';
-import { legacyRowProjectionPlan, rowProjectionPlanCovers } from '@shared/row-projection';
 import { nextInvalidationReason, canReadSnapshot, type PersistedWorkspaceState, type RequestKind, type WorkspaceAction, type WorkspaceState } from '@webview/state';
-import { acceptedRowsNeedProfileRefresh, projectionIntentKey, navigatorUiState } from '@features/workspace/projections';
-import { rowProjectionPlanForView } from '@features/record-query/row-projection-policy';
+import { navigatorUiState } from '@features/workspace/projections';
 import type { AppRuntime } from '@webview/runtime/app-runtime';
 import type { VsCodeMessageClient } from '@webview/protocol-client';
-import type { RowQueryController, RowsRequestOptions } from '@webview/features/record-query/row-query-controller';
+import type { RowQueryController } from '@webview/features/record-query/row-query-controller';
 import type { LineageNavigation } from '@webview/features/record-lineage/use-lineage-navigation';
 import type { RecordLineageUiController } from '@webview/features/record-lineage/controller';
 import type { useDatasetTableLens } from '@webview/features/record-query';
@@ -17,6 +15,7 @@ import type { StudioWorkspaceController } from './use-studio-workspace';
 import type { NavigatorBridgeState } from '@widgets/detail-drawer';
 import type { StudioNavigationBootstrap } from '@shared/contracts/studio-sessions';
 import { createReaderStartup } from './reader-startup';
+import type { createReaderPageSupplement } from './reader-page-supplement';
 
 interface RefBox<Value> { current: Value }
 
@@ -54,10 +53,8 @@ export interface WorkspaceProtocolOptions {
   readonly indexingComplete: RefBox<boolean>;
   readonly queryOwnerActive: RefBox<boolean>;
   readonly schemaRequestId: RefBox<string>;
-  readonly projectionRefreshAttempt: RefBox<string>;
-  readonly failedRowsRequestOptions: RefBox<RowsRequestOptions | undefined>;
+  readonly pageSupplement: Pick<ReturnType<typeof createReaderPageSupplement>, 'recordFailure' | 'clearFailure' | 'retireRetry'>;
   readonly datasetTableLens: RefBox<boolean>;
-  readonly readerPageError: (value: boolean) => void;
   readonly insightsError: (value: string | undefined) => void;
   readonly schemaError: (value: boolean) => void;
   readonly previewStatus: (value: import('@shared/types').TemporaryPreviewStatus) => void;
@@ -89,10 +86,10 @@ export function useWorkspaceProtocol(options: WorkspaceProtocolOptions, reader: 
 function handleWorkspaceMessage(options: WorkspaceProtocolOptions, startup: ReturnType<typeof createReaderStartup>, message: ExtensionMessage): void {
   const {
     acceptedNavigationId, acceptedSession, automaticFullDetailKey, cancelReadRequests, client,
-    consumedNavigationId, datasetTable, datasetTableLens, detailIntent, dispatch, embeddedStudio, failedRowsRequestOptions, finishCancelled,
+    consumedNavigationId, datasetTable, datasetTableLens, detailIntent, dispatch, embeddedStudio, finishCancelled,
     followMode, indexingComplete, initialNavigationPending, insightsError, invalidation, lineageController, lineageNavigation,
-    navigatorState, navigation, operations, pageActionOwner, previewStatus, projectionRefreshAttempt, queryController,
-    queryDraftScope, queryOwnerActive, queryResultRequest, queryWorkbench, readerActive, readerIsEmbedded, readerPageError,
+    navigatorState, navigation, operations, pageActionOwner, pageSupplement, previewStatus, queryController,
+    queryDraftScope, queryOwnerActive, queryResultRequest, queryWorkbench, readerActive, readerIsEmbedded,
     reveal, runtime, schemaError, schemaRequestId, selectedDetailKey, state, studioWorkspace,
   } = options;
 
@@ -136,28 +133,9 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, startup: Retu
   if (message.type === 'PREVIEW_STATUS') { previewStatus(message.payload); return; }
   if (message.type === 'NAVIGATOR_STATUS') navigatorState(navigatorUiState(message.payload));
   if (message.type === 'ERROR' && state.current.pending.rows?.id === message.requestId) {
-    failedRowsRequestOptions.current = message.payload.recoverable
-      && message.payload.code !== 'SNAPSHOT_MISMATCH' && message.payload.code !== 'SNAPSHOT_RELOAD_FAILED'
-      ? queryController.retryOptionsFor(message.requestId) : undefined;
-    readerPageError(true);
-    const failedState = state.current;
-    if (failedState.page !== undefined && failedState.summary !== undefined) {
-      const required = rowProjectionPlanForView(
-        failedState.activeTab,
-        failedState.displayMode,
-        failedState.summary.profileId,
-        datasetTableLens.current,
-      );
-      const available = failedState.page.projection ?? legacyRowProjectionPlan(
-        failedState.pageProjectionProfileId ?? failedState.summary.profileId,
-      );
-      if (!rowProjectionPlanCovers(available, required) || acceptedRowsNeedProfileRefresh(failedState)) {
-        projectionRefreshAttempt.current = projectionIntentKey(failedState, required);
-      }
-    }
+    pageSupplement.recordFailure(message, state.current, datasetTableLens.current, queryController);
   } else if (message.type === 'ROWS' && state.current.pending.rows?.id === message.requestId) {
-    failedRowsRequestOptions.current = undefined;
-    readerPageError(false);
+    pageSupplement.clearFailure();
   }
   if (message.type === 'ERROR' && acceptedSession.current === undefined) {
     startup.onReadyError(runtime, message.requestId);
@@ -172,7 +150,7 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, startup: Retu
   } else if (openedGenerationChanged) invalidation.current = undefined;
   if (openedGenerationChanged || openedProjectionChanged || message.type === 'SOURCE_INVALIDATED' || message.type === 'PROFILE_CHANGED') {
     if (message.type !== 'SOURCE_INVALIDATED' || !canReadSnapshot(invalidation.current)) {
-      failedRowsRequestOptions.current = undefined;
+      pageSupplement.retireRetry();
       queryResultRequest.current = undefined;
     }
     pageActionOwner.current = {};
