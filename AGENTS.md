@@ -471,7 +471,8 @@ Use narrower gates when appropriate:
 
 - scripts/check-biome.mjs owns complete baseline-scoped changed-file selection;
   bound invocation length without dropping files, diagnostics or batch failures.
-  Keep the RecordTable DOM smoke's exact path in the Biome file scope.
+  Keep the AppShell, RecordTable, and Query Studio placement DOM smoke paths
+  in the Biome file scope.
 - pnpm exec vitest run <test-file> -t <test-name> for a focused behavior
   change; do not pass an extra `--` through the pnpm script runner.
 - pnpm native:check, pnpm native:fmt, pnpm native:clippy, and pnpm native:test

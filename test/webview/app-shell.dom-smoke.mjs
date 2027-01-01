@@ -21,6 +21,7 @@ await assertOutsideTree(product, output, 'AppShell DOM evidence');
 await mkdir(output, { recursive: true });
 await writeFile(join(output, 'app-shell.dom-smoke.mjs'), await readFile(fileURLToPath(import.meta.url)));
 const profile = await mkdtemp(join(tmpdir(), 'jsonlview-app-shell-browser-'));
+if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-app-shell-browser-`)) throw new Error('Unexpected browser profile path');
 const source = (path) => JSON.stringify(join(product, path).replaceAll('\\', '/'));
 const identity = await createExecutionIdentity({ rootDirectory: product, buildMode: 'test' });
 const bundled = await build({
@@ -1528,6 +1529,5 @@ try {
     new Promise((done) => browser.once('exit',done)),new Promise((done) => setTimeout(done,3000)),
   ]);
   if (browser.exitCode===null) browser.kill();
-  if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-app-shell-browser-`)) throw new Error('Unexpected browser profile path');
   await rm(profile,{recursive:true,force:true,maxRetries:3}).catch(() => {});
 }
