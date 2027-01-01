@@ -3,7 +3,7 @@
 ## Unreleased
 
 - Keep the current page readable if loading newly selected columns fails. Retry
-  the page from the error banner.
+  the page from the table.
 
 - When ACP diagnostic sends overlap, wait for the old session to close before
   starting the latest confirmed send. Cancel pending sends when the extension stops.

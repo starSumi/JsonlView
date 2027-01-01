@@ -1035,7 +1035,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   } : queryShell.sessionsHeaderProps;
   const retryRows = (): void => {
     if (!readerActiveRef.current || !canReadSnapshot(invalidationRef.current)
-      || clientRef.current.hasPending('rows')) return;
+      || clientRef.current.hasPending('rows') || clientRef.current.hasPending('rebuild')) return;
     const retryOptions = failedRowsRequestOptionsRef.current ?? queryController.currentViewportOptions();
     requestRows({ ...retryOptions,
       projection: rowProjectionPlanForView(state.activeTab, state.displayMode, state.summary?.profileId, datasetTableLensRef.current) }, { preserveOnRebuild: true });
@@ -1044,10 +1044,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const sourceFeedback = <StudioReaderSourceFeedback invalidationReason={state.invalidationReason} error={state.error}
     summaryAvailable={summary !== undefined} status={diagnosticActionStatus} onDiagnose={diagnoseError}
     onReload={rebuild} reloadBusy={Boolean(state.pending.rebuild)}
-    onRetryRows={showRowsProjectionFailure && canReadSnapshot(state.invalidationReason)
-      && failedRowsRequest !== undefined ? () => {
-        if (failedRowsRequestOptionsRef.current === failedRowsRequest) retryRows();
-      } : undefined}
     onDismiss={() => dispatch({ type: 'DISMISS_ERROR' })} />;
   const queryContent = <TopQueryStudio
     key={queryDraftScope} queryMode={queryController.queryMode} {...queryDraftOwnerProps(queryDraftOwner)} draftOwnerActive={queryOwnerActive}
@@ -1208,6 +1204,10 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         onSelectProblem={selectProblem}
         onContinueProblems={continueProblems}
         onRetryRows={retryRows}
+        onRetryPage={showRowsProjectionFailure && canReadSnapshot(state.invalidationReason)
+          && failedRowsRequest !== undefined ? () => {
+            if (failedRowsRequestOptionsRef.current === failedRowsRequest) retryRows();
+          } : undefined}
         onInsightDimensionChange={(dimension) => {
           dispatch({ type: 'SET_INSIGHT_DIMENSION', dimension });
           requestInsights({ dimension, minimumRevision: state.analysisIntentRevision + 1 });

@@ -3642,7 +3642,6 @@ describe('App column presentation and projection boundary', () => {
     const retry = buttonWithin(newerFailedStatusChildren, 'Retry');
     expect(retry).toBeDefined();
     retry?.props.onClick?.();
-    retry?.props.onClick?.();
     commit();
     const retriedPage = last('GET_ROWS');
     expect(retriedPage.payload.projection).toEqual({ conversation: false, dataset: true });
@@ -3906,8 +3905,12 @@ describe('App column presentation and projection boundary', () => {
     expect(props(RecordTable).loading).toBe(false);
 
     const feedback = props(StudioReaderSourceFeedback);
-    const retry = buttonWithin(StudioReaderSourceFeedback(feedback), 'Retry page');
+    feedback.onDismiss();
+    commit();
+    expect(renderedWorkspaceSurfaceProps!.state.error).toBeUndefined();
+    const retry = buttonWithin(elementByClassName('record-page-retry'), 'Retry page');
     expect(retry).toBeDefined();
+    retry?.props.onClick?.();
     retry?.props.onClick?.();
     commit();
     expect(rowRequests()).toHaveLength(count + 1);
@@ -3915,6 +3918,7 @@ describe('App column presentation and projection boundary', () => {
     expect(retried.payload).toEqual(supplement.payload);
     deliver('ROWS', page([status, prompt], 20), retried);
     expect(visibleValues()).toEqual(['21', '$.status 20', '$.prompt 20']);
+    expect(elementByClassName('record-page-retry')).toBeUndefined();
   });
 
   it('refreshes a missing field and preserves the active query and viewport', () => {
