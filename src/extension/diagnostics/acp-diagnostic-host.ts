@@ -225,6 +225,7 @@ export function createAcpDiagnosticHost(ports: AcpDiagnosticHostPorts) {
       const resultDocument = await vscode.workspace.openTextDocument({ language: 'json', content: JSON.stringify(transcript, null, 2) });
       if (acpSession !== activeAcpSession) return;
       await vscode.window.showTextDocument(resultDocument, { preview: true });
+      if (acpSession !== activeAcpSession) return;
       if (cancellationRequested || cancelledByAgent) {
         void vscode.window.showInformationMessage('The ACP diagnostic request was cancelled. The bounded transcript is open.');
       } else {

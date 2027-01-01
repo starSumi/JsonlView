@@ -376,6 +376,55 @@ describe('ACP side-agent diagnostic routing', () => {
     }
   }, 15_000);
 
+  it.each([
+    { transition: 'replaced', stopReason: 'cancelled', expectedNotifications: 1 },
+    { transition: 'shut down', stopReason: 'end_turn', expectedNotifications: 0 },
+  ])('suppresses the completion message when the session is $transition while showing its transcript', async ({ transition, stopReason, expectedNotifications }) => {
+    host.trusted = true;
+    host.command = process.execPath;
+    const { createAcpDiagnosticHost } = await import('../../../src/extension/diagnostics/acp-diagnostic-host');
+    const { buildDiagnosticEnvelope } = await import('../../../src/extension/diagnostics/diagnostic-context');
+    const { AcpSessionManager } = await import('../../../src/extension/acp/session-manager');
+    const diagnosticHost = createAcpDiagnosticHost({
+      activeResourceUri: () => undefined,
+      output: () => undefined,
+      sideAgentDiagnostics: () => undefined,
+    });
+    const context = { extensionPath: fixtureExtensionPath } as never;
+    const send = (message: string) => diagnosticHost.sendConfiguredDiagnosticViaAcp(
+      buildDiagnosticEnvelope({ stage: 'test', name: 'Error', message }), context,
+    );
+    let finishShowing!: () => void;
+    const showing = new Promise<void>((resolve) => { finishShowing = resolve; });
+    host.showTextDocument.mockReturnValueOnce(showing);
+    const start = vi.spyOn(AcpSessionManager.prototype, 'start').mockResolvedValue('session');
+    const prompt = vi.spyOn(AcpSessionManager.prototype, 'prompt')
+      .mockResolvedValueOnce({ stopReason })
+      .mockResolvedValue({ stopReason: 'end_turn' });
+    const close = vi.spyOn(AcpSessionManager.prototype, 'close').mockResolvedValue(undefined);
+
+    diagnosticHost.open();
+    try {
+      const first = send('first diagnostic');
+      await vi.waitFor(() => expect(host.showTextDocument).toHaveBeenCalledOnce());
+      const shutdown = transition === 'shut down' ? diagnosticHost.shutdown() : undefined;
+      if (shutdown === undefined) await send('replacement diagnostic');
+      finishShowing();
+      await Promise.all([first, shutdown]);
+
+      expect(host.showInformationMessage).toHaveBeenCalledTimes(expectedNotifications);
+      if (expectedNotifications === 1) {
+        expect(host.showInformationMessage).toHaveBeenCalledWith('The bounded diagnostic was sent through the configured ACP agent.');
+      }
+    } finally {
+      finishShowing();
+      await diagnosticHost.shutdown();
+      close.mockRestore();
+      prompt.mockRestore();
+      start.mockRestore();
+    }
+  });
+
   it('closes an active ACP session when the extension deactivates', async () => {
     host.trusted = true;
     host.command = process.execPath;
