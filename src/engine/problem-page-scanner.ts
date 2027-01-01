@@ -1,6 +1,7 @@
+import { exceedsScanByteBudget, type NormalizedScanBudget } from '@shared/scan-budget';
 import type { ProblemPage, ProblemRef, ScanTruncationReason } from '@shared/types';
 import type { HydratedRecord } from './record-hydrator';
-import { exceedsScanByteBudget, type NormalizedScanBudget } from '@shared/scan-budget';
+import { scanLimitBeforeNextRecord } from './scan-admission';
 import type { InternalRecordRef } from './segment-index';
 
 interface ProblemScanIndex {
@@ -25,14 +26,9 @@ interface ProblemScanDependencies {
   readonly hydrate: (internal: InternalRecordRef, guard: () => void) => Promise<HydratedRecord>;
   readonly assertSnapshot: (guard: () => void) => Promise<void>;
   readonly observedProblemRecords: () => bigint;
-  readonly scanLimitBeforeNextRecord: (
-    budget: NormalizedScanBudget | undefined,
-    examinedRecords: bigint,
-    examinedBytes: bigint,
-  ) => ScanTruncationReason | undefined;
 }
 
-/** Performs one cursor-based problem scan and leaves admission with JsonlFileEngine. */
+/** Scans one problem page under the engine's request and snapshot guards. */
 export async function scanProblemPage(dependencies: ProblemScanDependencies): Promise<ProblemPage> {
   const { anchor, direction, limit, scanBudget } = dependencies.options;
   const { index, guard } = dependencies;
@@ -51,7 +47,7 @@ export async function scanProblemPage(dependencies: ProblemScanDependencies): Pr
 
   while (ordinal >= 0n) {
     guard();
-    truncatedReason = dependencies.scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
+    truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
     if (truncatedReason !== undefined) break;
     const internal = await index.getRecord(ordinal, guard);
     if (internal === undefined) {

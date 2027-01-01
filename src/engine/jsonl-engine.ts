@@ -40,6 +40,7 @@ import { RecordHydrator, type HydratedRecord } from './record-hydrator';
 import { scanProblemPage } from './problem-page-scanner';
 import { defaultColumns, projectRow } from './row-projector';
 import { isOrdinalSort, normalizeRowSort } from './row-sort';
+import { isScanDeadlineReached, scanLimitBeforeHydration, scanLimitBeforeNextRecord } from './scan-admission';
 import { ProgressiveSchemaTracker } from './schema';
 import { SerialExecutor, type QueuePriority } from './serial-executor';
 import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace, withTrace, type QueryTimingContext } from './query-timing';
@@ -436,7 +437,6 @@ export class JsonlFileEngine {
             defaultColumnLimit: this.options.defaultColumnLimit,
             rowPreviewCharacters: this.options.rowPreviewCharacters,
             matches: (hydrated, profile) => this.matches(hydrated, options.predicate, options.enricher, profile),
-            scanLimitBeforeNextRecord,
             assertSnapshot: checkSnapshot,
           });
         }
@@ -472,23 +472,20 @@ export class JsonlFileEngine {
         guard();
         // Check the deadline before touching the index. Probe the next ref
         // before record/byte limits so an exact budget at EOF stays complete.
-        if (scanBudget?.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
+        if (isScanDeadlineReached(scanBudget)) {
           scanTruncatedReason = 'time_limit';
           break;
         }
         const internal = await withAsyncTrace(timing, 'indexWorkMs', () =>
           this.index.getRecord(ordinal, guard, onReadWait));
         if (internal === undefined) break;
-        scanTruncatedReason = scanLimitBeforeNextRecord(
+        scanTruncatedReason = scanLimitBeforeHydration(
           scanBudget,
           examinedRecords,
           examinedBytes,
+          internal.contentByteLength,
         );
         if (scanTruncatedReason !== undefined) break;
-        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
-          scanTruncatedReason = 'byte_limit';
-          break;
-        }
         if (
           collected.length > 0
           && retainedBytes + internal.contentByteLength > returnedByteLimit
@@ -623,7 +620,7 @@ export class JsonlFileEngine {
     const deadlineExceeded = Symbol('ordinal-index-deadline');
     const indexGuard = () => {
       guard();
-      if (scanBudget?.deadlineEpochMs !== undefined && Date.now() >= scanBudget.deadlineEpochMs) {
+      if (isScanDeadlineReached(scanBudget)) {
         throw deadlineExceeded;
       }
     };
@@ -648,12 +645,8 @@ export class JsonlFileEngine {
         if (truncatedReason !== undefined) break;
         const internal = await withAsyncTrace(timing, 'indexWorkMs', () => this.index.getRecord(ordinal, guard, onReadWait));
         if (internal === undefined) break;
-        truncatedReason = scanLimitBeforeNextRecord(scanBudget, examinedRecords, examinedBytes);
+        truncatedReason = scanLimitBeforeHydration(scanBudget, examinedRecords, examinedBytes, internal.contentByteLength);
         if (truncatedReason !== undefined) break;
-        if (exceedsScanByteBudget(examinedBytes, internal.contentByteLength, scanBudget?.maxExaminedBytes)) {
-          truncatedReason = 'byte_limit';
-          break;
-        }
         if (
           selected.length > 0
           && retainedBytes + internal.contentByteLength > returnedByteLimit
@@ -796,7 +789,6 @@ export class JsonlFileEngine {
         hydrate: (internal, currentGuard) => this.hydrator.hydrate(internal, currentGuard),
         assertSnapshot: (currentGuard) => this.snapshotValidation.assertUnchanged(currentGuard),
         observedProblemRecords: () => this.schema.problemRecordCount,
-        scanLimitBeforeNextRecord,
       });
     });
   }
@@ -1063,24 +1055,6 @@ function normalizeReturnedByteLimit(value: string | bigint | undefined, engineLi
   const parsed = typeof value === 'bigint' ? value : parseNonNegativeBigInt(value, 'maxReturnedBytes');
   if (parsed < 1n) throw new JsonlEngineError('INVALID_ARGUMENT', 'maxReturnedBytes must be greater than zero.');
   return parsed < BigInt(engineLimit) ? parsed : BigInt(engineLimit);
-}
-
-function scanLimitBeforeNextRecord(
-  budget: NormalizedScanBudget | undefined,
-  examinedRecords: bigint,
-  examinedBytes: bigint,
-): ScanTruncationReason | undefined {
-  if (budget === undefined) return undefined;
-  if (budget.deadlineEpochMs !== undefined && Date.now() >= budget.deadlineEpochMs) {
-    return 'time_limit';
-  }
-  if (budget.maxExaminedRecords !== undefined && examinedRecords >= budget.maxExaminedRecords) {
-    return 'record_limit';
-  }
-  if (budget.maxExaminedBytes !== undefined && examinedBytes >= budget.maxExaminedBytes) {
-    return 'byte_limit';
-  }
-  return undefined;
 }
 
 function parseNonNegativeBigInt(value: string | bigint, name: string): bigint {
