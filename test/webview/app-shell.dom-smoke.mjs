@@ -21,6 +21,7 @@ await assertOutsideTree(product, output, 'AppShell DOM evidence');
 await mkdir(output, { recursive: true });
 await writeFile(join(output, 'app-shell.dom-smoke.mjs'), await readFile(fileURLToPath(import.meta.url)));
 const profile = await mkdtemp(join(tmpdir(), 'jsonlview-app-shell-browser-'));
+if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-app-shell-browser-`)) throw new Error('Unexpected browser profile path');
 const source = (path) => JSON.stringify(join(product, path).replaceAll('\\', '/'));
 const identity = await createExecutionIdentity({ rootDirectory: product, buildMode: 'test' });
 const bundled = await build({
@@ -293,8 +294,8 @@ const evaluate = async (expression) => {
 };
 const paint = () => evaluate('new Promise(done=>requestAnimationFrame(()=>requestAnimationFrame(()=>done(true))))');
 const setViewport = async settings => { await client.send('Emulation.setDeviceMetricsOverride',settings); await paint(); };
-const click = async (selector) => {
-  const point = await domSmokeClickPoint(client, selector);
+const click = async (selector, options) => {
+  const point = await domSmokeClickPoint(client, selector, options);
   await client.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 });
   await client.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
 };
@@ -1441,13 +1442,33 @@ try {
   record('full browser reload restores actual App width through the synthetic getState/setState Host port',restoredWidth.left===persistedWidth && restoredWidth.preferred===persistedWidth);
   await setViewport({width:360,height:900,deviceScaleFactor:1,mobile:false});
   await click('.studio-rail [aria-label="Query Studio"]'); await paint();
-  record('narrow Query remains in its independent center workspace',await evaluate(`document.querySelector('#studio-workspace-panel-query').getBoundingClientRect().width>=300
-    && document.querySelector('#query-studio').getBoundingClientRect().height>0`));
-  await evaluate(`(() => {const input=document.querySelector('#studio-query-text');
-    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,'keep narrow query draft');
-    input.dispatchEvent(new Event('input',{bubbles:true}));})()`); await paint();
-  await click('#query-studio [aria-label="Close Query Studio"]'); await click('.studio-rail [aria-label="Query Studio"]'); await paint();
-  record('narrow Query reopens its existing draft in one activation',await evaluate(`document.querySelector('#studio-query-text').value==='keep narrow query draft'`));
+  const narrowQuery = await evaluate(`(() => {
+    const panel = document.querySelector('#studio-workspace-panel-query');
+    const tab = document.getElementById(panel.getAttribute('aria-labelledby'));
+    const bounds = panel.getBoundingClientRect();
+    const studio = panel.querySelector('#query-studio').getBoundingClientRect();
+    const rail = document.querySelector('.studio-rail').getBoundingClientRect();
+    return {viewport:innerWidth, bodyWidth:document.body.scrollWidth, width:bounds.width,
+      selected:tab.getAttribute('aria-selected')==='true' && tab.getAttribute('aria-controls')===panel.id,
+      visible:!panel.hidden && !panel.inert,
+      contained:bounds.width>0 && bounds.height>0 && bounds.left>=rail.right && bounds.right<=innerWidth
+        && bounds.top>=0 && bounds.bottom<=innerHeight && studio.width>0 && studio.height>0
+        && studio.left>=bounds.left && studio.right<=bounds.right};
+  })()`);
+  record('narrow Query workspace stays inside the viewport '+JSON.stringify(narrowQuery), narrowQuery.viewport===360
+    && narrowQuery.bodyWidth===narrowQuery.viewport && narrowQuery.visible && narrowQuery.selected && narrowQuery.contained);
+  await click('#studio-query-text',{requireHit:true});
+  record('narrow Query text field receives pointer focus',await evaluate(`document.activeElement.id==='studio-query-text'`));
+  const narrowDraft = 'keep narrow query draft';
+  await client.send('Input.insertText',{text:narrowDraft}); await paint();
+  await click('#query-studio [aria-label="Close Query Studio"]',{requireHit:true});
+  await click('.studio-rail [aria-label="Query Studio"]'); await paint();
+  record('narrow Query reopens its existing draft in one activation',await evaluate(`document.querySelector('#studio-query-text').value===${JSON.stringify(narrowDraft)}`));
+  const hasNarrowQueryRequest = () => evaluate(`window.realAppReceipt.sent.some(request=>request.type==='GET_ROWS'
+    && request.payload.predicate?.op==='text_search' && request.payload.predicate.value===${JSON.stringify(narrowDraft)})`);
+  record('narrow Query draft remains staged until Run',!(await hasNarrowQueryRequest()));
+  await click('#query-studio [aria-label="Run query"]',{requireHit:true});
+  record('narrow Query Run submits the reopened draft',await until(hasNarrowQueryRequest));
   await setViewport({width:1280,height:900,deviceScaleFactor:1,mobile:false});
   await evaluate('window.showResizeStandalone()'); await until(()=>evaluate(`Boolean(document.querySelector('.sessions-workbench'))`)); await paint();
   const standaloneStart=await resizeMetrics(); pointer=await beginResize(); const standaloneDrag=await moveResize(pointer,48); await endResize(pointer,48);
@@ -1508,6 +1529,5 @@ try {
     new Promise((done) => browser.once('exit',done)),new Promise((done) => setTimeout(done,3000)),
   ]);
   if (browser.exitCode===null) browser.kill();
-  if (!resolve(profile).startsWith(`${resolve(tmpdir())}${sep}jsonlview-app-shell-browser-`)) throw new Error('Unexpected browser profile path');
   await rm(profile,{recursive:true,force:true,maxRetries:3}).catch(() => {});
 }
