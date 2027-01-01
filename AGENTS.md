@@ -316,6 +316,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   Acquire the registration before invalidating projections, recording a first
   request or observation, or advancing a rebuild sequence; rejected duplicate
   IDs must not change another operation's lifecycle state.
+  The Host's document request admission owns replay history for each view.
+  Studio and Material each admit up to 1,024 IDs. Sessions, MCP, Operations,
+  and Waterfall each admit up to 4,096. Settling or canceling a request never
+  makes its ID reusable within its family. Reserve the ID before replacing a
+  pending request so synchronous abort listeners see the same limits.
   Sessions Collections, destination and preview reads have independent UI request
   owners. A replacement cancels only its own projection; Host read admission
   must not retire sibling reads or explicit action/dialog ownership. Attention,

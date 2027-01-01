@@ -7,6 +7,7 @@
 - Use the same v1 query wire validation in the extension and standalone MCP server.
 - Keep Sessions Connect active while earlier attention replies settle, and
   allow the list to refresh if canceling source authorization fails.
+- Keep per-view request limits intact when a cancellation starts another request.
 - Use the same reader confirmation and retirement rules in native editors and
   the Sessions workbench.
 - Reload the Agent Sessions list from the Sessions workbench overview.

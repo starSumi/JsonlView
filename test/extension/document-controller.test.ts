@@ -495,6 +495,42 @@ describe('request admission side effects', () => {
     controller.dispose();
   });
 
+  it('refuses a Studio retry reentered during replacement and after cancelActive', async () => {
+    const messages: ExtensionMessage[] = [];
+    const old = queryDeferred<import('../../src/shared/contracts/intake').IntakeStatusReply>();
+    const replacement = request('STUDIO_CONNECT', {}, 'replacement');
+    const result = { intakeProtocolVersion: 1, type: 'status', state: 'idle', text: 'Finished.' } as const;
+    let onAbort: Promise<void> | undefined;
+    const onStudioConnect = vi.fn(async () => result);
+    const controller = new DocumentController(fakeSession(), {
+      postMessage: async message => { messages.push(message); return true; },
+    }, {
+      onStudioIntake: async (_request, signal) => {
+        signal.addEventListener('abort', () => { onAbort = controller.handleMessage(replacement); }, { once: true });
+        return old.promise;
+      },
+      onStudioConnect,
+    });
+
+    const pending = controller.handleMessage(request('STUDIO_INTAKE', { intakeProtocolVersion: 1, type: 'pick-files' }, 'old'));
+    await controller.handleMessage(replacement);
+    await onAbort;
+    old.resolve(result);
+    await pending;
+    controller.cancelActive();
+    await controller.handleMessage(replacement);
+
+    expect(onStudioConnect).toHaveBeenCalledOnce();
+    expect(messages.map(message => [message.type, message.requestId])).toEqual([
+      ['ERROR', 'replacement'],
+      ['STUDIO_INTAKE_RESULT', 'replacement'],
+      ['ERROR', 'replacement'],
+    ]);
+    expect(messages.filter(message => message.type === 'ERROR').map(message => message.payload.code))
+      .toEqual(['STUDIO_ADMISSION_REFUSED', 'STUDIO_ADMISSION_REFUSED']);
+    controller.dispose();
+  });
+
   it.each(['cancel', 'dispose', 'epoch', 'generation'] as const)('suppresses a late Studio result after %s', async (change) => {
     const result = queryDeferred<import('../../src/shared/contracts/intake').IntakeStatusReply>();
     const value = summary(); value.snapshot.epoch = 3;
