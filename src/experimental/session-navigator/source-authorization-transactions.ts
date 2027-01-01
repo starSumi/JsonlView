@@ -25,7 +25,6 @@ export interface SourceAuthorizationHost {
   registeredSettings(): readonly AuthorizedSourceSetting[];
   configurationMutation(setting: string, target?: vscode.ConfigurationTarget): ConfigurationPublication;
   sameSourceSettings(left: readonly AuthorizedSourceSetting[], right: readonly AuthorizedSourceSetting[]): boolean;
-  sameConsentSourceSettings(left: readonly AuthorizedSourceSetting[], right: readonly AuthorizedSourceSetting[]): boolean;
   sameLocalPath(left: string, right: string): boolean;
   validateSetting(setting: AuthorizedSourceSetting, sourceKind?: 'file' | 'folder' | 'agent'): Promise<void>;
   abortAndInvalidate(sourceId: string): void;
@@ -39,7 +38,7 @@ export interface SourceAuthorizationHost {
 export class SourceAuthorizationTransactions {
   readonly #host: SourceAuthorizationHost;
   readonly #metadataOnlySourceIds = new Map<string, symbol>();
-  #sourceMutationTail: Promise<unknown> = Promise.resolve();
+  #sourceMutationTail: Promise<void> = Promise.resolve();
   #metadataOnlySourceSettings: readonly AuthorizedSourceSetting[] | undefined;
 
   public constructor(host: SourceAuthorizationHost) {
@@ -73,14 +72,8 @@ export class SourceAuthorizationTransactions {
       && this.#host.sameSourceSettings(settings, this.#metadataOnlySourceSettings);
   }
 
-  public serialize<T>(action: () => Promise<T>): Promise<T> {
-    const next = this.#sourceMutationTail.then(action);
-    this.#sourceMutationTail = next.catch(() => undefined);
-    return next;
-  }
-
   public removeSource(sourceId: string, cancelled: () => boolean): Promise<boolean> {
-    return this.publishSourceRemoval(sourceId, cancelled);
+    return this.#enqueue(() => this.publishSourceRemoval(sourceId, cancelled));
   }
 
   public authorizeSourceSetting(
@@ -101,7 +94,7 @@ export class SourceAuthorizationTransactions {
     consent?: DetectedCodexConsent,
     settingsTarget?: vscode.ConfigurationTarget,
   ): Promise<boolean> {
-    return this.publishSourceSettings(settings, cancelled, refreshAfterAuthorization, metadataOnly, sourceKind, consent, settingsTarget);
+    return this.#enqueue(() => this.publishSourceSettings(settings, cancelled, refreshAfterAuthorization, metadataOnly, sourceKind, consent, settingsTarget));
   }
 
   public configuredCodexSourcesForRoot(
@@ -111,6 +104,12 @@ export class SourceAuthorizationTransactions {
     const path = vscode.Uri.parse(rootUri).fsPath;
     return settings.filter(setting => setting.provider === 'codex'
       && this.#host.sameLocalPath(vscode.Uri.parse(setting.rootUri).fsPath, path));
+  }
+
+  #enqueue(action: () => Promise<boolean>): Promise<boolean> {
+    const next = this.#sourceMutationTail.then(action);
+    this.#sourceMutationTail = next.then(() => undefined, () => undefined);
+    return next;
   }
 
   private async publishSourceRemoval(sourceId: string, cancelled: () => boolean): Promise<boolean> {
@@ -176,8 +175,8 @@ export class SourceAuthorizationTransactions {
     settingsTarget?: vscode.ConfigurationTarget,
   ): Promise<boolean> {
     const samePublicationSettings = consent === undefined
-      ? this.#host.sameSourceSettings : this.#host.sameConsentSourceSettings;
-    const consentCurrent = () => consent === undefined || this.#host.sameConsentSourceSettings(
+      ? this.#host.sameSourceSettings : sameConsentSourceSettings;
+    const consentCurrent = () => consent === undefined || sameConsentSourceSettings(
       this.configuredCodexSourcesForRoot(consent.rootUri), consent.previous,
     );
     if (this.#host.isDisposed() || cancelled() || !consentCurrent()) return false;
@@ -236,12 +235,12 @@ export class SourceAuthorizationTransactions {
       if (publication.matches(next)) {
         await publication.update(publication.previous);
         if (consent !== undefined && removedLegacy.length > 0
-          && !this.#host.sameConsentSourceSettings(
+          && !sameConsentSourceSettings(
             this.configuredCodexSourcesForRoot(consent.rootUri, parseAuthorizedSources(publication.read())),
             this.configuredCodexSourcesForRoot(consent.rootUri, current),
           )) throw new Error('Legacy Codex source restoration was not confirmed.');
       } else if (consent !== undefined && removedLegacy.length > 0) {
-        if (!this.#host.sameConsentSourceSettings(
+        if (!sameConsentSourceSettings(
           this.configuredCodexSourcesForRoot(consent.rootUri, effective),
           this.configuredCodexSourcesForRoot(consent.rootUri, next),
         )) throw new Error('Concurrent Codex settings prevent legacy source restoration.');
@@ -250,7 +249,7 @@ export class SourceAuthorizationTransactions {
           ...removedLegacy,
         ]);
         await publication.update(restored);
-        if (!this.#host.sameConsentSourceSettings(
+        if (!sameConsentSourceSettings(
           this.configuredCodexSourcesForRoot(consent.rootUri, parseAuthorizedSources(publication.read())),
           this.configuredCodexSourcesForRoot(consent.rootUri, current),
         )) throw new Error('Legacy Codex source restoration was not confirmed.');
@@ -274,7 +273,7 @@ export class SourceAuthorizationTransactions {
       if (!publication.current() || ![...next].every(setting =>
         effective.some(candidate => sourceIdFor(candidate) === sourceIdFor(setting)),
       )) throw new Error('Source authorization was not confirmed by the effective VS Code settings.');
-      if (consent !== undefined && !this.#host.sameConsentSourceSettings(
+      if (consent !== undefined && !sameConsentSourceSettings(
         this.configuredCodexSourcesForRoot(consent.rootUri, effective),
         this.configuredCodexSourcesForRoot(consent.rootUri, next),
       )) throw new Error('Codex source settings changed during confirmation.');
@@ -298,6 +297,12 @@ export class SourceAuthorizationTransactions {
   }
 }
 
+// Consent uses exact configuration tuples. The runtime ID treats an omitted
+// metadata root as equivalent to an explicit root equal to the source.
 function consentSourceSettingKey(setting: AuthorizedSourceSetting): string {
   return JSON.stringify([setting.provider, setting.rootUri, setting.stateRootUri ?? null]);
+}
+
+export function sameConsentSourceSettings(left: readonly AuthorizedSourceSetting[], right: readonly AuthorizedSourceSetting[]): boolean {
+  return JSON.stringify(left.map(consentSourceSettingKey).sort()) === JSON.stringify(right.map(consentSourceSettingKey).sort());
 }

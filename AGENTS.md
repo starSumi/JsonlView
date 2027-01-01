@@ -41,8 +41,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   material metadata never grants source access. Embedded Sessions reuse the
   Navigator's catalog, refresh flights and polling owner.
   experimental/session-navigator/source-authorization-transactions.ts owns
-  serialized source authorization and removal publication, compensation, and
-  metadata-only admission. SessionNavigatorService retains discovery and
+  source authorization and removal publication, compensation, and metadata-only
+  admission. Its mutation methods queue the complete operation in call order,
+  including any compensation. SessionNavigatorService retains discovery and
   refresh orchestration.
   views/sessions-workbench-provider.ts owns the singleton Studio panel,
   consumer and selected-target handoff; views/studio-reader-attachments.ts owns
