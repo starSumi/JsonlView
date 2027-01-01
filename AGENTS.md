@@ -162,6 +162,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   Inspector modality; overlay placement occupies no grid column. Reobserve
   layout/visibility changes while preserving the user's preferred left width.
   Catalog and authorization remain Host-owned.
+  `reader-startup` owns READY retries, retained-reader resume, and startup
+  receipts per mounted reader. The workspace protocol subscribes before READY
+  and owns accepted source identity for incoming messages.
   Operations uses the existing request registry and document identity for an
   explicit, cancellable safe-configuration read. Its six sections never read
   on entry or resume; hidden, retired and replaced readers clear settings.
