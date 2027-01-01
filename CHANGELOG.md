@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Isolate query logging from document request handling.
 - Use one Host path to issue pending Sessions source grants.
 - Share scan-budget checks across physical, ordinal, field-sorted, and problem pages.
 - Isolate standalone Sessions browse sequencing from the workbench UI.

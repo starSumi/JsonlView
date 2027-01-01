@@ -66,6 +66,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   policy; follow/ owns follow policy and recovery; observability/ owns host
   logging, telemetry projection, and lifecycle/error evidence; diagnostics/
   owns bounded host diagnostic envelopes and optional side-agent dispatch.
+  observability/query-observations.ts owns each controller's query sequence
+  and start/settled event projection. DocumentController owns query outcomes,
+  source checks and request retirement before settlement.
   These are private domain folders, not separate packages. Keep
   extension.ts and src/mcp-server.ts as composition roots, shared contracts in
   src/shared/, and generic process lifecycle in packages/runtime/. Add folders
