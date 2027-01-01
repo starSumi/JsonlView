@@ -10,6 +10,7 @@ import type { RevealOpenResult } from '@experimental/session-navigator/reveal-in
 import { validateWebviewRequest } from '../message-validation';
 import { isStartupStageReceipt } from '@shared/contracts/errors';
 import { appendOutputLog, type JsonlViewOutputChannel } from '../observability/output-log';
+import type { StudioActionDocument } from './reader-action-target';
 
 export interface StudioReaderDocument {
   readonly session: IntegratedJsonlSession;
@@ -17,18 +18,21 @@ export interface StudioReaderDocument {
   resetRecovery(): void;
   dispose(): void;
 }
+
+export type StudioReaderActionTarget = StudioActionDocument<{ readonly uri: vscode.Uri; readonly session: IntegratedJsonlSession }> | false | undefined;
 export interface StudioReaderAttachmentPorts {
   readonly generation: string;
   readonly canUse: () => boolean;
   readonly openDocument: (uri: vscode.Uri, signal: AbortSignal) => Promise<StudioReaderDocument>;
   readonly postMessage: (message: unknown) => PromiseLike<boolean>;
+  readonly retryVisibleRetirement?: boolean;
   readonly pageSize: (uri: vscode.Uri) => number;
   readonly waterfallPreference?: NonNullable<DocumentControllerHooks['waterfallPreference']>;
   readonly hooks?: (document: StudioReaderDocument, target: ValidatedSessionOpenTarget, current: () => boolean, address: StudioReaderAddress) => DocumentControllerHooks & { onReaderRetired?: () => void };
   readonly output?: JsonlViewOutputChannel;
 }
 type OpenResult = Extract<RevealOpenResult, { kind: 'session-reveal' }>;
-type RetirementCause = 'unavailable' | 'superseded' | 'delivery' | 'reveal' | 'timeout' | 'signal' | 'open' | 'hidden' | 'authority' | 'disposed' | 'source-validation' | 'page-restore';
+type RetirementCause = 'unavailable' | 'superseded' | 'delivery' | 'reveal' | 'timeout' | 'signal' | 'open' | 'hidden' | 'authority' | 'disposed' | 'source-validation' | 'page-restore' | 'native-activation';
 interface Opening { readonly revision: number; readonly lifetime: AbortController }
 interface Attachment {
   readonly address: StudioReaderAddress;
@@ -68,6 +72,16 @@ export class StudioReaderAttachments {
   private sourceValidation: { readonly active: Attachment; readonly lifetime: AbortController; readonly promise: Promise<boolean> } | undefined;
   private readonly ports: StudioReaderAttachmentPorts;
   public constructor(ports: StudioReaderAttachmentPorts) { this.ports = ports; }
+
+  /** Undefined means the native document owns the view. False means its reader is unsettled. */
+  public captureActionDocument(): StudioReaderActionTarget {
+    const active = this.active;
+    if (this.pending || this.retired) return false;
+    if (active === undefined) return undefined;
+    const current = () => this.active === active && active.acknowledged && active.admission
+      && this.pending === undefined && this.available() && active.target.isAuthorized();
+    return current() ? { document: { uri: active.target.uri, session: active.document.session }, current } : false;
+  }
 
   public captureConfirmedSession(): ConfirmedStudioSession | undefined {
     const active = this.active;
@@ -215,10 +229,16 @@ export class StudioReaderAttachments {
     if (this.active && !this.active.acknowledged) this.retireActive(this.active.address, 'unavailable', 'hidden');
   }
   public invalidateAuthority(): void {
+    this.retireSelection('authority');
+  }
+  public returnToNativeDocument(): void {
+    this.retireSelection('native-activation');
+  }
+  private retireSelection(cause: 'authority' | 'native-activation'): void {
     this.resumption?.abort();
     this.sourceValidation?.lifetime.abort();
     this.pending?.lifetime.abort();
-    this.retireActive(undefined, 'unavailable', 'authority');
+    this.retireActive(undefined, 'unavailable', cause);
   }
   public dispose(): void {
     this.disposed = true;
@@ -228,7 +248,7 @@ export class StudioReaderAttachments {
     this.retireActive(undefined, 'unavailable', 'disposed');
   }
   /** The retained singleton must revalidate before requests or source publication resume. */
-  public async resume(): Promise<boolean> {
+  public async resume({ retryNativeRetirement = false }: { retryNativeRetirement?: boolean } = {}): Promise<boolean> {
     this.resumption?.abort();
     this.sourceValidation?.lifetime.abort();
     const resumption = new AbortController();
@@ -240,9 +260,12 @@ export class StudioReaderAttachments {
       if (!current()) return false;
       const earlierFlight = this.retirementFlight;
       const retired = this.retired;
+      const ownsRetirement = () => retired !== undefined && this.retired === retired && current();
       let delivered = await this.replayRetirement();
       // A delivery begun before this visibility barrier may fail while we join it.
-      if (!delivered && earlierFlight?.retired === retired && current() && this.retired === retired) delivered = await this.replayRetirement();
+      if (!delivered && earlierFlight?.retired === retired && ownsRetirement()) delivered = await this.replayRetirement();
+      // OPENED completes the client handshake. Retry one fresh rejection for this exact retirement.
+      if (!delivered && retryNativeRetirement && active === undefined && ownsRetirement()) delivered = await this.replayRetirement();
       if (!delivered || !current()) return false;
       if (!active) return this.active === undefined;
       if (this.active !== active) return false;
@@ -293,7 +316,11 @@ export class StudioReaderAttachments {
     old.channel.dispose();
     old.cleanup?.();
     old.document.dispose();
-    void this.replayRetirement();
+    const retryVisible = this.ports.retryVisibleRetirement === true && this.available();
+    void this.replayRetirement().then(accepted => {
+      // A ready native Webview can stay visible across this failure and never send another READY.
+      if (!accepted && retryVisible && this.retired === retired && this.available()) void this.replayRetirement();
+    });
   }
   private async fileIsCanonical(target: ValidatedSessionOpenTarget, current: () => boolean): Promise<boolean> {
     const [path, details] = await Promise.all([realpath(target.uri.fsPath), stat(target.uri.fsPath)]);

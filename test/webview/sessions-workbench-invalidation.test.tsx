@@ -1564,6 +1564,30 @@ describe('standalone Sessions typed invalidation', () => {
     expect(f.projection().currentSession).toBeUndefined();
   });
 
+  it.each(['attached', 'attachment missed', 'supersession missed'] as const)('clears the previous current row when its replacement retires (%s)', delivery => {
+    const f = fixture();
+    const address = { generation, attachmentId: '11111111-1111-4111-8111-111111111111', navigationRevision: 1 };
+    const source = { uri: 'file:///studio-a.jsonl', documentId: 'doc-a', generation: 'physical-a', epoch: 3, pageSize: 100 };
+    const selected = { sourceId: 'catalog-source', generation: 'catalog-2', nativeId: 'a' };
+    const attached = { ...address, protocolVersion: 1, type: 'STUDIO_READER_ATTACHED', source };
+    const shown = { ...address, protocolVersion: 1, type: 'STUDIO_READER_SHOWN', selected,
+      source: { documentId: source.documentId, generation: source.generation, epoch: source.epoch } };
+    const retired = { ...address, protocolVersion: 1, type: 'STUDIO_READER_RETIRED' };
+    const replacement = { ...address, attachmentId: '22222222-2222-4222-8222-222222222222', navigationRevision: 2 };
+    f.dispatch(attached); f.commit();
+    f.dispatch(shown); f.commit();
+    if (delivery !== 'supersession missed') { f.dispatch({ ...retired, reason: 'superseded' }); f.commit(); }
+    if (delivery === 'attached') { f.dispatch({ ...attached, ...replacement }); f.commit(); }
+    expect(f.projection().currentSession).toEqual(selected);
+
+    f.dispatch({ ...retired, ...replacement, reason: 'unavailable' }); f.commit();
+    expect(f.projection().currentSession).toBeUndefined();
+    expect((f.layout().center as ReactElement<{ attached?: unknown }>).props.attached).toBeUndefined();
+    f.dispatch({ ...attached, ...replacement }); f.commit();
+    f.dispatch({ ...shown, ...replacement }); f.commit();
+    expect(f.projection().currentSession).toBeUndefined();
+  });
+
   it('accepts the real open shown result and retains the confirmed current row through pending, failed and cancelled replacements', () => {
     const f = fixture();
     const source = { sourceId: 'source', provider: 'codex' as const, label: 'Authorized source', generation: 'catalog-1',

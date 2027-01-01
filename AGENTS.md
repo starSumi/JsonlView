@@ -215,8 +215,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   page/render owner after query reconciliation. Keep the original Host intent
   and deadline, reject old page/render callbacks, and acknowledge only the new
   physical render. Explicit profile input and authority/source changes cancel.
-  Normal superseded replacement retains that marker; unavailable retirement
-  clears only its matching confirmed owner, without a catalog-change event.
+  Normal superseded replacement retains that marker while the replacement
+  loads. Terminal retirement clears the retired reader's confirmation or the
+  confirmation it displaced. An older retirement cannot clear a newer reader.
   Only revealSelected's stale-location update-available notification may use
   the private Sessions change reason `catalog-hint`. It preserves reader and
   current-page state while the existing guarded refresh handles metadata.
@@ -247,6 +248,14 @@ summaries, timelines, and session catalog rows are disposable projections.
   retires the reader. Disposal releases its consumer and all attachment work.
   Reader operations require their explicit current target; never fall back to
   a background native document or another attachment. See ADR-093.
+  For split custom editors, resolve the visible reader for the active tab group
+  before exporting, rebuilding or querying the current resource. Scoped export
+  query and selection evidence belongs to the view that received it. Recheck
+  the captured authority before publication. Reject ambiguous title actions
+  when multiple visible splits share the native URI. Replay any pending reader
+  retirement when a hidden native panel completes READY again.
+  Keep Query Studio placement in the workspace shell and route the draft and
+  MCP Operations through the current attached reader.
   Existing output logging records fixed reader-retirement causes and continuation
   outcomes only; never include source paths, session labels or content.
   Save drawer and preferred width independently of reader query/rows/detail,

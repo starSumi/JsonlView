@@ -135,6 +135,9 @@ the same marker. The native App consumes only a newer marker for its own view,
 selects Document and closes the native left pane once, and retains the consumed
 stamp in its own `vscode.setState` entry `studioNativeDocumentActivation`. A new resolved view
 starts at revision 1; a Host without a valid seed keeps existing restoration.
+Observed reselection retires the embedded reader and cancels its pending open.
+The native App clears the attachment on accepting the activation stamp and
+retains the reader revision so delayed receipts cannot restore a retired reader.
 Same-seed reconstruction restores the saved left preference; duplicate, older or
 other-view stamps do not reset it. The stamp grants no source access and performs
 no physical reveal.
@@ -181,6 +184,10 @@ current owner; stale owners cannot
 publish into a later panel or document. Required authority delivery must be
 accepted before reader admission. This distinction adds no grant or source
 identity and does not relax target revalidation.
+
+In embedded Sessions, a row open can overlap a catalog list read. The list
+clears its busy state when its page arrives unless a blocking Sessions action
+is still pending. Row opens report their own result independently of that state.
 
 ### Preserve the acknowledged physical reader across catalog changes
 
@@ -276,12 +283,19 @@ tabs and body in stable shell hosts. Query, record selection, detailTab, rows,
 requests and authority keep their fresh attachment lifetimes. Native JSONL
 editors retain their existing per-view persistence and local detail owner.
 
-The private `STUDIO_READER_RETIRED` envelope has an optional `reason`:
-`superseded` or `unavailable`. Absence means `unavailable`; reject an unknown
-reason. Only a validated normal replacement retires as `superseded` and keeps
-the last confirmed marker across the replacement gap. An unavailable or revoked
-reader clears the marker only when its address matches the confirmed owner,
-even without a catalog-change event. A late retirement for A cannot clear B.
+The private `STUDIO_READER_RETIRED` envelope accepts `superseded` and
+`unavailable` as optional reasons. Absence means `unavailable`. A validated
+replacement keeps the last confirmed marker while it loads. Terminal
+retirement clears its confirmation or the one it displaced, even without a
+catalog-change event. A late retirement for A cannot clear B.
+
+For a ready, visible native panel, the Host retries a failed retirement once
+while the panel is still ready and that exact retirement remains pending.
+When a hidden native panel receives a fresh READY, the Host retries any pending
+retirement delivery before the native reader becomes available for commands.
+Export, rebuild and current-resource queries target the reader shown in the
+selected split. For scoped export, only the selected reader can supply its
+delivered query and record-selection evidence.
 
 ### Retain only the singleton Studio context
 
@@ -375,11 +389,13 @@ reproducible checks. Verify repeated A to B to A navigation with fresh reader
 addresses, latest-selection cancellation and the active/pending bound. Exercise
 hidden-stop and validated resume, grant revocation, source replacement, stale
 messages, failure and disposal. Verify that current markers require a matching
-physical reveal; superseded retirement preserves the last confirmed marker,
-while unavailable retirement clears only its matching owner without requiring
-a catalog change. Verify that reader operations cannot fall back to another
-target. Keep Sessions command navigation and direct native real-URI opens in
-the compatibility checks.
+physical reveal. Superseded retirement preserves the last confirmed marker.
+Terminal retirement clears its confirmation or the one its replacement
+displaced without requiring a catalog change. A late A retirement leaves B
+intact. Verify recovery from a failed native retirement on reselection,
+authority change and reader replacement, and that reader operations cannot
+fall back to another target. Keep Sessions command navigation and direct
+native real-URI opens in the compatibility checks.
 
 Verify the shared tab transitions in both view owners: pin and reorder, every
 bulk-close scope, valid empty restoration, route-only reopen and retained drafts

@@ -13,7 +13,7 @@ export function StudioWorkspacePanels({ workspace, pages, sessions, query, query
   readonly sessions: React.ReactNode;
   readonly query: React.ReactNode;
   readonly queryDocked: boolean;
-  readonly queryCanvasRef?: React.RefObject<HTMLElement | null> | undefined;
+  readonly queryCanvasRef?: React.Ref<HTMLElement> | undefined;
 }): React.JSX.Element {
   const [visited, setVisited] = React.useState<ReadonlySet<string>>(() => new Set(workspace.active === null ? [] : [workspace.active]));
   React.useLayoutEffect(() => {

@@ -32,7 +32,7 @@ function fixture() {
   const matcher = vi.fn(() => true);
   const session = { getSummary: () => structuredClone(summary), validateObservedSource: async () => true,
     captureRawExportMatcher: vi.fn(() => matcher) } as unknown as NativeRawExportSource['session'];
-  const source = { uri: { scheme: 'file', fsPath: 'source.jsonl' }, session, isAuthorized: () => true } as NativeRawExportSource;
+  const source = { uri: { scheme: 'file', fsPath: 'source.jsonl' } as NativeRawExportSource['uri'], session, isAuthorized: () => true, reader: {} };
   const exports = new NativeRawExports('owned-storage');
   return { summary, source, exports, matcher };
 }
@@ -130,9 +130,9 @@ describe('native scoped raw export', () => {
 
   it('freezes the delivered predicate and cancels if it changes while the save picker is open', async () => {
     const f = fixture();
-    f.exports.acceptQuery(f.source.session, f.summary, { op: 'text_search', value: 'old', caseSensitive: false });
+    f.exports.acceptQuery(f.source.reader, f.summary, { op: 'text_search', value: 'old', caseSensitive: false });
     host.save.mockImplementation(async () => {
-      f.exports.acceptQuery(f.source.session, f.summary, { op: 'text_search', value: 'new', caseSensitive: false });
+      f.exports.acceptQuery(f.source.reader, f.summary, { op: 'text_search', value: 'new', caseSensitive: false });
       return { scheme: 'file', fsPath: 'destination.jsonl' };
     });
     await f.exports.export(f.source);
@@ -143,8 +143,8 @@ describe('native scoped raw export', () => {
   it('uses the frozen predicate across an equivalent new page and lets the scanner recheck the grant', async () => {
     const f = fixture();
     const predicate: Predicate = { op: 'text_search', value: 'kept', caseSensitive: false };
-    f.exports.acceptQuery(f.source.session, f.summary, predicate);
-    host.save.mockImplementation(async () => { f.exports.acceptQuery(f.source.session, f.summary, predicate); return { scheme: 'file', fsPath: 'destination.jsonl' }; });
+    f.exports.acceptQuery(f.source.reader, f.summary, predicate);
+    host.save.mockImplementation(async () => { f.exports.acceptQuery(f.source.reader, f.summary, predicate); return { scheme: 'file', fsPath: 'destination.jsonl' }; });
     await f.exports.export(f.source);
     expect(host.run).toHaveBeenCalledTimes(1);
     const request = host.run.mock.calls[0]![0];

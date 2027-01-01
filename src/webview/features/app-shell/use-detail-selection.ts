@@ -24,6 +24,7 @@ interface DetailSelectionOptions {
   readonly detailIntentRef: { current: { ref: RecordRef; full: boolean } | undefined };
   readonly selectedDetailKeyRef: { current: string | undefined };
   readonly automaticFullDetailKeyRef: { current: string | undefined };
+  readonly drawerId: string;
   readonly visible: boolean;
 }
 
@@ -31,7 +32,7 @@ export function useDetailSelection(options: DetailSelectionOptions) {
   const {
     state, stateRef, client, inspector, inspectorRef, dispatch, lineageController, lineageNavigationRef,
     queryController, finishCancelled, invalidationRef, detailIntentRef, selectedDetailKeyRef,
-    automaticFullDetailKeyRef, visible,
+    automaticFullDetailKeyRef, drawerId, visible,
   } = options;
   const detailToggleOpenRef = useRef(state.detailOpen);
 
@@ -72,7 +73,7 @@ export function useDetailSelection(options: DetailSelectionOptions) {
       requestDetail(current.selectedRef, false, false);
     }
   }, closeDetail);
-  const detailRails = useDetailDrawerInteractions(state, detailToggleOpenRef, requestDetail, closeDetail, visible);
+  const detailRails = useDetailDrawerInteractions(state, detailToggleOpenRef, requestDetail, closeDetail, drawerId, visible);
 
   return { requestDetail, closeDetail, detailRails };
 }

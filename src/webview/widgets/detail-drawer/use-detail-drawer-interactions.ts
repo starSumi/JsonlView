@@ -10,6 +10,7 @@ export function useDetailDrawerInteractions(
   openIntentRef: MutableRefObject<boolean>,
   onRequestDetail: (ref: RecordRef, full?: boolean, select?: boolean) => void,
   onClose: () => void,
+  drawerId: string,
   visible = true,
 ) {
   const { detailOpen, rows, selectedRef } = state;
@@ -42,7 +43,7 @@ export function useDetailDrawerInteractions(
     if (!detailOpen || !visible) return;
     const navigateFromDetailHeader = (event: KeyboardEvent): void => {
       if (event.isComposing || event.defaultPrevented || (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight')) return;
-      const detail = document.getElementById(DETAIL_DRAWER_ID);
+      const detail = document.getElementById(drawerId);
       const target = event.target;
       if (!(target instanceof Node) || !detail?.contains(target)) return;
       if (target instanceof HTMLElement
@@ -51,7 +52,7 @@ export function useDetailDrawerInteractions(
     };
     document.addEventListener('keydown', navigateFromDetailHeader);
     return () => document.removeEventListener('keydown', navigateFromDetailHeader);
-  }, [detailOpen, navigate, visible]);
+  }, [detailOpen, drawerId, navigate, visible]);
 
   const navigationProps = {
     canNavigatePrevious: canNavigate && selectedRowIndex > 0,
@@ -60,6 +61,7 @@ export function useDetailDrawerInteractions(
     onNavigateNext,
   };
   const headerProps = {
+    detailControls: drawerId,
     detailVisible: detailOpen,
     detailDisabled: !detailOpen && (selectedRef === undefined
       || selectedRef.generation !== state.summary?.snapshot.generation

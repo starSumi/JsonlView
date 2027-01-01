@@ -9,6 +9,7 @@ export type StudioReaderTool = 'mcp' | 'diagnostics' | 'operations';
  * React nodes or source state back into the parent on each render. */
 export interface StudioReaderToolsPresentation {
   readonly mcpHost: HTMLElement | null;
+  readonly mcpContextHost?: HTMLElement | null;
   readonly diagnosticsHost: HTMLElement | null;
   readonly operationsHost?: HTMLElement | null;
   readonly operationsSection?: OperationsTab;
@@ -16,6 +17,7 @@ export interface StudioReaderToolsPresentation {
   isCurrent(): boolean;
   canUse(tool: StudioReaderTool): boolean;
   openMcp(): void;
+  registerMcpRefresh?(refresh: () => void): () => void;
   openDiagnostics?(): void;
   selectOperationsSection?(section: OperationsTab): void;
 }

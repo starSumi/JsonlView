@@ -73,6 +73,7 @@ export function applyQueryStudioPreset(
 }
 
 export interface TopQueryStudioProps {
+  readonly idSuffix?: string;
   /** Omitted by legacy anchored callers. Placement changes presentation only. */
   readonly placement?: QueryStudioPlacement;
   readonly onPlacementChange?: (placement: QueryStudioPlacement) => void;
@@ -109,6 +110,7 @@ export interface TopQueryStudioProps {
 }
 
 export function TopQueryStudio({
+  idSuffix = '',
   placement,
   onPlacementChange,
   canvasRef,
@@ -349,14 +351,14 @@ export function TopQueryStudio({
         title={open ? 'Close Query Studio' : 'Open Query Studio'}
         aria-haspopup="dialog"
         aria-expanded={open}
-        aria-controls="query-studio"
+        aria-controls={`query-studio${idSuffix}`}
         onClick={onToggle}
       >
         <Play size={14} aria-hidden fill="currentColor" strokeWidth={0} />
       </button> : null}
       {open || (keepMounted && visited) ? (
         <section
-          id="query-studio"
+          id={`query-studio${idSuffix}`}
           className="query-studio jv-scroll-pane"
           data-query-studio
           popover={placement === 'docked' ? undefined : 'manual'}
@@ -428,9 +430,9 @@ export function TopQueryStudio({
               event.preventDefault();
               runQuery();
             }}>
-              <label htmlFor="studio-query-text">Text search</label>
+              <label htmlFor={`studio-query-text${idSuffix}`}>Text search</label>
               <div className="query-studio-text-input"><Search size={14} aria-hidden />
-                <input id="studio-query-text" value={textDraft} maxLength={16_384} placeholder="Search current records"
+                <input id={`studio-query-text${idSuffix}`} value={textDraft} maxLength={16_384} placeholder="Search current records"
                   aria-label="Search current records" disabled={queryControls.searchDisabled}
                   onChange={(event) => { setTextDraft(event.target.value); setSelectedHistoryId(undefined); onDraftChanged?.(); }} />
                 {textDraft ? <button type="button" className="icon-button" aria-label="Clear text search" title="Clear text search"
@@ -468,8 +470,8 @@ export function TopQueryStudio({
                 data-query-studio-template={template.id} aria-pressed={templateDraft.template === template.id}
                 onClick={() => selectTemplate(template.id)}>{template.label}</button>)}
             </fieldset>
-            <section className="query-studio-preview" aria-labelledby="query-preview-title">
-              <div><strong id="query-preview-title">Query preview</strong><span>Read only</span></div>
+            <section className="query-studio-preview" aria-labelledby={`query-preview-title${idSuffix}`}>
+              <div><strong id={`query-preview-title${idSuffix}`}>Query preview</strong><span>Read only</span></div>
               <pre className="jv-scroll-pane">{templateParse.query}</pre>
               <details><summary>Predicate</summary><pre className="jv-scroll-pane">{JSON.stringify(templateParse.predicate ?? null, null, 2)}</pre></details>
             </section>
@@ -478,7 +480,7 @@ export function TopQueryStudio({
             <summary>Current filters and row order</summary>
             <div className="query-studio-controls" data-query-editor-mode={editorMode}>
               <fieldset className="table-query-toolbar jv-scroll-hover" aria-label="Studio query controls">
-                <RecordQueryControls {...queryControls} controlNamePrefix="studio" query={textDraft}
+                <RecordQueryControls {...queryControls} controlNamePrefix={`studio${idSuffix}`} query={textDraft}
                   onSearchChange={(query) => { setTextDraft(query); setSelectedHistoryId(undefined); onDraftChanged?.(); }}
                   onSearchClear={() => { setTextDraft(''); setSelectedHistoryId(undefined); onDraftChanged?.(); }}
                   onSearchSubmit={runQuery} />

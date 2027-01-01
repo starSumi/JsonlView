@@ -24,6 +24,7 @@ export interface AppShellProps {
   queryDocked?: boolean;
   queryContent?: ReactNode;
   queryCanvasRef?: React.RefObject<HTMLElement | null> | undefined;
+  onQueryCanvas?: React.RefCallback<HTMLElement> | undefined;
   onFocusCapture?: React.FocusEventHandler<HTMLDivElement>;
   drawerContent?: ReactNode;
   sessionsContent?: ReactNode;
@@ -49,7 +50,7 @@ const sourceActions = ['history', 'sessions', 'import'] as const;
 
 /** UI composition only. Drawer changes never invoke Host or reader operations. */
 export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onCloseDrawer, onOpenQuery, onToggleQuery = onOpenQuery,
-  higherOverlayOpen = false, queryOpen = false, queryDocked = false, queryContent, queryCanvasRef,
+  higherOverlayOpen = false, queryOpen = false, queryDocked = false, queryContent, queryCanvasRef, onQueryCanvas,
   onFocusCapture, drawerContent, sessionsContent, sessionsNavigationRevision, dropFeedback, children,
   initialLeftPaneWidth, leftPaneWidthRevision, onLeftPaneWidthChange, workspace, workspacePages, workspaceContexts, sessionsOverview, onOpenOperationsConfiguration }: AppShellProps): React.JSX.Element {
   const drawerRef = useRef<HTMLElement>(null);
@@ -62,6 +63,7 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
   const [sessionsMounted, setSessionsMounted] = useState(activeDrawer === 'sessions');
   const showSessions = activeDrawer === 'sessions';
   const dockedQueryVisible = queryOpen && queryDocked;
+  const queryControls = workspace ? workspacePanelId('query') : 'query-studio';
   const leftOpen = isAppLeftPaneOpen(activeDrawer, queryOpen, queryDocked);
   const layout = useLeftPaneResize({ open: leftOpen, initialWidth: initialLeftPaneWidth, onWidthChange: onLeftPaneWidthChange,
     widthRevision: leftPaneWidthRevision,
@@ -146,7 +148,7 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
         <span className="studio-rail-separator" aria-hidden="true" />
         {workspace ? workspaceAction('query') : <StudioRailAction route="query" aria-label="Query" title="Open Query Studio"
           data-studio-query-trigger
-          aria-controls="query-studio" aria-expanded={queryOpen} onClick={onToggleQuery} />}
+          aria-controls={queryControls} aria-expanded={queryOpen} onClick={onToggleQuery} />}
         <span className="studio-rail-spacer" />
         {workspace ? <>{workspaceAction('operations')}{onOpenOperationsConfiguration ? <StudioRailAction route="operations" icon={Settings} aria-label="Configuration" title="Configuration" onClick={onOpenOperationsConfiguration} /> : null}{workspaceAction('mcp')}{workspaceAction('diagnostics')}</> : <>{action('operations')}{action('diagnostics')}</>}
       </nav>
@@ -166,11 +168,11 @@ export function AppShell({ readerOnly = false, activeDrawer, onToggleDrawer, onC
             ? <StudioWorkspaceContext workspace={{ ...workspace, active: activeDrawer }} context={workspaceContexts?.[activeDrawer]} /> : drawerContent}</div> : null}
       </aside>
       {workspace ? <StudioWorkspacePanels workspace={workspace} pages={workspacePages ?? {}} sessions={sessionsOverview}
-        query={queryContent} queryDocked={queryDocked} queryCanvasRef={queryCanvasRef} />
+        query={queryContent} queryDocked={queryDocked} queryCanvasRef={onQueryCanvas ?? queryCanvasRef} />
         : <div className="studio-query-slot" data-docked={queryDocked} hidden={!queryOpen}>{queryContent}</div>}
       <div className="studio-reader" {...(workspace ? workspacePanelProps('document') : {})}
         hidden={workspace?.documentVisible === false} inert={workspace?.documentVisible === false}>{children}</div>
-      {leftOpen ? <LeftPaneSeparator layout={layout} controls={dockedQueryVisible ? 'query-studio' : 'studio-drawer'} /> : null}
+      {leftOpen ? <LeftPaneSeparator layout={layout} controls={dockedQueryVisible ? queryControls : 'studio-drawer'} /> : null}
       {dropFeedback}
     </div>
   );

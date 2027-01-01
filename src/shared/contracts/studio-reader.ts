@@ -49,6 +49,11 @@ export interface StudioReaderMessage extends StudioReaderAddress {
 export function sameStudioReaderAddress(a: StudioReaderAddress, b: StudioReaderAddress): boolean {
   return a.generation === b.generation && a.attachmentId === b.attachmentId && a.navigationRevision === b.navigationRevision;
 }
+
+export function confirmsStudioReader(shown: StudioReaderShown, attached: StudioReaderAttached): boolean {
+  return sameStudioReaderAddress(shown, attached) && shown.source.documentId === attached.source.documentId
+    && shown.source.generation === attached.source.generation && shown.source.epoch === attached.source.epoch;
+}
 export function isStudioReaderEnvelope(value: unknown): value is StudioReaderRequest | StudioReaderMessage | StudioReaderAttached | StudioReaderRetired | StudioReaderShown {
   if (!record(value) || value.protocolVersion !== STUDIO_READER_VERSION
     || typeof value.generation !== 'string' || !/^[a-f0-9]{32}$/u.test(value.generation)

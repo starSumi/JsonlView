@@ -837,7 +837,8 @@ async function studioConsumer(sourceId: string, viewId = 'consumer-' + studioOpe
   tree.attachEmbeddedPanel(viewId, true, true);
   const declare = () => tree.handleEmbeddedSessions(viewId, { version: 1, revision, scope, type: 'attention', active: true }, signal, () => true);
   await declare();
-  return { viewId, send: (body: Record<string, unknown>) => tree.handleEmbeddedSessions(viewId, { version: 1, revision, scope, ...body } as StudioSessionsRequest, signal, () => true),
+  return { viewId, send: (body: Record<string, unknown>, openPanel?: SessionNavigatorValidatedTargetOpener) => tree.handleEmbeddedSessions(
+    viewId, { version: 1, revision, scope, ...body } as StudioSessionsRequest, signal, () => true, openPanel, undefined, openPanel === undefined ? 'shared' : 'panel'),
     redeclare: async () => { revision++; await declare(); } };
 }
 
@@ -861,6 +862,110 @@ async function loadedEntity() {
 }
 
 describe('Session Navigator host lifecycle', () => {
+  it.each(['workbench', 'shared reveal'] as const)('preserves a pending %s open when a split opens its own reader', async route => {
+    await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
+    await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
+    const node = await loadedEntity();
+    const { sourceId, generation, nativeId } = node.entity;
+    const split = await studioConsumer(sourceId, 'split-independent');
+    await studioAttention(sourceId);
+    const openRequest = { type: 'open', selected: { sourceId, generation, nativeId } } as const;
+    const shown = { kind: 'session-reveal', outcome: 'shown', anchorOrdinal: '0', requestId: 'reveal',
+      documentId: 'doc', generation: 'document-generation' } as const;
+    let target: ValidatedSessionOpenTarget | undefined;
+    let finish!: (result: typeof shown) => void;
+    const receipt = new Promise<typeof shown>(resolve => { finish = resolve; });
+    const openShared: SessionNavigatorValidatedTargetOpener = async candidate => { target = candidate; return receipt; };
+    const signal = new AbortController().signal;
+    const pending = route === 'workbench'
+      ? tree.handleEmbeddedSessions(studioViewId, { ...openRequest, version: 1, revision: studioRevision,
+        scope: { provider: 'all', sourceId, sort: 'activity' } }, signal, () => true, openShared)
+      : tree.reveal(node, () => true, signal, undefined, undefined, openShared);
+
+    try {
+      await vi.waitFor(() => expect(target).toBeDefined());
+      await expect(split.send(openRequest, async () => shown)).resolves.toMatchObject({ type: 'done', outcome: 'shown' });
+      expect(target?.isCurrentAndAuthorized()).toBe(true);
+      expect(target?.transferSelection()).toBeDefined();
+      finish(shown);
+      await expect(pending).resolves.toMatchObject({ outcome: 'shown' });
+      expect(host.execute).not.toHaveBeenCalled();
+    } finally {
+      finish(shown);
+      await pending;
+    }
+  });
+
+  it('keeps split-panel opens current when an earlier panel settles last', async () => {
+    await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
+    await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
+    await tree.refresh();
+    const sourceId = sourceIdFor(host.roots[0]!);
+    const left = await studioConsumer(sourceId, 'left-race');
+    const right = await studioConsumer(sourceId, 'right-race');
+    const page = await left.send({ type: 'list' });
+    if (page.type !== 'page' || page.rows[0] === undefined) throw new Error('Expected a current SPA session row.');
+    const request = { type: 'open', selected: { sourceId, generation: page.rows[0].generation, nativeId: page.rows[0].nativeId } };
+
+    let finishLeft!: (value: Awaited<ReturnType<SessionNavigatorValidatedTargetOpener>>) => void;
+    let leftTarget: ValidatedSessionOpenTarget | undefined;
+    let rightTarget: ValidatedSessionOpenTarget | undefined;
+    const result = (id: string) => ({ kind: 'session-reveal' as const, outcome: 'shown' as const, anchorOrdinal: '0',
+      requestId: `split-${id}`, documentId: `document-${id}`, generation: `generation-${id}` });
+    const openLeft = vi.fn<SessionNavigatorValidatedTargetOpener>(target => {
+      leftTarget = target;
+      return new Promise(resolve => { finishLeft = resolve; });
+    });
+    const openRight = vi.fn<SessionNavigatorValidatedTargetOpener>(async target => {
+      rightTarget = target;
+      return result('right');
+    });
+
+    const leftPending = left.send(request, openLeft);
+    try {
+      await vi.waitFor(() => expect(leftTarget).toBeDefined());
+      await expect(right.send(request, openRight)).resolves.toMatchObject({ type: 'done', outcome: 'shown' });
+      expect(rightTarget?.isCurrentAndAuthorized()).toBe(true);
+      expect(leftTarget?.isCurrentAndAuthorized()).toBe(true);
+      expect(leftTarget?.transferSelection()).toBeDefined();
+
+      finishLeft(result('left'));
+      await expect(leftPending).resolves.toMatchObject({ type: 'done', outcome: 'shown' });
+      expect(rightTarget?.isCurrentAndAuthorized()).toBe(true);
+      expect(openLeft).toHaveBeenCalledOnce();
+      expect(openRight).toHaveBeenCalledOnce();
+    } finally {
+      finishLeft?.(undefined);
+      await leftPending;
+    }
+  });
+
+  it('loads catalog pages and opens panel-local rows in visible splits without waiting for focus', async () => {
+    await mkdir(join(root, 'provider', 'sessions'), { recursive: true });
+    await writeFile(join(root, 'provider', 'sessions', 'thread.jsonl'), '{}\n');
+    await tree.refresh();
+    const sourceId = sourceIdFor(host.roots[0]!);
+    const left = await studioConsumer(sourceId, 'left-split');
+    const right = await studioConsumer(sourceId, 'right-split');
+    tree.setEmbeddedPanelState(left.viewId, false, true);
+
+    const pages = await Promise.all([left.send({ type: 'list' }), right.send({ type: 'list' })]);
+    for (const page of pages) expect(page).toMatchObject({ type: 'page', sources: [expect.objectContaining({ sourceId })] });
+    const row = pages[0]?.type === 'page' ? pages[0].rows[0] : undefined;
+    if (row === undefined) throw new Error('Expected a SPA session row.');
+    const request = { type: 'open', selected: { sourceId, generation: row.generation, nativeId: row.nativeId } };
+    const openPanel = vi.fn<SessionNavigatorValidatedTargetOpener>().mockResolvedValue({ kind: 'session-reveal', outcome: 'shown',
+      anchorOrdinal: '0', requestId: 'split-open', documentId: 'split-document', generation: 'split-generation' });
+    expect(await left.send(request, openPanel)).toMatchObject({ type: 'done', outcome: 'shown' });
+    expect(await left.send(request)).toMatchObject({ type: 'done', outcome: 'stale' });
+    expect(await left.send({ type: 'refresh' })).toMatchObject({ type: 'done', outcome: 'stale' });
+    tree.setEmbeddedPanelState(right.viewId, false, false);
+    expect(await right.send(request, openPanel)).toMatchObject({ type: 'done', outcome: 'stale' });
+    expect(openPanel).toHaveBeenCalledOnce();
+    expect(await right.send({ type: 'list' })).toMatchObject({ type: 'done', outcome: 'stale' });
+    expect(await left.send({ type: 'list' })).toMatchObject({ type: 'page' });
+  });
+
   it.each(['temporary', 'saved-copy', 'save-as'] as const)('queues preview %s origin only for the actual native target after ownership or write checks', async mode => {
     tree.dispose(); const registry = new RevealIntentRegistry(); tree = createTree(registry); tree.start();
     const text = '{"synthetic":"resource-open"}\n';
