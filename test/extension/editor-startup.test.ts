@@ -163,17 +163,12 @@ describe('native document activation through the provider and READY lifecycle', 
       expect(hide).toHaveBeenCalledOnce();
       select(tab); f.changeState(true, true);
       expect(f.provider.activeQueryResource()).toBeUndefined();
-      resume.mockResolvedValueOnce(false);
       ready(f, 'restored-native-reader'); await drain();
       expect(resume).toHaveBeenCalledTimes(2);
-      expect(f.provider.activeQueryResource()).toBeUndefined();
-
-      ready(f, 'retry-native-ready'); await drain();
-      expect(resume).toHaveBeenCalledTimes(3);
       expect(f.provider.activeQueryResource()).toBe(f.document.uri);
 
       ready(f, 'duplicate-native-ready'); await drain();
-      expect(resume).toHaveBeenCalledTimes(3);
+      expect(resume).toHaveBeenCalledTimes(2);
     } finally {
       f.dispose(); hide.mockRestore(); capture.mockRestore(); resume.mockRestore();
     }

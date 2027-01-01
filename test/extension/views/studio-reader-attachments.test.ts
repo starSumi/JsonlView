@@ -659,6 +659,39 @@ describe('Studio reader attachment owner', () => {
     expect(factory).toHaveBeenCalledTimes(1);
   });
 
+  it('retries a fresh retirement delivery rejected during the only resumed handshake', async () => {
+    const a = await source('A');
+    const { attached } = await accept(a);
+    const document = documents[0]!;
+    const originalPost = post.getMockImplementation()!;
+    const retirement = { type: 'STUDIO_READER_RETIRED', protocolVersion: STUDIO_READER_VERSION, reason: 'unavailable',
+      generation: attached.generation, attachmentId: attached.attachmentId, navigationRevision: attached.navigationRevision };
+    const rejected = deferred<void>();
+    const attempts: unknown[] = [];
+    post.mockImplementation(value => {
+      if (isStudioReaderEnvelope(value) && value.type === 'STUDIO_READER_RETIRED') {
+        attempts.push(value);
+        if (attempts.length < 3) {
+          if (!usable) rejected.resolve();
+          return Promise.resolve(false);
+        }
+      }
+      return originalPost(value);
+    });
+    usable = false;
+    coordinator.invalidateAuthority();
+    await rejected.promise;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(coordinator.captureActionDocument()).toBe(false);
+
+    usable = true;
+    expect(await coordinator.resume()).toBe(true);
+    expect(attempts).toEqual([retirement, retirement, retirement]);
+    expect(coordinator.captureActionDocument()).toBeUndefined();
+    expect(document.dispose).toHaveBeenCalledTimes(1);
+    expect(factory).toHaveBeenCalledTimes(1);
+  });
+
   it.each([true, false])('does not let late A validation (%s) unlock or retire B while B awaits its own resume barrier', async valid => {
     const a = await source('A');
     await accept(a);

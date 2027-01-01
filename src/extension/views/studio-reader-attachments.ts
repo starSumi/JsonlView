@@ -259,9 +259,12 @@ export class StudioReaderAttachments {
       if (!current()) return false;
       const earlierFlight = this.retirementFlight;
       const retired = this.retired;
+      const ownsRetirement = () => retired !== undefined && this.retired === retired && current();
       let delivered = await this.replayRetirement();
       // A delivery begun before this visibility barrier may fail while we join it.
-      if (!delivered && earlierFlight?.retired === retired && current() && this.retired === retired) delivered = await this.replayRetirement();
+      if (!delivered && earlierFlight?.retired === retired && ownsRetirement()) delivered = await this.replayRetirement();
+      // OPENED completes the client handshake. Retry one fresh rejection for this exact retirement.
+      if (!delivered && ownsRetirement()) delivered = await this.replayRetirement();
       if (!delivered || !current()) return false;
       if (!active) return this.active === undefined;
       if (this.active !== active) return false;
