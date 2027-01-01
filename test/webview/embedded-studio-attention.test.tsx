@@ -1119,6 +1119,30 @@ describe('embedded Studio attention producer composed with unchanged Host scope 
     expect(f.port.collections).not.toHaveBeenCalled(); expect(f.port.refresh).not.toHaveBeenCalled(); expect(f.port.open).not.toHaveBeenCalled();
   });
 
+  it.each(['accepted', 'error'] as const)('keeps a pending Connect when same-revision attention settles first (%s)', outcome => {
+    const f = fixture();
+    const attention = f.requests().find(wire => wire.payload.type === 'attention')!;
+    f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit();
+    const connect = f.requests().find(wire => wire.payload.type === 'connect')!;
+    expect(attention.payload.revision).toBe(connect.payload.revision);
+
+    if (outcome === 'accepted') {
+      expect(f.deliver(attention, { version: 1, revision: attention.payload.revision, type: 'done', outcome })).toBe(true);
+    } else {
+      const error = f.client.accept(createProtocolEnvelope({ type: 'ERROR', direction: 'host-to-webview', delivery: 'reply',
+        documentId: attention.documentId, generation: attention.generation, requestId: attention.requestId,
+        ...(attention.epoch === undefined ? {} : { epoch: attention.epoch }),
+        payload: { code: 'ATTENTION_FAILED', message: 'Unable to set Sessions attention.', recoverable: true } }));
+      expect(error).toBeDefined(); f.receive(error!);
+    }
+    expect(f.projection().busy).toBe(true);
+    expect(f.projection().status).toBeUndefined();
+
+    expect(f.deliver(connect, { version: 1, revision: connect.payload.revision, type: 'done',
+      outcome: 'accepted', selectedSourceId: f.entities[1]!.sourceId })).toBe(true);
+    expect(f.requests().at(-1)?.payload).toMatchObject({ type: 'attention', scope: { sourceId: f.entities[1]!.sourceId } });
+  });
+
   it('connects, selects the confirmed source, then refreshes and lists it from one explicit browse action', async () => {
     const f = fixture(); await f.flush();
     const target = f.entities[1]!;

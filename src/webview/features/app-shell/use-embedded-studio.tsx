@@ -2,6 +2,7 @@ import React from 'react';
 import type { ExtensionMessage } from '@shared/types';
 import { studioSessionsChangeReason, type StudioSessionsFailureReason } from '@shared/contracts/studio-sessions';
 import { sessionBrowseFailureMessage, type SessionBrowseFailurePhase } from './session-browse-status';
+import { resolveSessionsBrowseStep, type SessionsBrowseDone, type SessionsBrowseKind, type SessionsBrowsePhase } from './session-browse-flow';
 import { createIntakeStatusReply, type IntakeStatusReply, type SourceDropMessage } from '@shared/contracts/intake';
 import type { MaterialSelectionMessage, MaterialView } from '@shared/contracts/materials';
 import type { StudioCollectionEntryRow, StudioCollectionMutation, StudioPreviewRow, StudioSessionRow, StudioSessionScope, StudioSessionSelection, StudioSessionSource, StudioSessionsRequest, StudioSourceGrantRow, StudioNavigationBootstrap, StudioNavigationPresentation, StudioSessionsNavigationPresentation } from '@shared/contracts/studio-sessions';
@@ -43,7 +44,13 @@ interface MaterialState {
   busy: boolean; status: string | undefined;
 }
 interface OwnedRequest { owner: 'sessions' | 'materials' | 'intake'; lane: RequestKind; action: string; navigatorAction?: string; revision?: number; projectionEpoch?: number; intakeEpoch?: number; operationId?: string; origin?: string; selected?: MaterialSelectionMessage; collectionId?: string; cursor?: string; collectionDestination?: boolean; treeNavigationId?: string; resourceReplayId?: string; treePage?: SessionTreePageRequest; catalogPage?: boolean; pageSourceId?: string }
-interface BrowseFlow { readonly kind: 'connect' | 'enable'; readonly phase: 'connect' | 'attention' | 'enable' | 'refresh'; readonly sourceId?: string; readonly revision: number }
+interface BrowseFlow {
+  readonly kind: SessionsBrowseKind;
+  readonly phase: SessionsBrowsePhase;
+  readonly sourceId?: string;
+  readonly revision: number;
+  readonly requestId: string;
+}
 type TreeNavigation = { key: string; tree: NonNullable<StudioSessionsNavigationPresentation['tree']>; interaction: number };
 export interface EmbeddedStudioController { readonly port: StudioUiPort; receive(message: ExtensionMessage, confirmsSeed?: boolean): boolean }
 const operationId = (): string => typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
@@ -163,7 +170,7 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     client.acknowledgeStudioPresentation(presentationAck);
     setPresentationAck(undefined);
   }, [presentationAck, workspaceRoute, client]);
-  const sendSessions = (payload: StudioSessionsRequest, origin?: string, collectionDestination = false, resourceReplayId?: string, treePage?: SessionTreePageRequest, catalogPage = false): void => {
+  const sendSessions = (payload: StudioSessionsRequest, origin?: string, collectionDestination = false, resourceReplayId?: string, treePage?: SessionTreePageRequest, catalogPage = false): string => {
     if (workspaceRoute !== undefined && !catalogActive()) payload = { ...payload, scope: requestScope() };
     const projectionKind = sessionProjectionKind(payload.type, collectionDestination);
     if (projectionKind !== undefined) cancel(projectionKind);
@@ -181,6 +188,7 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
       ...('operationId' in payload ? { operationId: payload.operationId } : {}), ...(origin === undefined ? {} : { origin }),
       ...(collectionDestination ? { collectionDestination } : {}),
       ...(payload.type === 'collections-list' ? { ...(payload.collectionId === undefined ? {} : { collectionId: payload.collectionId }), ...(payload.cursor === undefined ? {} : { cursor: payload.cursor }) } : {}) });
+    return pending.id;
   };
   const treePages = useSessionTreePages(sessions, (page, cursor) => {
     const parent = sessionTreeParent(page.target);
@@ -290,13 +298,13 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
     revision.current++;
     for (const lane of SESSION_REQUEST_KINDS) cancel(lane);
     attentionState.current = { active: true, scope, identity: summaryKey };
-    browseFlow.current = { kind, phase: 'attention', sourceId, revision: revision.current };
-    sendSessions({ version: 1, revision: revision.current, scope, type: 'attention', active: true });
+    const requestId = sendSessions({ version: 1, revision: revision.current, scope, type: 'attention', active: true });
+    browseFlow.current = { kind, phase: 'attention', sourceId, revision: revision.current, requestId };
   };
   const sendBrowseAction = (phase: 'enable' | 'refresh', flow: BrowseFlow): void => {
-    browseFlow.current = { ...flow, phase, revision: revision.current };
     updateSessions(current => ({ ...current, busy: true, status: undefined }));
-    sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, type: phase });
+    const requestId = sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, type: phase });
+    browseFlow.current = { ...flow, phase, revision: revision.current, requestId };
   };
   const failBrowse = (phase: SessionBrowseFailurePhase, reason?: StudioSessionsFailureReason, sourceAuthorized = browseFlow.current?.sourceId !== undefined): void => {
     browseFlow.current = undefined;
@@ -305,6 +313,33 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         ? current.sources.map(source => source.sourceId === current.scope.sourceId ? { ...source, status: 'error' as const } : source)
         : current.sources,
       status: sessionBrowseFailureMessage(phase, reason, sourceAuthorized) }));
+  };
+  const advanceBrowse = (flow: BrowseFlow, reply: SessionsBrowseDone, confirmsGrant: boolean): void => {
+    const step = resolveSessionsBrowseStep(flow.phase, reply, {
+      kind: flow.kind,
+      // Attention already admitted enable and refresh. Their replies are retired by the panel lifecycle.
+      active: flow.phase === 'enable' || flow.phase === 'refresh' || active(),
+      enabled: latest.current.sessions.enabled,
+    });
+    switch (step.type) {
+      case 'failed': {
+        if (confirmsGrant) {
+          const authorized = reply.outcome === 'accepted';
+          failBrowse(authorized ? 'attention' : 'authorization', step.reason, authorized);
+        } else failBrowse(step.phase, step.reason);
+        return;
+      }
+      case 'select-source':
+        beginBrowseAt('connect', step.sourceId);
+        return;
+      case 'request':
+        if (flow.phase === 'enable') updateSessions(current => ({ ...current, enabled: true }));
+        sendBrowseAction(step.requestType, flow);
+        return;
+      case 'list':
+        browseFlow.current = undefined;
+        listSessions(undefined);
+    }
   };
   const materialList = (cursor = latest.current.materials.cursors.at(-1)): void => {
     cancel('materials-list');
@@ -357,14 +392,20 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
       return;
     }
     if (action.type === 'connect') {
-      browseFlow.current = { kind: 'connect', phase: 'connect', revision: revision.current };
       updateSessions(current => ({ ...current, busy: true, status: undefined }));
-      sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, type: 'connect', providerId: action.providerId, operationId: action.operationId });
+      const requestId = sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, type: 'connect', providerId: action.providerId, operationId: action.operationId });
+      browseFlow.current = { kind: 'connect', phase: 'connect', revision: revision.current, requestId };
       return;
     }
     if (action.type === 'source-grant-confirm') {
       updateSessions(current => ({ ...current, busy: true, status: undefined }));
-      sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, ...action }, latest.current.sessions.pendingGrant?.origin);
+      const grant = latest.current.sessions.pendingGrant;
+      const requestId = sendSessions({ version: 1, revision: revision.current, scope: latest.current.sessions.scope, ...action }, grant?.origin);
+      const flow = browseFlow.current;
+      if (flow?.phase === 'connect' && flow.revision === revision.current && grant?.origin === 'connect'
+        && grant.operationId === action.operationId && grant.grant.grantId === action.grantId) {
+        browseFlow.current = { ...flow, requestId };
+      }
       return;
     }
     if (action.type === 'source-grant-cancel') {
@@ -625,7 +666,8 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         if (refuseTreePage(request)) return true;
         if (request.origin === 'studio-intake') setIntakeStatus(createIntakeStatusReply('error', message.payload.message));
         const flow = browseFlow.current;
-        if (flow !== undefined && flow.revision === request.revision) failBrowse(request.action === 'source-grant-confirm' ? 'authorization' : flow.phase);
+        if (flow?.requestId === message.requestId) failBrowse(request.action === 'source-grant-confirm' ? 'authorization' : flow.phase);
+        else if (flow !== undefined && request.action === 'attention') return true;
         else if (request.collectionDestination) updateSessions(current => ({ ...current, collectionDestinations: { ...current.collectionDestinations, busy: false, status: message.payload.message } }));
         else if (request.action === 'collections-list' || request.action === 'collections-retry' || request.action === 'collection-mutate' || request.action === 'collection-select-reference') {
           updateSessions(current => ({ ...current, collections: { ...current.collections, busy: false, status: message.payload.message } }));
@@ -679,9 +721,8 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
           return true;
         }
         const flow = browseFlow.current;
-        if (flow?.kind === 'connect') {
-          if (reply.outcome === 'accepted' && reply.selectedSourceId !== undefined && active()) beginBrowseAt('connect', reply.selectedSourceId);
-          else failBrowse(reply.outcome === 'accepted' ? 'attention' : 'authorization', reply.reason, reply.outcome === 'accepted');
+        if (flow?.phase === 'connect' && flow.requestId === message.requestId) {
+          advanceBrowse(flow, reply, true);
         } else if (reply.outcome === 'accepted') {
           listSessions();
           if (request.origin === 'preview-add-as-source') previewsList();
@@ -689,43 +730,10 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
         return true;
       }
       const flow = browseFlow.current;
-      if (flow !== undefined && flow.revision === request.revision && reply.type === 'done') {
-        if (flow.phase === 'connect') {
-          updateSessions(current => ({ ...current, pendingGrant: undefined }));
-          if (reply.outcome !== 'accepted' || reply.selectedSourceId === undefined || !active()) {
-            failBrowse('connect', reply.reason);
-            return true;
-          }
-          beginBrowseAt('connect', reply.selectedSourceId);
-          return true;
-        }
-        if (flow.phase === 'attention') {
-          if (reply.outcome !== 'accepted' || flow.sourceId === undefined || !active()) {
-            failBrowse('attention', reply.reason);
-            return true;
-          }
-          if (flow.kind === 'enable' || !latest.current.sessions.enabled) sendBrowseAction('enable', flow);
-          else sendBrowseAction('refresh', flow);
-          return true;
-        }
-        if (flow.phase === 'enable') {
-          if (reply.outcome !== 'accepted') {
-            failBrowse('enable', reply.reason);
-            return true;
-          }
-          updateSessions(current => ({ ...current, enabled: true }));
-          sendBrowseAction('refresh', flow);
-          return true;
-        }
-        if (flow.phase === 'refresh') {
-          if (reply.outcome !== 'accepted') {
-            failBrowse('refresh', reply.reason);
-            return true;
-          }
-          browseFlow.current = undefined;
-          listSessions(undefined);
-          return true;
-        }
+      if (flow?.requestId === message.requestId && reply.type === 'done') {
+        if (flow.phase === 'connect') updateSessions(current => ({ ...current, pendingGrant: undefined }));
+        advanceBrowse(flow, reply, false);
+        return true;
       }
       if (reply.type === 'page') {
         if (request.treePage !== undefined) {
