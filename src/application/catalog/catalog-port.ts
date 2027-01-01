@@ -59,6 +59,7 @@ export interface SessionCatalogPort extends CatalogPort {
   appendSnapshot(sourceId: string, page: CatalogSnapshot, fingerprint: string, guard?: CatalogAppendGuard): CatalogStoredSnapshot;
   replaceSnapshot(sourceId: string, snapshot: CatalogSnapshot, fingerprint: string, guard?: CatalogReplaceGuard): CatalogStoredSnapshot;
   markUpdateAvailable(sourceId: string, available: boolean): void;
+  /** Clear the expected cursor and mark an update available in one guarded write. */
   invalidateContinuationIfCurrent(sourceId: string, expected: CatalogContinuationExpectation): boolean;
   close(): void;
 }

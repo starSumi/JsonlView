@@ -560,35 +560,42 @@ describe('session navigator source boundary', () => {
     store.close();
   });
 
-  it('invalidates only the expected stale continuation and keeps the committed snapshot', async () => {
+  it('marks only the expected continuation for refresh and keeps the committed snapshot', async () => {
     const root = await mkdtemp(join(tmpdir(), 'jsonlview-session-catalog-invalidate-'));
     cleanup.push(root);
     const dbPath = join(root, 'catalog.sqlite');
     const setting: AuthorizedSourceSetting = { provider: 'generic', rootUri: pathToFileURL(root).toString() };
     const sourceId = sourceIdFor(setting);
     const store = await CatalogStore.open(dbPath);
-    store.syncSources([setting]);
-    store.replaceSnapshot(sourceId, {
-      schemaVersion: 1, provider: 'generic', sourceId, sourceGeneration: 'scan-1', snapshotId: 'scan-1',
-      capturedAt: '2026-10-08T00:00:00.000Z', redaction: 'metadata-only', truncated: true, nextCursor: 'cursor-1',
-      entities: [{ sourceId, nativeId: 'kept', kind: 'session', label: 'Kept', confidence: 'source' }], relations: [],
-      locations: [{ nativeId: 'kept', relativePath: 'kept.jsonl', rowOrdinal: '2' }],
-    }, 'fingerprint-1');
+    try {
+      store.syncSources([setting]);
+      const snapshot = {
+        schemaVersion: 1, provider: 'generic', sourceId, sourceGeneration: 'scan-1', snapshotId: 'scan-1',
+        capturedAt: '2026-10-08T00:00:00.000Z', redaction: 'metadata-only', truncated: true, nextCursor: 'cursor-1',
+        entities: [{ sourceId, nativeId: 'kept', kind: 'session', label: 'Kept', confidence: 'source' }], relations: [],
+        locations: [{ nativeId: 'kept', relativePath: 'kept.jsonl', rowOrdinal: '2' }],
+      } as const;
+      const previous = store.replaceSnapshot(sourceId, snapshot, 'fingerprint-1');
+      const current = store.replaceSnapshot(sourceId, snapshot, 'fingerprint-1');
 
-    expect(store.invalidateContinuationIfCurrent(sourceId, { generation: 'g-0', cursor: 'cursor-1', fingerprint: 'fingerprint-1' })).toBe(false);
-    expect(store.invalidateContinuationIfCurrent(sourceId, { generation: 'g-1', cursor: 'other-cursor', fingerprint: 'fingerprint-1' })).toBe(false);
-    expect(store.invalidateContinuationIfCurrent(sourceId, { generation: 'g-1', cursor: 'cursor-1', fingerprint: 'other-fingerprint' })).toBe(false);
-    expect(store.getSourcePageState(sourceId)).toMatchObject({ generation: 'g-1', nextCursor: 'cursor-1' });
+      const expected = { generation: current.sourceGeneration, cursor: 'cursor-1', fingerprint: 'fingerprint-1' };
+      expect(store.invalidateContinuationIfCurrent(sourceId, { ...expected, generation: previous.sourceGeneration })).toBe(false);
+      expect(store.invalidateContinuationIfCurrent(sourceId, { ...expected, cursor: 'other-cursor' })).toBe(false);
+      expect(store.invalidateContinuationIfCurrent(sourceId, { ...expected, fingerprint: 'other-fingerprint' })).toBe(false);
+      expect(store.getSourcePageState(sourceId)).toMatchObject({ generation: current.sourceGeneration, nextCursor: 'cursor-1' });
+      expect(store.listSources()[0]?.updateAvailable).toBe(false);
 
-    expect(store.invalidateContinuationIfCurrent(sourceId, { generation: 'g-1', cursor: 'cursor-1', fingerprint: 'fingerprint-1' })).toBe(true);
-    expect(store.getSourcePageState(sourceId)).toMatchObject({ generation: 'g-1', fingerprint: 'fingerprint-1' });
-    expect(store.getSourcePageState(sourceId)?.nextCursor).toBeUndefined();
-    expect(store.listSources()[0]).toMatchObject({ generation: 'g-1', entityCount: 1, updateAvailable: false, truncated: true });
-    expect(store.getSnapshot(sourceId)).toMatchObject({
-      sourceGeneration: 'g-1', truncated: true, entities: [{ nativeId: 'kept' }],
-      locations: [{ nativeId: 'kept', relativePath: 'kept.jsonl', rowOrdinal: '2' }],
-    });
-    store.close();
+      expect(store.invalidateContinuationIfCurrent(sourceId, expected)).toBe(true);
+      expect(store.getSourcePageState(sourceId)).toMatchObject({ generation: current.sourceGeneration, fingerprint: 'fingerprint-1' });
+      expect(store.getSourcePageState(sourceId)?.nextCursor).toBeUndefined();
+      expect(store.listSources()[0]).toMatchObject({ generation: current.sourceGeneration, entityCount: 1, updateAvailable: true, truncated: true });
+      expect(store.getSnapshot(sourceId)).toMatchObject({
+        sourceGeneration: current.sourceGeneration, truncated: true, entities: [{ nativeId: 'kept' }],
+        locations: [{ nativeId: 'kept', relativePath: 'kept.jsonl', rowOrdinal: '2' }],
+      });
+    } finally {
+      store.close();
+    }
   });
 
   it('orders by provider activity by default and keeps product titles separate', async () => {

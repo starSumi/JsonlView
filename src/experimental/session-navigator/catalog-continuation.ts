@@ -27,7 +27,6 @@ export async function loadCatalogContinuation(
   };
   const sourceChanged = (): ContinuationResult => {
     if (!store.invalidateContinuationIfCurrent(sourceId, { generation, cursor, fingerprint })) return { kind: 'stale' };
-    store.markUpdateAvailable(sourceId, true);
     return { kind: 'source-changed' };
   };
 

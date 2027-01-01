@@ -49,7 +49,8 @@ summaries, timelines, and session catalog rows are disposable projections.
   refresh orchestration. Its initial refresh and Load More share the bounded
   catalog continuation in experimental/session-navigator/catalog-continuation.ts.
   Recheck source authority and the exact catalog cursor before appending. A
-  changed fingerprint retires the cursor while retaining committed rows. A
+  changed fingerprint retires the exact cursor and marks an update available in
+  the same guarded catalog write, retaining committed rows. A
   repeated cursor stops pagination while preserving partial coverage, and a
   transient scan failure leaves the current cursor available to retry.
   views/sessions-workbench-provider.ts owns the singleton Studio panel,
