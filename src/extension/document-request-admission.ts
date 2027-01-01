@@ -14,8 +14,11 @@ type RequestFamily = keyof typeof limits;
 /** Retains each admitted ID for the life of its view, including after cancellation. */
 export class DocumentRequestAdmission {
   private readonly claimed = new Map<RequestFamily, Set<string>>();
+  private readonly requests: RequestRegistry;
 
-  public constructor(private readonly requests: RequestRegistry) {}
+  public constructor(requests: RequestRegistry) {
+    this.requests = requests;
+  }
 
   public start(family: RequestFamily, requestId: string, latestLane?: string): AbortSignal | undefined {
     let ids = this.claimed.get(family);
