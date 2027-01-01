@@ -75,10 +75,13 @@ receive SIGTERM, then SIGKILL after 750 ms if needed, followed by bounded group
 exit polling. Windows uses `taskkill /T /F` and waits for the taskkill process to
 finish. The stop budget is four seconds; if the tree cannot be confirmed gone,
 the result is `unknown` and remains visible in sanitized Output evidence.
-Session replacement and extension deactivation await close settlement before
-they report completion. Injected process adapters that expose only `kill()`
-retain the compatibility fallback and return no settlement result; that path
-does not claim verified process-tree cleanup.
+Confirmed diagnostic sends share the predecessor's close settlement while it
+is pending. Only the latest confirmed send can start after settlement, and it
+checks workspace trust again before launch. Extension deactivation discards
+pending replacements and waits for session close settlement before returning.
+Injected process adapters that expose only `kill()` retain the compatibility
+fallback and return no settlement result, so that path does not prove process-tree
+cleanup.
 
 The optional side-agent command dispatch is not included in the shutdown wait.
 Deactivation prevents a late dispatch completion from writing Output, the
@@ -117,8 +120,11 @@ Regression tests reproduce split Chinese and emoji bytes through real ACP child
 process pipes, reject cross-session updates and oversized outbound prompts, and
 exercise session-ID failure. Process tests cover SIGTERM-resistant child and
 grandchild shutdown on POSIX and verify Windows tree termination before stop
-resolves. Deactivation tests verify that side-agent completion cannot block
-shutdown or emit late UI effects. MCP stream tests cover CRLF, fragmented oversized
+resolves. Diagnostic routing tests hold the predecessor's settlement to verify
+that only the latest confirmed replacement starts, and that deactivation waits
+for settlement without starting a replacement or showing a transcript.
+Deactivation tests also verify that side-agent completion cannot block shutdown
+or emit late UI effects. MCP stream tests cover CRLF, fragmented oversized
 lines, delayed/failed output, client EOF, cancellation and suppressed publication.
 The existing modern/legacy query, permission, source, cursor and budget suites
 remain required. Harness-only official SDK clients check built stdio separately;

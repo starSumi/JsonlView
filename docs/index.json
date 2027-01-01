@@ -1578,8 +1578,8 @@
       "revisit": "before adding new ACP capabilities, transports, MCP protocol versions or source-revocation coordination",
       "rollback": "revert the stream changes together with their tests; disable affected explicit adapters if compatibility cannot be maintained",
       "summary": "ADR-079: ACP and MCP Stream Lifecycle",
-      "bytes": 8002,
-      "sha256": "9669da9f7b13eeb3e02abaf70a3bc250d318a9f03c3d7cfa5a5d718e86a7a302"
+      "bytes": 8428,
+      "sha256": "3e6a3633603f4f0d3505712caf7d7f1dc49f511c761c7dfb3a30e8c4778c0424"
     },
     {
       "id": "080-agent-integration-adapters",

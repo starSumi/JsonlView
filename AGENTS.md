@@ -33,8 +33,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   authority publication. Session Catalog location resolution canonicalizes
   cached relative locations and checks current containment before opening a
   target.
-- src/extension/acp/ owns ACP sessions, profiles, progress, and operation
-  lifetime; raw-export/ owns source export and recovery transactions;
+- src/extension/acp/ owns ACP protocol sessions, profiles, progress, and the
+  operation lifetime primitive. diagnostics/acp-diagnostic-host.ts owns the
+  active diagnostic session, routing, bounded transcript and shutdown.
+  raw-export/ owns source export and recovery transactions;
   materials/ owns local History metadata, bounded managed bytes, exact-selected
   Save As, receipt delivery and bounded crash reconciliation. The Studio Host
   adapter composes existing trust, source grants, dialogs and document lifetime;
