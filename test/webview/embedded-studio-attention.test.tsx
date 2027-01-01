@@ -1182,6 +1182,28 @@ describe('embedded Studio attention producer composed with unchanged Host scope 
     f.noStale(); f.declaredBeforeUse();
   });
 
+  it('refreshes the catalog after cancelling a file grant that replaced a Connect grant', async () => {
+    const f = fixture(); await f.flush();
+    const replacementGrantId = '33333333-3333-4333-8333-333333333333';
+    const replacementOperationId = '44444444-4444-4444-8444-444444444444';
+
+    f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant?.grantId).toBe(grantId);
+    vi.mocked(f.port.collections!).mockImplementationOnce(async (_viewId, request) => ({
+      version: 1, revision: request.revision, type: 'source-grant',
+      grant: { grantId: replacementGrantId, displayName: 'Synthetic file', sourceKind: 'file', providerId: 'generic' },
+    }));
+    f.projection().onAction({ type: 'add-source', action: 'file', operationId: replacementOperationId }); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant?.grantId).toBe(replacementGrantId);
+    f.projection().onSourceGrantDismiss?.(); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant).toBeUndefined();
+    expect(f.projection().status).toBe('Source authorization cancelled.');
+
+    const before = f.requests().length;
+    expect(f.changed()).toBe(true);
+    expect(f.requests().slice(before).some(wire => wire.payload.type === 'list')).toBe(true);
+  });
+
   it('releases Connect after a Host cancellation error so catalog invalidation can refresh', async () => {
     const f = fixture(); await f.flush();
     f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit(); await f.flush();

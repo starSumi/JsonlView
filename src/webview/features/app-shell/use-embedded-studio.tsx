@@ -700,6 +700,11 @@ export function useEmbeddedStudio(client: VsCodeMessageClient, activeDrawer: str
       if (reply.revision !== revision.current) return true;
       if (reply.type === 'inline-preview-created') return true;
       if (reply.type === 'source-grant') {
+        const flow = browseFlow.current;
+        if (flow?.phase === 'connect' && flow.requestId !== message.requestId
+          && latest.current.sessions.pendingGrant?.origin === 'connect') {
+          browseFlow.current = undefined;
+        }
         updateSessions(current => ({ ...current, pendingGrant: { grant: reply.grant, operationId: request.operationId ?? '', origin: request.action }, busy: false,
           status: undefined, previewsBusy: false, previewsStatus: undefined }));
         if (workspaceRoute !== undefined && !catalogActive()) setActiveDrawer('sessions');
