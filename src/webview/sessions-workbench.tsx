@@ -6,7 +6,7 @@ import { useStudioReaderBridge } from './features/app-shell/use-studio-reader-br
 import { studioSessionsChangeReason } from '@shared/contracts/studio-sessions';
 import { createRoot } from 'react-dom/client';
 import { Clock3 } from 'lucide-react';
-import type { StudioCollectionEntryRow, StudioCollectionMutation, StudioPreviewRow, StudioSessionProvider, StudioSessionRow, StudioSessionScope, StudioSessionSelection, StudioSessionSource, StudioSessionsReply, StudioSessionsRequest, StudioSourceGrantRow } from '@shared/contracts/studio-sessions';
+import type { StudioCollectionEntryRow, StudioCollectionMutation, StudioPreviewRow, StudioSessionProvider, StudioSessionRow, StudioSessionScope, StudioSessionSelection, StudioSessionSource, StudioSessionsRequest, StudioSourceGrantRow } from '@shared/contracts/studio-sessions';
 import {
   createSessionsWorkbenchCancelMessage,
   createSessionsWorkbenchRequestMessage,
@@ -32,6 +32,7 @@ import { StudioReader } from './features/studio-reader/StudioReader';
 import { nativeAppRuntime } from './runtime/app-runtime';
 import { isStudioSessionsNavigationPresentation, type StudioSessionsFailureReason } from '@shared/contracts/studio-sessions';
 import { sessionBrowseFailureMessage, type SessionBrowseFailurePhase } from './features/app-shell/session-browse-status';
+import { resolveSessionsBrowseStep, type SessionsBrowseDone, type SessionsBrowseKind, type SessionsBrowsePhase } from './features/app-shell/session-browse-flow';
 import { isExtensionMessage } from '@shared/contracts/extension-message';
 import { StudioImportPanel } from './features/app-shell/StudioImportPanel';
 import { useStudioImport, type StudioImportRecovery } from './features/app-shell/use-studio-import';
@@ -60,9 +61,6 @@ interface PendingRequest {
   readonly importRecovery?: StudioImportRecovery;
 }
 
-type SessionsBrowsePhase = 'connect' | 'attention' | 'enable' | 'refresh';
-type SessionsBrowseKind = 'connect' | 'enable';
-
 export interface SessionsBrowseFlow {
   readonly id: number;
   readonly kind: SessionsBrowseKind;
@@ -82,8 +80,6 @@ export interface SessionsBrowseCurrent {
   readonly enabled: boolean;
   readonly active: boolean;
 }
-
-type SessionsBrowseDone = Extract<StudioSessionsReply, { readonly type: 'done' }>;
 
 type SessionsBrowseTransition =
   | { readonly type: 'ignore' }
@@ -149,22 +145,23 @@ export function resolveSessionsBrowseFlowReply(flow: SessionsBrowseFlow, request
     return { type: 'retire' };
   }
   if (requestType !== flow.phase || reply.revision !== flow.revision) return { type: 'ignore' };
-  if (!current.active || reply.outcome !== 'accepted') return { type: 'failed', phase: flow.phase, ...(reply.reason === undefined ? {} : { reason: reply.reason }) };
-
-  if (flow.phase === 'connect') {
-    if (reply.selectedSourceId === undefined) return { type: 'failed', phase: 'connect' };
-    const scope: StudioSessionScope = { provider: 'all', sourceId: reply.selectedSourceId, sort: flow.scope.sort };
-    return { type: 'attention', scope, flow: { ...flow, phase: 'attention', revision: flow.revision + 1, scope, authorizationPending: false } };
+  const step = resolveSessionsBrowseStep(flow.phase, reply, {
+    kind: flow.kind, active: current.active, enabled: current.enabled,
+  });
+  switch (step.type) {
+    case 'failed':
+      return step;
+    case 'select-source': {
+      const scope: StudioSessionScope = { provider: 'all', sourceId: step.sourceId, sort: flow.scope.sort };
+      return { type: 'attention', scope, flow: { ...flow, phase: 'attention', revision: flow.revision + 1, scope, authorizationPending: false } };
+    }
+    case 'request': {
+      const next = flow.phase === 'attention' && flow.authorizationPending ? 'connect' : step.requestType;
+      return { type: 'request', requestType: next, flow: { ...flow, phase: next } };
+    }
+    case 'list':
+      return { type: 'list', scope: flow.scope, revision: flow.revision };
   }
-  if (flow.phase === 'attention') {
-    if (flow.authorizationPending) return { type: 'request', requestType: 'connect', flow: { ...flow, phase: 'connect' } };
-    const next = flow.kind === 'enable' || !current.enabled ? 'enable' : 'refresh';
-    return { type: 'request', requestType: next, flow: { ...flow, phase: next } };
-  }
-  if (flow.phase === 'enable') {
-    return { type: 'request', requestType: 'refresh', flow: { ...flow, phase: 'refresh' } };
-  }
-  return { type: 'list', scope: flow.scope, revision: flow.revision };
 }
 
 export class SessionsBrowseCoordinator {

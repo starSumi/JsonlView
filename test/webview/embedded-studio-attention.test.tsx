@@ -1119,6 +1119,30 @@ describe('embedded Studio attention producer composed with unchanged Host scope 
     expect(f.port.collections).not.toHaveBeenCalled(); expect(f.port.refresh).not.toHaveBeenCalled(); expect(f.port.open).not.toHaveBeenCalled();
   });
 
+  it.each(['accepted', 'error'] as const)('keeps a pending Connect when same-revision attention settles first (%s)', outcome => {
+    const f = fixture();
+    const attention = f.requests().find(wire => wire.payload.type === 'attention')!;
+    f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit();
+    const connect = f.requests().find(wire => wire.payload.type === 'connect')!;
+    expect(attention.payload.revision).toBe(connect.payload.revision);
+
+    if (outcome === 'accepted') {
+      expect(f.deliver(attention, { version: 1, revision: attention.payload.revision, type: 'done', outcome })).toBe(true);
+    } else {
+      const error = f.client.accept(createProtocolEnvelope({ type: 'ERROR', direction: 'host-to-webview', delivery: 'reply',
+        documentId: attention.documentId, generation: attention.generation, requestId: attention.requestId,
+        ...(attention.epoch === undefined ? {} : { epoch: attention.epoch }),
+        payload: { code: 'ATTENTION_FAILED', message: 'Unable to set Sessions attention.', recoverable: true } }));
+      expect(error).toBeDefined(); f.receive(error!);
+    }
+    expect(f.projection().busy).toBe(true);
+    expect(f.projection().status).toBeUndefined();
+
+    expect(f.deliver(connect, { version: 1, revision: connect.payload.revision, type: 'done',
+      outcome: 'accepted', selectedSourceId: f.entities[1]!.sourceId })).toBe(true);
+    expect(f.requests().at(-1)?.payload).toMatchObject({ type: 'attention', scope: { sourceId: f.entities[1]!.sourceId } });
+  });
+
   it('connects, selects the confirmed source, then refreshes and lists it from one explicit browse action', async () => {
     const f = fixture(); await f.flush();
     const target = f.entities[1]!;
@@ -1156,6 +1180,49 @@ describe('embedded Studio attention producer composed with unchanged Host scope 
     expect(f.port.refresh).not.toHaveBeenCalled();
     expect(f.port.store).toHaveBeenCalledTimes(storeCallsBefore);
     f.noStale(); f.declaredBeforeUse();
+  });
+
+  it('refreshes the catalog after cancelling a file grant that replaced a Connect grant', async () => {
+    const f = fixture(); await f.flush();
+    const replacementGrantId = '33333333-3333-4333-8333-333333333333';
+    const replacementOperationId = '44444444-4444-4444-8444-444444444444';
+
+    f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant?.grantId).toBe(grantId);
+    vi.mocked(f.port.collections!).mockImplementationOnce(async (_viewId, request) => ({
+      version: 1, revision: request.revision, type: 'source-grant',
+      grant: { grantId: replacementGrantId, displayName: 'Synthetic file', sourceKind: 'file', providerId: 'generic' },
+    }));
+    f.projection().onAction({ type: 'add-source', action: 'file', operationId: replacementOperationId }); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant?.grantId).toBe(replacementGrantId);
+    f.projection().onSourceGrantDismiss?.(); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant).toBeUndefined();
+    expect(f.projection().status).toBe('Source authorization cancelled.');
+
+    const before = f.requests().length;
+    expect(f.changed()).toBe(true);
+    expect(f.requests().slice(before).some(wire => wire.payload.type === 'list')).toBe(true);
+  });
+
+  it('releases Connect after a Host cancellation error so catalog invalidation can refresh', async () => {
+    const f = fixture(); await f.flush();
+    f.projection().onAction({ type: 'connect', providerId: 'codex', operationId }); f.commit(); await f.flush();
+    expect(f.projection().sourceGrant?.grantId).toBe(grantId);
+    f.projection().onSourceGrantDismiss?.(); f.commit();
+    const cancel = f.requests().at(-1)!;
+    expect(cancel.payload).toMatchObject({ type: 'source-grant-cancel', grantId, operationId });
+    const error = f.client.accept(createProtocolEnvelope({ type: 'ERROR', direction: 'host-to-webview', delivery: 'reply',
+      documentId: cancel.documentId, generation: cancel.generation, requestId: cancel.requestId,
+      ...(cancel.epoch === undefined ? {} : { epoch: cancel.epoch }),
+      payload: { code: 'CANCEL_FAILED', message: 'Unable to cancel source authorization.', recoverable: true } }));
+    expect(error).toBeDefined(); f.receive(error!);
+    expect(f.projection().sourceGrant).toBeUndefined();
+    expect(f.projection().busy).toBe(false);
+
+    const before = f.requests().length;
+    expect(f.changed()).toBe(true);
+    expect(f.requests().slice(before).some(wire => wire.payload.type === 'list')).toBe(true);
+    expect(f.port.refresh).not.toHaveBeenCalled();
   });
 
   it('keeps bounded destination pages separate from collection entries and submits the chosen preview destination revision', async () => {
