@@ -25,6 +25,7 @@ export interface StudioReaderAttachmentPorts {
   readonly canUse: () => boolean;
   readonly openDocument: (uri: vscode.Uri, signal: AbortSignal) => Promise<StudioReaderDocument>;
   readonly postMessage: (message: unknown) => PromiseLike<boolean>;
+  readonly retryVisibleRetirement?: boolean;
   readonly pageSize: (uri: vscode.Uri) => number;
   readonly waterfallPreference?: NonNullable<DocumentControllerHooks['waterfallPreference']>;
   readonly hooks?: (document: StudioReaderDocument, target: ValidatedSessionOpenTarget, current: () => boolean, address: StudioReaderAddress) => DocumentControllerHooks & { onReaderRetired?: () => void };
@@ -315,7 +316,11 @@ export class StudioReaderAttachments {
     old.channel.dispose();
     old.cleanup?.();
     old.document.dispose();
-    void this.replayRetirement();
+    const retryVisible = this.ports.retryVisibleRetirement === true && this.available();
+    void this.replayRetirement().then(accepted => {
+      // A ready native Webview can stay visible across this failure and never send another READY.
+      if (!accepted && retryVisible && this.retired === retired && this.available()) void this.replayRetirement();
+    });
   }
   private async fileIsCanonical(target: ValidatedSessionOpenTarget, current: () => boolean): Promise<boolean> {
     const [path, details] = await Promise.all([realpath(target.uri.fsPath), stat(target.uri.fsPath)]);

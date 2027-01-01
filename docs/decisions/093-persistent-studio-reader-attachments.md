@@ -289,6 +289,8 @@ replacement keeps the last confirmed marker while it loads. Terminal
 retirement clears its confirmation or the one it displaced, even without a
 catalog-change event. A late retirement for A cannot clear B.
 
+For a ready, visible native panel, the Host retries a failed retirement once
+while the panel is still ready and that exact retirement remains pending.
 When a hidden native panel receives a fresh READY, the Host retries any pending
 retirement delivery before the native reader becomes available for commands.
 Export, rebuild and current-resource queries target the reader shown in the
@@ -387,11 +389,13 @@ reproducible checks. Verify repeated A to B to A navigation with fresh reader
 addresses, latest-selection cancellation and the active/pending bound. Exercise
 hidden-stop and validated resume, grant revocation, source replacement, stale
 messages, failure and disposal. Verify that current markers require a matching
-physical reveal; superseded retirement preserves the last confirmed marker,
-while unavailable retirement clears only its matching owner without requiring
-a catalog change. Verify that reader operations cannot fall back to another
-target. Keep Sessions command navigation and direct native real-URI opens in
-the compatibility checks.
+physical reveal. Superseded retirement preserves the last confirmed marker.
+Terminal retirement clears its confirmation or the one its replacement
+displaced without requiring a catalog change. A late A retirement leaves B
+intact. Verify recovery from a failed native retirement on reselection,
+authority change and reader replacement, and that reader operations cannot
+fall back to another target. Keep Sessions command navigation and direct
+native real-URI opens in the compatibility checks.
 
 Verify the shared tab transitions in both view owners: pin and reorder, every
 bulk-close scope, valid empty restoration, route-only reopen and retained drafts

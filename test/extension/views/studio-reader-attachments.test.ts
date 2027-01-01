@@ -99,6 +99,12 @@ async function openRealDocument(resource: vscode.Uri, signal: AbortSignal): Prom
   documents.push(document);
   return document;
 }
+function createCoordinator(retryVisibleRetirement = false) {
+  return new StudioReaderAttachments({
+    generation: 'a'.repeat(32), canUse: () => usable, openDocument: factory, postMessage: post, pageSize: () => 100,
+    hooks: () => ({ onReaderRetired: retired }), retryVisibleRetirement,
+  });
+}
 function attachedFor(target: SourceTarget, afterRevision = 0): StudioReaderAttached | undefined {
   return outputs.find((value): value is StudioReaderAttached => isStudioReaderEnvelope(value)
     && value.type === 'STUDIO_READER_ATTACHED' && value.navigationRevision > afterRevision && value.source.uri === target.uri.toString());
@@ -188,10 +194,7 @@ beforeEach(async () => {
     if (isStudioReaderEnvelope(value) && value.type === 'STUDIO_READER_MESSAGE') peers.get(value.attachmentId)?.receive(value.payload);
     return true;
   });
-  coordinator = new StudioReaderAttachments({
-    generation: 'a'.repeat(32), canUse: () => usable, openDocument: factory, postMessage: post, pageSize: () => 100,
-    hooks: () => ({ onReaderRetired: retired }),
-  });
+  coordinator = createCoordinator();
 });
 afterEach(async () => {
   coordinator.dispose();
@@ -537,6 +540,104 @@ describe('Studio reader attachment owner', () => {
     const reopened = await accept(target, pending.attached.navigationRevision);
     expect(reopened.attached.navigationRevision).toBeGreaterThan(pending.attached.navigationRevision);
     expect(reopened.attached.attachmentId).not.toBe(first.attached.attachmentId);
+  });
+
+  it.each(['native reselection', 'authority change'] as const)('restores native command capture after a failed visible retirement on %s', async cause => {
+    coordinator.dispose();
+    coordinator = createCoordinator(true);
+    const { attached } = await accept(await source('current'));
+    const current = coordinator.captureActionDocument();
+    if (!current) throw new Error('Expected the shown attachment to own commands.');
+    const recorded = post.getMockImplementation()!;
+    const attempts: unknown[] = [];
+    const firstDelivery = deferred<boolean>();
+    post.mockImplementation(value => {
+      if (isStudioReaderEnvelope(value) && value.type === 'STUDIO_READER_RETIRED') {
+        attempts.push(value);
+        if (attempts.length === 1) return firstDelivery.promise;
+      }
+      return recorded(value);
+    });
+
+    if (cause === 'native reselection') coordinator.returnToNativeDocument();
+    else coordinator.invalidateAuthority();
+    expect(current.current()).toBe(false);
+    expect(coordinator.captureActionDocument()).toBe(false);
+    firstDelivery.resolve(false);
+
+    await vi.waitFor(() => expect(coordinator.captureActionDocument()).toBeUndefined());
+    expect(attempts).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+      type: 'STUDIO_READER_RETIRED', attachmentId: attached.attachmentId, navigationRevision: attached.navigationRevision, reason: 'unavailable',
+    })));
+    expect(documents[0]!.dispose).toHaveBeenCalledOnce();
+    expect(factory).toHaveBeenCalledOnce();
+  });
+
+  it('recovers the acknowledged replacement after its predecessor retirement rejects late', async () => {
+    coordinator.dispose();
+    coordinator = createCoordinator(true);
+    const { attached: previous } = await accept(await source('previous'));
+    const original = post.getMockImplementation()!;
+    const rejected = deferred<boolean>();
+    const attempts: unknown[] = [];
+    post.mockImplementation(value => {
+      if (isStudioReaderEnvelope(value) && value.type === 'STUDIO_READER_RETIRED' && sameStudioReaderAddress(value, previous)) {
+        attempts.push(value);
+        if (attempts.length === 1) return rejected.promise;
+      }
+      return original(value);
+    });
+    const next = await source('next');
+    const { attached, peer } = await accept(next);
+    expect(coordinator.captureActionDocument()).toBe(false);
+    rejected.resolve(false);
+
+    await vi.waitFor(() => expect(coordinator.captureActionDocument()).toMatchObject({ document: { uri: next.uri } }));
+    expect(attempts).toEqual(Array.from({ length: 2 }, () => expect.objectContaining({
+      attachmentId: previous.attachmentId, navigationRevision: previous.navigationRevision, reason: 'superseded',
+    })));
+    expect(coordinator.captureConfirmedSession()?.address).toMatchObject({ attachmentId: attached.attachmentId });
+    expect(documents[1]!.dispose).not.toHaveBeenCalled();
+    const lease = coordinator.captureActionDocument();
+    expect(lease && lease.current()).toBe(true);
+    const request = peer.client.send('GET_ROWS', { limit: 20 });
+    await peer.drain();
+    expect(peer.accepted).toContainEqual(expect.objectContaining({ type: 'ROWS', requestId: request.id }));
+  });
+
+  it('leaves commands fenced if both visible retirement posts fail', async () => {
+    coordinator.dispose();
+    coordinator = createCoordinator(true);
+    await accept(await source('current'));
+    post.mockRejectedValue(new Error('Delivery failed'));
+    coordinator.returnToNativeDocument();
+
+    const count = post.mock.calls.length;
+    await new Promise(resolve => setImmediate(resolve));
+    expect(post).toHaveBeenCalledTimes(count + 1);
+    expect(coordinator.captureActionDocument()).toBe(false);
+  });
+
+  it('defers recovery to READY after the native panel hides before the first retirement rejection', async () => {
+    coordinator.dispose();
+    coordinator = createCoordinator(true);
+    await accept(await source('current'));
+    const firstDelivery = deferred<boolean>();
+    post.mockReturnValueOnce(firstDelivery.promise);
+    coordinator.returnToNativeDocument();
+
+    const count = post.mock.calls.length;
+    usable = false;
+    coordinator.invalidateAuthority();
+    firstDelivery.resolve(false);
+    await new Promise(resolve => setImmediate(resolve));
+    expect(post).toHaveBeenCalledTimes(count);
+    expect(coordinator.captureActionDocument()).toBe(false);
+
+    usable = true;
+    expect(await coordinator.resume({ retryNativeRetirement: true })).toBe(true);
+    expect(coordinator.captureActionDocument()).toBeUndefined();
+    expect(post).toHaveBeenCalledTimes(count + 1);
   });
 
   it('suspends accepted work while hidden and reuses the same accepted source after visibility returns', async () => {

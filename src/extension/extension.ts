@@ -428,6 +428,7 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
       generation: readerGeneration,
       canUse: () => panelReady && panel.visible && !panelDisposed,
       postMessage: message => panel.webview.postMessage(message),
+      retryVisibleRetirement: true,
       ...(this.output === undefined ? {} : { output: this.output }),
     });
     if (reader !== undefined) this.readerAttachments.set(panel, reader);
