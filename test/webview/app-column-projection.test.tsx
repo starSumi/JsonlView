@@ -367,6 +367,33 @@ it('reconciles an inactive reader without executing automatic rows or follow res
   appProps = { readerActive: true }; commit();
 });
 
+it('resumes a retained reader once per activation and reports startup in commit order', () => {
+  const readerRuntime = nativeAppRuntime();
+  const readyCount = () => sent.filter((request) => request.type === 'READY').length;
+  appProps = { readerRuntime };
+  commit();
+  expect(readyCount()).toBe(1);
+  deliver('OPENED', summary, last('READY'));
+  deliver('ROWS', page([status, prompt]), last('GET_ROWS'), 'g1', false);
+  expect(startupStages.map(({ stage }) => stage)).toEqual(['opened-accepted']);
+  commit();
+  expect(startupStages.map(({ stage }) => stage)).toEqual(['opened-accepted', 'page-committed']);
+
+  for (const expected of [2, 3]) {
+    appProps = { readerRuntime, readerActive: false };
+    commit();
+    expect(readyCount()).toBe(expected - 1);
+    appProps = { readerRuntime, readerActive: true };
+    commit();
+    expect(readyCount()).toBe(expected);
+    deliver('OPENED', summary, last('READY'));
+    vi.advanceTimersByTime(10_000);
+    commit();
+    expect(readyCount()).toBe(expected);
+    expect(startupStages.map(({ stage }) => stage)).toEqual(['opened-accepted', 'page-committed']);
+  }
+});
+
 it('keeps reader tool host refs stable and fences replacement before late cleanup', () => {
   const make = (revision: number): StudioReaderAttached => ({ type: 'STUDIO_READER_ATTACHED', protocolVersion: 1,
     generation: 'a'.repeat(32), attachmentId: '00000000-0000-4000-8000-' + String(revision).padStart(12, '0'), navigationRevision: revision,

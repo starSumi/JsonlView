@@ -1,8 +1,8 @@
-import { useEffect, useEffectEvent, type Dispatch } from 'react';
+import { useEffect, useEffectEvent, useState, type Dispatch } from 'react';
 import type { ExtensionMessage } from '@shared/types';
 import { acceptedProfileSession, profileTransition, type AcceptedProfileSession } from './profile-transition';
 import { legacyRowProjectionPlan, rowProjectionPlanCovers } from '@shared/row-projection';
-import { nextInvalidationReason, canReadSnapshot, type RequestKind, type WorkspaceAction, type WorkspaceState } from '@webview/state';
+import { nextInvalidationReason, canReadSnapshot, type PersistedWorkspaceState, type RequestKind, type WorkspaceAction, type WorkspaceState } from '@webview/state';
 import { acceptedRowsNeedProfileRefresh, projectionIntentKey, navigatorUiState } from '@features/workspace/projections';
 import { rowProjectionPlanForView } from '@features/record-query/row-projection-policy';
 import type { AppRuntime } from '@webview/runtime/app-runtime';
@@ -16,6 +16,7 @@ import type { EmbeddedStudioController } from './use-embedded-studio';
 import type { StudioWorkspaceController } from './use-studio-workspace';
 import type { NavigatorBridgeState } from '@widgets/detail-drawer';
 import type { StudioNavigationBootstrap } from '@shared/contracts/studio-sessions';
+import { createReaderStartup } from './reader-startup';
 
 interface RefBox<Value> { current: Value }
 
@@ -51,10 +52,6 @@ export interface WorkspaceProtocolOptions {
   readonly selectedDetailKey: RefBox<string | undefined>;
   readonly automaticFullDetailKey: RefBox<string | undefined>;
   readonly indexingComplete: RefBox<boolean>;
-  readonly startupReadyIds: RefBox<Set<string>>;
-  readonly startupError: RefBox<boolean>;
-  readonly startupStop: RefBox<(() => void) | undefined>;
-  readonly startupStages: RefBox<{ opened: boolean; page: boolean; error: boolean }>;
   readonly queryOwnerActive: RefBox<boolean>;
   readonly schemaRequestId: RefBox<string>;
   readonly projectionRefreshAttempt: RefBox<string>;
@@ -67,25 +64,36 @@ export interface WorkspaceProtocolOptions {
   readonly navigatorState: (value: NavigatorBridgeState) => void;
   readonly cancelReadRequests: () => void;
   readonly finishCancelled: (kind: RequestKind, ids: string[]) => void;
-  readonly bodySession: () => import('@webview/protocol-client').ProtocolSession;
-  readonly reportStartupStage: (stage: import('@webview/startup-handshake').StartupStage,
-    session: import('@webview/protocol-client').ProtocolSession) => void;
 }
 
-export function useWorkspaceProtocol(options: WorkspaceProtocolOptions): void {
-  const onMessage = useEffectEvent(options.forward(message => handleWorkspaceMessage(options, message)));
-  useEffect(() => options.runtime.subscribe(onMessage), [options.runtime]);
+interface ReaderStartupView extends Pick<WorkspaceState, 'page' | 'summary' | 'rows'> {
+  readonly active: boolean;
+  readonly restored: PersistedWorkspaceState;
 }
 
-function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: ExtensionMessage): void {
+export function useWorkspaceProtocol(options: WorkspaceProtocolOptions, reader: ReaderStartupView): void {
+  const { acceptedSession, client, dispatch, readerIsEmbedded, runtime } = options;
+  const { active, page, restored, rows, summary } = reader;
+  const [startup] = useState(createReaderStartup);
+  const onMessage = useEffectEvent(options.forward(message => handleWorkspaceMessage(options, startup, message)));
+  // Start listening before the first READY can receive a reply.
+  useEffect(() => runtime.subscribe(onMessage), [runtime]);
+  useEffect(() => startup.start({ runtime, client, dispatch, restored, active, embedded: readerIsEmbedded,
+    acceptedSession: () => acceptedSession.current }), [startup, runtime, client, dispatch, restored, active, readerIsEmbedded, acceptedSession]);
+  useEffect(() => {
+    if (page === undefined || summary === undefined) return;
+    startup.onPageCommitted(runtime, acceptedSession.current, summary.snapshot, rows.length);
+  }, [startup, runtime, acceptedSession, page, rows, summary]);
+}
+
+function handleWorkspaceMessage(options: WorkspaceProtocolOptions, startup: ReturnType<typeof createReaderStartup>, message: ExtensionMessage): void {
   const {
-    acceptedNavigationId, acceptedSession, automaticFullDetailKey, bodySession, cancelReadRequests, client,
+    acceptedNavigationId, acceptedSession, automaticFullDetailKey, cancelReadRequests, client,
     consumedNavigationId, datasetTable, datasetTableLens, detailIntent, dispatch, embeddedStudio, failedRowsRequestOptions, finishCancelled,
     followMode, indexingComplete, initialNavigationPending, insightsError, invalidation, lineageController, lineageNavigation,
     navigatorState, navigation, operations, pageActionOwner, previewStatus, projectionRefreshAttempt, queryController,
     queryDraftScope, queryOwnerActive, queryResultRequest, queryWorkbench, readerActive, readerIsEmbedded, readerPageError,
-    reportStartupStage, reveal, schemaError, schemaRequestId, selectedDetailKey, startupError, startupReadyIds,
-    startupStages, startupStop, state, studioWorkspace,
+    reveal, runtime, schemaError, schemaRequestId, selectedDetailKey, state, studioWorkspace,
   } = options;
 
   if (operations.receive(message)) return;
@@ -151,14 +159,8 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
     failedRowsRequestOptions.current = undefined;
     readerPageError(false);
   }
-  if (message.type === 'ERROR' && acceptedSession.current === undefined
-    && startupReadyIds.current.has(message.requestId)) {
-    startupError.current = true;
-    startupStop.current?.();
-    if (!startupStages.current.error) {
-      startupStages.current.error = true;
-      reportStartupStage('startup-error', bodySession());
-    }
+  if (message.type === 'ERROR' && acceptedSession.current === undefined) {
+    startup.onReadyError(runtime, message.requestId);
   }
   const currentFollowMode = followMode.current;
   const transition = profileTransition(message, acceptedSession.current, state.current.summary);
@@ -202,11 +204,7 @@ function handleWorkspaceMessage(options: WorkspaceProtocolOptions, message: Exte
     if (openedGenerationChanged) schemaError(false);
     indexingComplete.current = message.payload.indexingComplete;
     acceptedSession.current = acceptedProfileSession(message.payload);
-    if (firstOpenedSession && !startupStages.current.opened) {
-      startupStop.current?.();
-      startupStages.current.opened = true;
-      reportStartupStage('opened-accepted', message.payload.snapshot);
-    }
+    if (firstOpenedSession) startup.onFirstOpened(runtime, message.payload.snapshot);
   } else if (message.type === 'PROFILE_CHANGED' && acceptedSession.current !== undefined) {
     acceptedSession.current = { ...acceptedSession.current,
       profileId: message.payload.profileId, profileVersion: message.payload.profileVersion, profileEpoch: message.payload.profileEpoch };

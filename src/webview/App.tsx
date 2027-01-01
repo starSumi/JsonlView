@@ -60,11 +60,9 @@ import { rowProjectionPlanForView } from '@features/record-query/row-projection-
 import type { AcceptedProfileSession } from '@features/app-shell/profile-transition';
 import { VsCodeMessageClient } from './protocol-client';
 import { RowQueryController, type RowsRequestMetadata, type RowsRequestOptions } from './row-query-controller';
-import { startStartupHandshake, type StartupStage } from './startup-handshake';
-import { createAppMessageObservers, nativeAppRuntime, reportAppStartup, type AppRuntime } from './runtime/app-runtime';
+import { createAppMessageObservers, nativeAppRuntime, type AppRuntime } from './runtime/app-runtime';
 import { formatStartupDiagnosticContext, formatStartupDiagnosticPrompt } from './startup-diagnostic';
 import { profileOptionList } from './profile-options';
-import { JSONLVIEW_DIAGNOSTIC_PROTOCOL_VERSION } from '@shared/contracts/errors';
 import { AppWorkspaceHeader } from '@features/app-shell/AppWorkspaceHeader';
 import { AppShell, StudioDrawers, StudioDropFeedback, StudioReaderSourceContext, StudioReaderDiagnostics, StudioReaderSourceFeedback, StudioSessionsOverview, useStudioWorkspace, useDetailEscape, useStudioDrop, useEmbeddedStudio,
   type StudioUiPort } from '@features/app-shell';
@@ -123,8 +121,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const runtime = useMemo(() => readerRuntime ?? nativeAppRuntime(), [readerRuntime]);
   const vscode = runtime.api;
   const PAGE_SIZE = runtime.pageSize;
-  const bodySession = useCallback(() => runtime.session, [runtime]);
-  const reportStartupStage = useCallback((stage: StartupStage, session: AppRuntime['session'], rows?: number) => reportAppStartup(runtime, stage, session, rows), [runtime]);
   const { restored, navigation } = useMemo(() => {
     const saved = vscode.getState();
     const direction = document.body.dataset.rowOrder === 'desc' ? 'desc' : 'asc';
@@ -191,7 +187,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const priorStudioOpenRef = useRef(false);
   const analysisIntentRevisionRef = useRef(state.analysisIntentRevision);
   const persistedStateRef = useRef<PersistedWorkspaceState>(toPersistedState(state));
-  const clientRef = useRef(new VsCodeMessageClient(vscode, bodySession()));
+  const clientRef = useRef(new VsCodeMessageClient(vscode, runtime.session));
   const datasetTableLensRef = useRef(false);
   const datasetTable = useDatasetTableLens(state, runtime.startupId, dispatch, datasetTableLensRef);
   datasetTableLensRef.current = datasetTable.enabled;
@@ -221,10 +217,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
       persist: (text: string) => vscode.setState({ ...vscode.getState(), studioImportDraft: text }) } };
   const studioDrop = useStudioDrop(effectiveStudio.onDropIntake, openImportDrawer);
   const studioGenerationRef = useRef(clientRef.current.session.generation);
-  const startupErrorRef = useRef(false);
-  const startupReadyIdsRef = useRef(new Set<string>());
-  const startupStopRef = useRef<(() => void) | undefined>(undefined);
-  const startupStagesRef = useRef({ opened: false, page: false, error: false });
   const workspaceRef = useRef<HTMLDivElement>(null);
   const [workspaceWidth, setWorkspaceWidth] = React.useState(window.innerWidth);
   const readerIdSuffix = attachedQuery && readerRuntime ? `-${readerRuntime.startupId}` : '';
@@ -636,10 +628,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     selectedDetailKey: selectedDetailKeyRef,
     automaticFullDetailKey: automaticFullDetailKeyRef,
     indexingComplete: indexingCompleteRef,
-    startupReadyIds: startupReadyIdsRef,
-    startupError: startupErrorRef,
-    startupStop: startupStopRef,
-    startupStages: startupStagesRef,
     queryOwnerActive: queryOwnerActiveRef,
     schemaRequestId: schemaRequestIdRef,
     projectionRefreshAttempt: projectionRefreshAttemptRef,
@@ -652,58 +640,7 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     navigatorState: setNavigatorBridgeState,
     cancelReadRequests,
     finishCancelled,
-    bodySession,
-    reportStartupStage,
-  });
-
-  const resumedReaderRef = useRef<AppRuntime | undefined>(undefined);
-  useEffect(() => {
-    if (!readerActive) {
-      resumedReaderRef.current = undefined;
-      return;
-    }
-    const payload = restored === undefined ? {} : { restoredState: restored };
-    // A retained reader already completed startup; its visibility resume still
-    // needs a fresh READY after the Host has reopened source admission.
-    if (readerRuntime !== undefined && acceptedSessionRef.current !== undefined) {
-      if (resumedReaderRef.current === readerRuntime) return;
-      resumedReaderRef.current = readerRuntime;
-      const request = clientRef.current.send('READY', payload);
-      dispatch({ type: 'REQUEST_SENT', request });
-      return;
-    }
-    const stop = startStartupHandshake(
-      () => {
-        const request = clientRef.current.send('READY', payload);
-        startupReadyIdsRef.current.add(request.id);
-        dispatch({ type: 'REQUEST_SENT', request });
-      },
-      () => acceptedSessionRef.current !== undefined || startupErrorRef.current,
-      () => {
-        dispatch({ type: 'STARTUP_TIMEOUT' });
-        if (!startupStagesRef.current.error) {
-          startupStagesRef.current.error = true;
-          reportStartupStage('startup-error', bodySession());
-        }
-        vscode.postMessage({ type: 'JSONLVIEW_DIAGNOSTIC', diagnosticProtocolVersion: JSONLVIEW_DIAGNOSTIC_PROTOCOL_VERSION,
-          name: 'StartupTimeout', message: 'OPENED was not received after three READY attempts' });
-      },
-    );
-    startupStopRef.current = stop;
-    return () => {
-      stop();
-      if (startupStopRef.current === stop) startupStopRef.current = undefined;
-    };
-  }, [restored, readerActive, readerRuntime, bodySession, reportStartupStage, vscode]);
-
-  useEffect(() => {
-    if (startupStagesRef.current.page || state.page === undefined || state.summary === undefined) return;
-    const session = acceptedSessionRef.current;
-    if (session?.documentId !== state.summary.snapshot.documentId
-      || session.generation !== state.summary.snapshot.generation) return;
-    startupStagesRef.current.page = true;
-    reportStartupStage('page-committed', session, state.rows.length);
-  }, [state.page, state.rows, state.summary, reportStartupStage]);
+  }, { active: readerActive, restored, page: state.page, rows: state.rows, summary: state.summary });
 
   useEffect(() => {
     const summary = state.summary;
