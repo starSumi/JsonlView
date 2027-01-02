@@ -24,8 +24,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   JsonlViewDocument owns per-document source reconciliation, follow recovery,
   and publication of the current snapshot. extension.ts composes documents
   and retains their public entrypoint. IntegratedJsonlSession remains the only
-  owner that replaces the active engine; ProfileDetection owns bounded
-  profile sampling and local provenance receipts.
+  owner that replaces the active engine and publishes the active profile.
+  ProfileDetection owns bounded sampling and local provenance receipts.
+  DeferredProfileDetection owns queued and in-flight sampling, source and
+  profile identity checks, and stale-result retries. The session keeps
+  foreground sampling, explicit selection, and background indexing.
   The document request gate checks the document before accepting a stale
   generation's cancellation or diagnostic action. Broadcast and correlated
   reply delivery use typed entry points and retain the v1 envelope.
