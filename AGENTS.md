@@ -110,6 +110,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   `field-sorted-page.ts` owns bounded field-sort candidate selection and page
   materialization. It applies the engine's scan admission and checks the source
   snapshot before returning a page.
+  `ordinal-sorted-page.ts` owns physical-ordinal offset pages, including direct
+  lookup and bounded predicate lookahead. It retains each path's budget checks
+  around locator reads and asks the engine to verify the source before return.
 - src/profiles/ owns additive Agent and dataset semantics. Profiles preserve
   unknown records and expose evidence paths for derived fields; bounded dataset
   adapters keep JSONL physical rows and raw values authoritative. The matching
