@@ -4,6 +4,7 @@
 
 - Isolate Sessions catalog Load More coordination from the Navigator service.
 - Share the v1 query execution port across the extension and standalone MCP server.
+- Share ordinal sort aliases and field sort-window checks across query boundaries.
 - Isolate physical-cursor row paging in the read engine.
 - Share query predicate and field path validation across Webview and MCP.
   Reject non-string predicate operators and kinds at the Webview request boundary.

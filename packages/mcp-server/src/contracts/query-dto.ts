@@ -5,7 +5,7 @@ import {
 } from './query-ast.js';
 
 import { SCAN_LIMITS, validateScanBudget } from './scan-budget.js';
-import { RECORD_PAGE_LIMITS } from './record-page-limits.js';
+import { isOrdinalColumnId, isWithinFieldSortWindow, RECORD_PAGE_LIMITS } from './record-page-limits.js';
 
 /** Stable wire discriminator for the bounded query request/result DTO. */
 export const QUERY_DTO_SCHEMA = 'jsonlview.query-dto.v1' as const;
@@ -246,12 +246,11 @@ function isCursor(value: unknown, limit: number): value is QueryCursorV1 {
     || (value.sortOffset !== undefined && !isDecimal(value.sortOffset))) return false;
   if (value.sort !== undefined
     && (value.anchorOrdinal !== undefined || value.direction !== undefined)
-    && ((value.sort.columnId !== '__ordinal' && value.sort.columnId !== '$ordinal')
-      || value.sortOffset !== undefined)) return false;
+    && (!isOrdinalColumnId(value.sort.columnId) || value.sortOffset !== undefined)) return false;
   if (value.sortOffset !== undefined
     && (value.sort === undefined
-      || (value.sort.columnId !== '__ordinal' && value.sort.columnId !== '$ordinal')
-      && BigInt(value.sortOffset) + BigInt(limit) > BigInt(QUERY_DTO_LIMITS.maxSortWindow))) return false;
+      || !isOrdinalColumnId(value.sort.columnId)
+      && !isWithinFieldSortWindow(BigInt(value.sortOffset) + BigInt(limit)))) return false;
   return true;
 }
 

@@ -8,7 +8,7 @@ import type {
 } from './types.js';
 import { isRowProjectionPlan } from '../shared-row-projection.js';
 import { SCAN_LIMITS, validateScanBudget } from './scan-budget.js';
-import { RECORD_PAGE_LIMITS } from './record-page-limits.js';
+import { isOrdinalColumnId, isWithinFieldSortWindow, RECORD_PAGE_LIMITS } from './record-page-limits.js';
 
 export const RECORD_PAGE_MAX_LIMIT = RECORD_PAGE_LIMITS.maxRowsPerPage;
 export const RECORD_PAGE_MAX_SORT_WINDOW = SCAN_LIMITS.maxSortWindow;
@@ -91,8 +91,7 @@ export function assertRecordPageRequest(request: RecordPageRequest): void {
     fail('Record page sort is invalid.');
   }
   if (request.sort !== undefined && (request.anchorOrdinal !== undefined || request.direction !== undefined)
-    && ((request.sort.columnId !== '__ordinal' && request.sort.columnId !== '$ordinal')
-      || request.sortOffset !== undefined)) {
+    && (!isOrdinalColumnId(request.sort.columnId) || request.sortOffset !== undefined)) {
     fail('Physical cursors require ordinal order and cannot include a sorted offset.');
   }
   if (request.sortOffset !== undefined && !isDecimalString(request.sortOffset)) {
@@ -102,8 +101,8 @@ export function assertRecordPageRequest(request: RecordPageRequest): void {
     fail('Record page sort offset requires a sort descriptor.');
   }
   if (request.sortOffset !== undefined && request.sort !== undefined
-    && request.sort.columnId !== '__ordinal' && request.sort.columnId !== '$ordinal'
-    && BigInt(request.sortOffset) + BigInt(request.limit) > RECORD_PAGE_MAX_SORT_WINDOW) {
+    && !isOrdinalColumnId(request.sort.columnId)
+    && !isWithinFieldSortWindow(BigInt(request.sortOffset) + BigInt(request.limit))) {
     fail('Record page sort offset plus limit is outside the bounded result window.');
   }
   if (request.columns !== undefined && !isColumns(request.columns)) {
