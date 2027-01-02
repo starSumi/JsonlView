@@ -3607,6 +3607,50 @@ describe('App column presentation and projection boundary', () => {
     expect(props(DatasetInsights).summary.scenes).toEqual({ pretraining: 20 });
   });
 
+  it('supersedes Insights requests and retries a failed condition only on explicit refresh', () => {
+    commit();
+    deliver('OPENED', { ...summary, profileVersion: '1' }, last('READY'));
+    deliver('ROWS', page([status, prompt]), last('GET_ROWS'));
+    chooseWorkspaceTab('Insights');
+    const initial = last('GET_INSIGHTS');
+    expect(initial.payload.intent.scope).toBe('current-view');
+
+    props(InsightsToolbar).onDimensionChange('severity');
+    commit();
+    const dimension = last('GET_INSIGHTS');
+    expect(cancels(initial.requestId)).toBe(true);
+    expect(dimension.payload.intent.dimension).toBe('severity');
+    expect(dimension.payload.intent.intentRevision).toBeGreaterThan(initial.payload.intent.intentRevision);
+
+    props(InsightsToolbar).onScopeChange('whole-file');
+    commit();
+    const scope = last('GET_INSIGHTS');
+    expect(cancels(dimension.requestId)).toBe(true);
+    expect(scope.payload.intent).toMatchObject({ dimension: 'severity', scope: 'whole-file' });
+    expect(scope.payload.intent.predicate).toBeUndefined();
+    expect(scope.payload.intent.intentRevision).toBeGreaterThan(dimension.payload.intent.intentRevision);
+
+    const failure = { code: 'REQUEST_FAILED' as const, message: 'Synthetic Insights failure', recoverable: true };
+    deliver('ERROR', failure, dimension);
+    expect(props(InsightsToolbar).pending).toBe(true);
+    expect(renderedWorkspaceSurfaceProps?.insightsRequestError).toBeUndefined();
+    deliver('ERROR', failure, scope);
+    expect(props(InsightsToolbar).pending).toBe(false);
+    expect(renderedWorkspaceSurfaceProps?.insightsRequestError).toBe(failure.message);
+    expect(last('GET_INSIGHTS')).toBe(scope);
+
+    props(InsightsToolbar).onRefresh();
+    commit();
+    const retry = last('GET_INSIGHTS');
+    expect(retry.payload.intent.intentRevision).toBeGreaterThan(scope.payload.intent.intentRevision);
+    expect(retry.payload.intent).toMatchObject({ dimension: 'severity', scope: 'whole-file' });
+    expect(renderedWorkspaceSurfaceProps?.insightsRequestError).toBeUndefined();
+
+    chooseWorkspaceTab('Table');
+    expect(cancels(retry.requestId)).toBe(true);
+    expect(last('GET_INSIGHTS')).toBe(retry);
+  });
+
   it('renders only BFCL-specific insights and controls for recognized BFCL rows', () => {
     commit();
     deliver('OPENED', { ...summary, profileId: 'generic', profileVersion: '1' }, last('READY'));

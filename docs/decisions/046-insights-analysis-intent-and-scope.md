@@ -33,8 +33,9 @@ whole-file count. Navigator discovery remains an explicit opt-in action.
 ## Owner
 
 Shared contracts own AnalysisIntent v1 and comparison. The record-query slice
-owns condition compilation. App owns monotonic intent issuance and cancellation;
-the reducer owns result admission. The document controller owns source and
+owns condition compilation. The mounted reader's Insights request hook owns
+monotonic intent issuance and cancellation; the reducer owns result admission.
+The document controller owns source and
 profile identity validation before and after the bounded engine scan. Existing
 profile adapters own the semantic projection and its version.
 
