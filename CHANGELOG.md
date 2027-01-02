@@ -4,6 +4,7 @@
 
 - Isolate physical-ordinal offset pagination in the read engine.
 - Isolate query logging from document request handling.
+- Share Sessions catalog refresh coordination across manual refresh and polling.
 - Use one Host path to issue pending Sessions source grants.
 - Share scan-budget checks across physical, ordinal, field-sorted, and problem pages.
 - Isolate standalone Sessions browse sequencing from the workbench UI.

@@ -3034,6 +3034,70 @@ describe('Session Navigator host lifecycle', () => {
     expect((await studioPage(sourceIdFor(host.roots[0]!))).rows).toHaveLength(1);
   });
 
+  it('coalesces a refresh requested synchronously by its start notification', async () => {
+    let finishScan!: (result: SessionNavigatorScanResult) => void;
+    const scan = new Promise<SessionNavigatorScanResult>(resolve => { finishScan = resolve; });
+    host.scan.mockReturnValue(scan);
+    let reentrant: Promise<void> | undefined;
+    const listener = tree.onDidChange(change => {
+      if (change?.reason !== 'catalog-refresh') return;
+      listener.dispose();
+      reentrant = tree.refresh();
+    });
+
+    const first = tree.refresh();
+    const settled = vi.fn();
+    const both = Promise.all([first, reentrant]).then(settled);
+    try {
+      expect(reentrant).toBeDefined();
+      await vi.waitFor(() => expect(host.scan).toHaveBeenCalled());
+      expect(settled).not.toHaveBeenCalled();
+    } finally {
+      listener.dispose();
+      finishScan(snapshot);
+      await both;
+    }
+    expect(host.scan).toHaveBeenCalledOnce();
+  });
+
+  it('skips opening the catalog when refresh preparation disposes the Navigator', async () => {
+    const listener = tree.onDidChange(change => {
+      if (change?.reason === 'catalog-refresh') tree.dispose();
+    });
+
+    try {
+      await tree.refresh();
+    } finally {
+      listener.dispose();
+    }
+
+    expect(host.scan).not.toHaveBeenCalled();
+    await expect(stat(join(root, 'session-navigator'))).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('scans only the remaining source when refresh preparation narrows attention', async () => {
+    const codex = host.roots[0]!;
+    const claudePath = join(root, 'claude-provider');
+    await mkdir(claudePath);
+    const claude = { provider: 'claude' as const, rootUri: pathToFileURL(claudePath).toString() };
+    host.config.set('sessionNavigator.sources', [codex, claude]);
+    await studioConsumer(sourceIdFor(codex));
+    const hidden = await studioConsumer(sourceIdFor(claude));
+    const listener = tree.onDidChange(change => {
+      if (change?.reason !== 'catalog-refresh') return;
+      listener.dispose();
+      tree.setEmbeddedPanelState(hidden.viewId, false, false);
+    });
+
+    try {
+      await tree.refresh();
+    } finally {
+      listener.dispose();
+    }
+
+    expect(host.scan.mock.calls.map(call => call[2])).toEqual(['codex']);
+  });
+
   it('returns the same guarded page receipt to joiners after cleaning its loading owner', async () => {
     host.scan.mockResolvedValueOnce({ ...snapshot, nextCursor: 'page-2' });
     const { entity } = await loadedEntity();

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import { CatalogStore } from './catalog-store';
 import { loadCatalogContinuation } from './catalog-continuation';
+import { CatalogRefreshCoordinator, type SourceRefreshOutcome } from './catalog-refresh-coordinator';
 import { catalogSourceKind, CollectionsError, type CatalogEntity, type CatalogSourceInput, type CollectionReferenceIdentity, type SessionCatalogPort } from '@application/index';
 import { CollectionsMetadataService } from './collections-metadata-service';
 import { createSessionNavigatorProvider } from './provider-factory';
@@ -53,7 +54,6 @@ interface InlinePreviewReceipt {
   previewId?: string;
 }
 
-type SourceRefreshOutcome = 'accepted' | 'failed' | 'cancelled';
 type StudioPlatformActionOutcome = 'shown' | 'cancelled' | 'stale' | 'unavailable';
 
 interface EmbeddedBrowseFlow {
@@ -119,16 +119,17 @@ export class SessionNavigatorService implements vscode.Disposable {
   readonly #sourceAuthorization: SourceAuthorizationTransactions;
   #store: SessionCatalogPort | undefined;
   #openingStore: Promise<SessionCatalogPort> | undefined;
-  #refreshing: Promise<ReadonlyMap<string, SourceRefreshOutcome>> | undefined;
-  #scanController: AbortController | undefined;
+  readonly #catalogRefresh = new CatalogRefreshCoordinator({
+    runPass: (signal, scope) => this.refreshSources(signal, scope),
+    canRepeat: () => this.isSessionPollingEligible(),
+    onSettled: () => this.#changed.fire({ reason: 'catalog-refresh' }),
+  });
   #probeController: AbortController | undefined;
   #probeFlight: Promise<void> | undefined;
   #pollingScope = '';
   /** Only an explicit refresh admits a source to background probing. */
   readonly #pollingSources = new Set<string>();
   readonly #lastSourceChecks = new Map<string, string>();
-  #refreshAgain = false;
-  #queuedRefreshSources: ReadonlySet<string> | null | undefined;
   readonly #observedFingerprints = new Map<string, ObservedFingerprint>();
   readonly #pageFlights = new Map<string, Promise<CatalogPageLoadResult>>();
   readonly #pageControllers = new Map<string, AbortController>();
@@ -737,7 +738,7 @@ export class SessionNavigatorService implements vscode.Disposable {
         }
       },
       abortAndInvalidate: sourceId => {
-        this.#scanController?.abort();
+        this.#catalogRefresh.abortScan();
         this.invalidateSource(sourceId);
       },
       afterRemovalCommitted: sourceId => {
@@ -849,43 +850,32 @@ export class SessionNavigatorService implements vscode.Disposable {
 
   public async refresh(includeMetadataOnlySources = true): Promise<void> {
     if (this.#disposed || !this.isEnabled()) return;
+    const pollingSourceCount = this.#pollingSources.size;
     for (const setting of this.settings()) this.#pollingSources.add(sourceIdFor(setting));
-    this.handleSessionVisibility(false);
+    if (this.#catalogRefresh.active === undefined || this.#pollingSources.size !== pollingSourceCount) {
+      this.handleSessionVisibility(false);
+    }
     if (includeMetadataOnlySources && this.#sourceAuthorization.metadataOnlySourceCount > 0) {
       this.#sourceAuthorization.clearMetadataOnly();
       // The active pass may have captured its source list before onboarding.
       // Keep its callers waiting for a new pass that admits the saved file.
-      if (this.#refreshing !== undefined) this.#refreshAgain = true;
+      if (this.#catalogRefresh.active !== undefined) this.#catalogRefresh.requestAnotherPass();
     }
-    if (this.#refreshing !== undefined) {
-      await this.#refreshing;
-      return;
-    }
-    this.#queuedRefreshSources = null;
-    this.invalidateAllSources();
-    this.#changed.fire({ reason: 'catalog-refresh' });
-    const flight = Promise.resolve(this.runRefreshes());
-    this.#refreshing = flight;
-    try { await flight; }
-    finally {
-      this.#refreshing = undefined;
+    await (this.#catalogRefresh.active ?? this.#catalogRefresh.start(null, () => {
+      this.invalidateAllSources();
       this.#changed.fire({ reason: 'catalog-refresh' });
-    }
+    }));
   }
 
   private async refreshSource(sourceId: string): Promise<EmbeddedRefreshOutcome> {
     if (this.#disposed || !this.isEnabled() || !this.settings().some(setting => sourceIdFor(setting) === sourceId)) return 'unavailable';
     this.#pollingSources.add(sourceId);
     this.handleSessionVisibility(false);
-    let flight = this.#refreshing;
+    let flight = this.#catalogRefresh.active;
     if (flight !== undefined) {
-      this.#queuedRefreshSources = this.#queuedRefreshSources === null ? null : new Set([...(this.#queuedRefreshSources ?? []), sourceId]);
-      this.#refreshAgain = true;
+      this.#catalogRefresh.queueSource(sourceId);
     } else {
-      this.#queuedRefreshSources = new Set([sourceId]);
-      this.invalidateSource(sourceId);
-      flight = Promise.resolve(this.runRefreshes()).finally(() => { this.#refreshing = undefined; this.#changed.fire({ reason: 'catalog-refresh' }); });
-      this.#refreshing = flight;
+      flight = this.#catalogRefresh.start(new Set([sourceId]), () => this.invalidateSource(sourceId));
     }
     const outcomes = await flight;
     if (!this.isEnabled() || !this.settings().some(setting => sourceIdFor(setting) === sourceId)) return 'unavailable';
@@ -894,10 +884,10 @@ export class SessionNavigatorService implements vscode.Disposable {
 
   public async loadMoreSource(source: NavigatorSourceSummary): Promise<CatalogPageLoadResult> {
     if (this.#disposed) return { kind: 'cancelled' };
-    if (!this.isEnabled() || this.#refreshing !== undefined) return { kind: 'unavailable' };
+    if (!this.isEnabled() || this.#catalogRefresh.active !== undefined) return { kind: 'unavailable' };
     const store = await this.ensureStore();
     if (this.#disposed) return { kind: 'cancelled' };
-    if (!this.isEnabled() || this.#refreshing !== undefined) return { kind: 'unavailable' };
+    if (!this.isEnabled() || this.#catalogRefresh.active !== undefined) return { kind: 'unavailable' };
     const cursor = source.nextCursor;
     if (cursor === undefined) return { kind: 'unavailable' };
     const sourceId = source.sourceId;
@@ -985,32 +975,18 @@ export class SessionNavigatorService implements vscode.Disposable {
     for (const sourceId of sourceIds) if (sourceId.length > 0) this.invalidateSource(sourceId);
   }
 
-  private async runRefreshes(): Promise<ReadonlyMap<string, SourceRefreshOutcome>> {
-    const outcomes = new Map<string, SourceRefreshOutcome>();
-    do {
-      this.#refreshAgain = false;
-      const controller = new AbortController();
-      this.#scanController = controller;
-      const scope = this.#queuedRefreshSources;
-      this.#queuedRefreshSources = undefined;
-      try {
-        const passOutcomes = await this.refreshSources(controller.signal, scope);
-        for (const [sourceId, outcome] of passOutcomes) outcomes.set(sourceId, outcome);
-      }
-      finally { if (this.#scanController === controller) this.#scanController = undefined; }
-      if (this.#refreshAgain && this.#queuedRefreshSources === undefined) this.#queuedRefreshSources = scope;
-    } while (this.#refreshAgain && this.isSessionPollingEligible());
-    return outcomes;
-  }
-
-  private async refreshSources(signal: AbortSignal, onlySourceIds?: ReadonlySet<string> | null): Promise<ReadonlyMap<string, SourceRefreshOutcome>> {
+  private async refreshSources(signal: AbortSignal, onlySourceIds: ReadonlySet<string> | null): Promise<ReadonlyMap<string, SourceRefreshOutcome>> {
     const outcomes = new Map<string, SourceRefreshOutcome>();
     const settings = this.settings();
-    const requestedSettings = onlySourceIds === undefined || onlySourceIds === null
+    const requestedSettings = onlySourceIds === null
       ? settings : settings.filter(setting => onlySourceIds.has(sourceIdFor(setting)));
     const settleRequested = (outcome: SourceRefreshOutcome): void => {
       for (const setting of requestedSettings) if (!outcomes.has(sourceIdFor(setting))) outcomes.set(sourceIdFor(setting), outcome);
     };
+    if (signal.aborted || this.#disposed) {
+      settleRequested('cancelled');
+      return outcomes;
+    }
     try {
       const store = await this.ensureStore();
       if (signal.aborted || this.#disposed || !this.isEnabled()) {
@@ -1024,7 +1000,7 @@ export class SessionNavigatorService implements vscode.Disposable {
       for (const id of this.#transientEmptyScans.keys()) if (!activeSourceIds.has(id)) this.#transientEmptyScans.delete(id);
       for (const id of this.#observedFingerprints.keys()) if (!activeSourceIds.has(id)) this.#observedFingerprints.delete(id);
       const scanSettings = settings.filter((setting) => !this.#sourceAuthorization.isMetadataOnly(sourceIdFor(setting))
-        && (onlySourceIds === undefined || onlySourceIds === null || onlySourceIds.has(sourceIdFor(setting))));
+        && (onlySourceIds === null || onlySourceIds.has(sourceIdFor(setting))));
       for (const setting of scanSettings) this.#sourceStatus.set(sourceIdFor(setting), { phase: 'loading' });
       this.#changed.fire({ reason: 'catalog-refresh' });
       const scanOrder = [...scanSettings].sort((left, right) => getSessionCatalogStrategy(left.provider).refreshPriority - getSessionCatalogStrategy(right.provider).refreshPriority);
@@ -1082,7 +1058,7 @@ export class SessionNavigatorService implements vscode.Disposable {
             if (attempts < emptyRetry.maxAttempts) {
               this.#transientEmptyScans.set(sourceId, attempts + 1);
               this.#sourceStatus.set(sourceId, { phase: 'loading', detail: emptyRetry.statusDetail });
-              this.#refreshAgain = true;
+              this.#catalogRefresh.requestAnotherPass();
               this.#changed.fire({ reason: 'catalog-refresh' });
               return;
             }
@@ -1133,7 +1109,7 @@ export class SessionNavigatorService implements vscode.Disposable {
           }
           const detail = error instanceof Error ? error.message : String(error);
           if (detail === 'Catalog snapshot is stale.') {
-            this.#refreshAgain = true;
+            this.#catalogRefresh.requestAnotherPass();
             return;
           }
           this.#sourceStatus.set(sourceId, { phase: 'error', detail });
@@ -1169,7 +1145,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     this.#completedStudioSourceGrants.clear();
     this.#pendingStudioIntakes.clear();
     this.#studioIntakeOwners.clear();
-    this.#scanController?.abort();
+    this.#catalogRefresh.abortScan();
     this.#probeController?.abort();
     this.invalidateAllSources();
     if (this.#probeTimer !== undefined) clearInterval(this.#probeTimer);
@@ -1328,12 +1304,11 @@ export class SessionNavigatorService implements vscode.Disposable {
     const scopeChanged = this.#pollingScope !== scope;
     if (scopeChanged) {
       this.#pollingScope = scope;
-      this.#scanController?.abort();
+      this.#catalogRefresh.abortScan();
       this.#probeController?.abort();
       this.invalidateAllSources();
-      if (eligible && this.#refreshing !== undefined) {
-        this.#refreshAgain = true;
-        this.#queuedRefreshSources = new Set(sourceIds);
+      if (eligible && this.#catalogRefresh.active !== undefined) {
+        this.#catalogRefresh.requestAnotherPass(new Set(sourceIds));
       }
     }
     if (eligible) {
@@ -1343,14 +1318,14 @@ export class SessionNavigatorService implements vscode.Disposable {
       }
       if (!this.#initialized) {
         this.#initialized = true;
-        if (this.#scanController?.signal.aborted) this.#refreshAgain = true;
+        if (this.#catalogRefresh.scanSignal?.aborted) this.#catalogRefresh.requestAnotherPass();
         void this.probeVisibleSources();
       } else if (!pollingWasActive || scopeChanged) {
         void this.probeVisibleSources();
       }
     } else {
-      if (this.#scanController !== undefined || [...this.#sourceStatus.values()].some((status) => status.phase === 'error')) this.#initialized = false;
-      this.#scanController?.abort();
+      if (this.#catalogRefresh.scanSignal !== undefined || [...this.#sourceStatus.values()].some((status) => status.phase === 'error')) this.#initialized = false;
+      this.#catalogRefresh.abortScan();
       this.#probeController?.abort();
       this.invalidateAllSources();
       if (this.#probeTimer !== undefined) clearInterval(this.#probeTimer);
@@ -1386,9 +1361,9 @@ export class SessionNavigatorService implements vscode.Disposable {
     if (sourceSettingsChanged) this.#sourceAuthorization.noteSourceSettingsChanged();
     this.invalidateAllSources();
     if (sourceSettingsChanged || enabledChanged) {
-      this.#scanController?.abort();
+      this.#catalogRefresh.abortScan();
       this.#probeController?.abort();
-      this.#refreshAgain = true;
+      this.#catalogRefresh.requestAnotherPass();
       this.#initialized = false;
       for (const sourceId of this.#pollingSources) {
         if (!this.registeredSettings().some(setting => sourceIdFor(setting) === sourceId)) this.#pollingSources.delete(sourceId);
@@ -1544,15 +1519,8 @@ export class SessionNavigatorService implements vscode.Disposable {
       if (signal.aborted || !this.isSessionPollingEligible()) return;
       if ((detectedChange || needsInitialScan) && !signal.aborted && this.isSessionPollingEligible()) {
         this.#changed.fire({ reason: 'catalog-refresh' });
-        if (this.#refreshing !== undefined) this.#refreshAgain = true;
-        else {
-          if (this.#refreshing !== undefined) this.#refreshAgain = true;
-          else {
-            this.#queuedRefreshSources = pollingSourceIds;
-            this.#refreshing = Promise.resolve(this.runRefreshes()).finally(() => { this.#refreshing = undefined; this.#changed.fire({ reason: 'catalog-refresh' }); });
-            await this.#refreshing;
-          }
-        }
+        if (this.#catalogRefresh.active !== undefined) this.#catalogRefresh.requestAnotherPass();
+        else await this.#catalogRefresh.start(pollingSourceIds);
       }
     } catch {
       // A background hint must never surface an unhandled timer rejection.
