@@ -603,6 +603,28 @@ it('keeps Problems tab entry counts separate from generation-wide observed recor
   expect(props(WorkspaceHeader).problemRecords).toBe('8');
 });
 
+it('bounds the initial and continuation Problems requests for a 500-row viewport', () => {
+  const previousPageSize = document.body.dataset.pageSize;
+  document.body.dataset.pageSize = '500';
+  try {
+    commit();
+    deliver('OPENED', summary, last('READY'));
+    expect(last('GET_ROWS').payload.limit).toBe(500);
+    chooseWorkspaceTab('Problems');
+    const first = last('GET_PROBLEMS');
+    expect(first.payload).toEqual({ limit: 200 });
+    deliver('PROBLEMS', { items: [], anchorOrdinal: '0', hasBefore: false, hasAfter: true,
+      indexedRecords: '500', observedProblemRecords: '0', complete: false,
+      scan: { examinedRecords: '200', examinedBytes: '1000', cursorOrdinal: '199', direction: 'forward' } }, first);
+
+    renderedWorkspaceSurfaceProps!.onContinueProblems();
+    expect(last('GET_PROBLEMS').requestId).not.toBe(first.requestId);
+    expect(last('GET_PROBLEMS').payload).toEqual({ limit: 200, anchorOrdinal: '199', direction: 'forward' });
+  } finally {
+    document.body.dataset.pageSize = previousPageSize;
+  }
+});
+
 const visibleValues = (): string[] => {
   const table = props(RecordTable);
   return table.columns.map((column) => getColumnText(table.rows[0]!, column.id));

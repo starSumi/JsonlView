@@ -19,6 +19,7 @@ import type {
 import { resolveRowProjectionPlan } from '@shared/row-projection';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
 import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
+import { PROBLEM_PAGE_MAX_LIMIT } from '@shared/problem-page-limits';
 import {
   defaultScanBudget,
   SCAN_LIMITS,
@@ -500,7 +501,7 @@ export class JsonlFileEngine {
       const guard = this.makeGuard(options);
       guard();
       await this.snapshotValidation.assertUnchanged(guard);
-      const limit = boundedInteger(options.limit ?? 100, 1, 200, 'limit');
+      const limit = boundedInteger(options.limit ?? 100, 1, PROBLEM_PAGE_MAX_LIMIT, 'limit');
       const direction = options.direction ?? 'forward';
       const now = Date.now();
       const scanBudget = options.scanBudget === undefined ? defaultScanBudget(now)

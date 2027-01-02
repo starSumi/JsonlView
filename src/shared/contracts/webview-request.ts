@@ -2,6 +2,7 @@ import type { ColumnSpec, RecordRef } from './record';
 import { isRowProjectionPlan } from './query';
 import { isFieldPath, isValidQueryPredicate } from './query-ast';
 import { validateScanBudget } from '../scan-budget';
+import { PROBLEM_PAGE_MAX_LIMIT } from '../problem-page-limits';
 import type { WebviewRequest } from './envelope';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH, isMessageDirection, validateProtocolEnvelope } from './envelope';
 import { MAX_TABLE_COLUMNS } from './record';
@@ -155,8 +156,8 @@ export function validateWebviewRequest(
     }
     case 'GET_PROBLEMS': {
       const limit = value.payload.limit;
-      if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > 200) {
-        return failure('Problem limit must be between 1 and 200.');
+      if (!Number.isInteger(limit) || Number(limit) < 1 || Number(limit) > PROBLEM_PAGE_MAX_LIMIT) {
+        return failure(`Problem limit must be between 1 and ${PROBLEM_PAGE_MAX_LIMIT}.`);
       }
       if (value.payload.anchorOrdinal !== undefined && !isDecimalString(value.payload.anchorOrdinal)) {
         return failure('Problem anchor must be a decimal string.');

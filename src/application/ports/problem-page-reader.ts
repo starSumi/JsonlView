@@ -1,7 +1,8 @@
 import type { ProblemPage, RowScanBudget } from '@shared/types';
+import { PROBLEM_PAGE_MAX_LIMIT } from '@shared/problem-page-limits';
 import { validateScanBudget } from '@shared/scan-budget';
 
-export const PROBLEM_PAGE_MAX_LIMIT = 200;
+export { PROBLEM_PAGE_MAX_LIMIT };
 
 /** Request owned by the problem-page application use case. */
 export interface ProblemPageRequest {
