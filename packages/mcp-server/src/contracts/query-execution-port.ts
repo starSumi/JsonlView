@@ -1,7 +1,6 @@
 import {
   createQueryAstV1,
   lowerQueryAstV1,
-  type QueryAstV1,
 } from './query-ast.js';
 import {
   isQueryRequestDtoV1,
@@ -129,15 +128,11 @@ export class QueryExecutionPort {
       ...(request.dto.cursor.sortOffset === undefined ? {} : { sortOffset: request.dto.cursor.sortOffset }),
       maxReturnedBytes: request.dto.budget.maxBytes,
       ...(onTiming === undefined ? {} : { onTiming }),
-      ...(request.dto.budget.maxExaminedRecords === undefined && request.dto.budget.maxExaminedBytes === undefined
-        ? {}
-        : {
-          scanBudget: {
-            ...(request.dto.budget.maxExaminedRecords === undefined ? {} : { maxExaminedRecords: request.dto.budget.maxExaminedRecords }),
-            ...(request.dto.budget.maxExaminedBytes === undefined ? {} : { maxExaminedBytes: request.dto.budget.maxExaminedBytes }),
-            deadlineEpochMs: request.dto.budget.deadlineEpochMs,
-          },
-        }),
+      scanBudget: {
+        ...(request.dto.budget.maxExaminedRecords === undefined ? {} : { maxExaminedRecords: request.dto.budget.maxExaminedRecords }),
+        ...(request.dto.budget.maxExaminedBytes === undefined ? {} : { maxExaminedBytes: request.dto.budget.maxExaminedBytes }),
+        deadlineEpochMs: request.dto.budget.deadlineEpochMs,
+      },
       ...(predicate === undefined ? {} : { predicate }),
     };
     assertRecordPageRequest(pageRequest);

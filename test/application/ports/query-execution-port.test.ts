@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
+import * as portableQueryExecution from '../../../packages/mcp-server/src/contracts/query-execution-port.js';
 import {
   createQueryExecutionRequestV1,
   QueryExecutionPort,
@@ -45,6 +46,15 @@ function sourceWith(reader: QueryExecutionSourceV1['recordPage']): QueryExecutio
 }
 
 describe('QueryExecutionPort', () => {
+  it('shares the execution port and error classes with the standalone runtime', () => {
+    expect(QueryExecutionPort).toBe(portableQueryExecution.QueryExecutionPort);
+    expect(createQueryExecutionRequestV1).toBe(portableQueryExecution.createQueryExecutionRequestV1);
+    expect(QueryExecutionCancelledError).toBe(portableQueryExecution.QueryExecutionCancelledError);
+    expect(QueryExecutionDeadlineError).toBe(portableQueryExecution.QueryExecutionDeadlineError);
+    expect(QueryExecutionSourceError).toBe(portableQueryExecution.QueryExecutionSourceError);
+    expect(QueryExecutionUnsupportedError).toBe(portableQueryExecution.QueryExecutionUnsupportedError);
+  });
+
   it('lowers the versioned AST through the existing record-page reader', async () => {
     const getRows = vi.fn().mockResolvedValue(page);
     const port = new QueryExecutionPort(() => sourceWith({ getRows }));

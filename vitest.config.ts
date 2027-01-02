@@ -37,6 +37,7 @@ export default defineConfig({
         'src/**/*.tsx',
         'packages/mcp-server/src/contracts/query-ast.ts',
         'packages/mcp-server/src/contracts/query-dto.ts',
+        'packages/mcp-server/src/contracts/query-execution-port.ts',
         'packages/mcp-server/src/contracts/record-page-reader.ts',
         'packages/mcp-server/src/contracts/scan-budget.ts',
         'packages/mcp-server/src/profiles/dataset-adapter.ts',
