@@ -19,6 +19,8 @@ describe('canonical query DTO contract path', () => {
 
   it('shares the exact AST and DTO wire validators with the standalone runtime', () => {
     expect(productQueryAst.isQueryAstV1).toBe(portableQueryAst.isQueryAstV1);
+    expect(productQueryAst.isValidQueryPredicate).toBe(portableQueryAst.isValidQueryPredicate);
+    expect(productQueryAst.isFieldPath).toBe(portableQueryAst.isFieldPath);
     expect(canonicalQueryDto.isQueryRequestDtoV1).toBe(portableQueryDto.isQueryRequestDtoV1);
     expect(canonicalQueryDto.isQuerySettlementDtoV1).toBe(portableQueryDto.isQuerySettlementDtoV1);
   });

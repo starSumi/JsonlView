@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { DocumentSummary, Predicate, RecordRef } from '@shared/types';
-import { isValidQueryPredicate } from '../message-validation';
+import { isValidQueryPredicate } from '@shared/contracts/query-ast';
 
 /** Host-only full-record scope. This is not a Webview request or a projected format. */
 export type RawExportSelection =

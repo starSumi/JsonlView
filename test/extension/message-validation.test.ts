@@ -13,6 +13,15 @@ function envelope(type: string, payload: Record<string, unknown>): Record<string
   };
 }
 
+const currentViewIntent = {
+  version: 1,
+  intentRevision: 3,
+  dimension: 'eventKind',
+  scope: 'current-view',
+  document: { documentId: 'document', generation: 'generation', sourceEpoch: 2 },
+  profile: { id: 'generic', version: '1' },
+};
+
 describe('webview message validation', () => {
   it('accepts exact Studio intake actions and refuses forged or oversized payloads', () => {
     const payload = { intakeProtocolVersion: 1, type: 'import-jsonl', text: '{"ok":true}\r\n' };
@@ -204,27 +213,49 @@ describe('webview message validation', () => {
     expect(result.ok).toBe(false);
   });
 
-  it('rejects deeply nested query predicates', () => {
-    let predicate: unknown = {
-      op: 'text_search',
-      value: 'needle',
-      caseSensitive: false,
-    };
-    for (let index = 0; index < 20; index += 1) {
-      predicate = { op: 'not', arg: predicate };
+  it.each([
+    ['compare.cmp', { op: 'compare', path: { tokens: [] }, cmp: ['eq'], value: 1 }],
+    ['profile_field.cmp', { op: 'profile_field', field: 'status', cmp: ['eq'], value: 'ok' }],
+    ['profile_text.cmp', { op: 'profile_text', field: 'summary', cmp: ['contains'], value: 'error', caseSensitive: false }],
+    ['kind_is.kind', { op: 'kind_is', path: { tokens: [] }, kind: null }],
+  ])('rejects non-string %s in rows and Insights predicates', (_field, predicate) => {
+    const rows = validateWebviewRequest(envelope('GET_ROWS', { limit: 100, predicate }));
+    const insights = validateWebviewRequest(envelope('GET_INSIGHTS', { intent: { ...currentViewIntent, predicate } }));
+    expect([rows, insights]).toEqual([
+      { ok: false, error: 'Invalid or over-budget query predicate.' },
+      { ok: false, error: 'Invalid or over-budget analysis intent.' },
+    ]);
+  });
+
+  it('keeps the maximum predicate depth and total node count at both request boundaries', () => {
+    const leaf = { op: 'exists', path: { tokens: [] } };
+    const nested = Array.from({ length: 16 }).reduce<unknown>((arg) => ({ op: 'not', arg }), leaf);
+    const tree = (lastBranch: number) => ({
+      op: 'and',
+      args: [64, 64, 64, lastBranch].map(length => ({ op: 'or', args: Array.from({ length }, () => leaf) })),
+    });
+    for (const [predicate, ok] of [[nested, true], [{ op: 'not', arg: nested }, false], [tree(59), true], [tree(60), false]] as const) {
+      expect(validateWebviewRequest(envelope('GET_ROWS', { limit: 100, predicate })).ok).toBe(ok);
+      expect(validateWebviewRequest(envelope('GET_INSIGHTS', { intent: { ...currentViewIntent, predicate } })).ok).toBe(ok);
     }
-    const result = validateWebviewRequest(envelope('GET_ROWS', { limit: 100, predicate }));
-    expect(result.ok).toBe(false);
+  });
+
+  it('keeps path token and predicate string limits', () => {
+    const tokens = Array.from({ length: 32 }, () => ({ kind: 'key', value: 'x'.repeat(1024) }));
+    const predicate = { op: 'compare', path: { tokens }, cmp: 'eq', value: 'x'.repeat(16 * 1024) };
+    expect(validateWebviewRequest(envelope('GET_ROWS', { limit: 100, predicate })).ok).toBe(true);
+    for (const overLimit of [
+      { ...predicate, path: { tokens: [...tokens, tokens[0]] } },
+      { ...predicate, path: { tokens: [{ kind: 'key', value: 'x'.repeat(1025) }] } },
+      { ...predicate, value: predicate.value + 'x' },
+    ]) {
+      expect(validateWebviewRequest(envelope('GET_ROWS', { limit: 100, predicate: overLimit })).ok).toBe(false);
+    }
   });
 
   it('accepts bounded insight requests and rejects unknown dimensions', () => {
     const intent = {
-      version: 1 as const,
-      intentRevision: 3,
-      dimension: 'eventKind' as const,
-      scope: 'current-view' as const,
-      document: { documentId: 'document', generation: 'generation', sourceEpoch: 2 },
-      profile: { id: 'generic', version: '1' },
+      ...currentViewIntent,
       predicate: { op: 'text_search' as const, value: 'error', caseSensitive: false },
     };
     expect(validateWebviewRequest(envelope('GET_INSIGHTS', {
@@ -236,6 +267,9 @@ describe('webview message validation', () => {
     expect(validateWebviewRequest(envelope('GET_INSIGHTS', {
       intent: { ...intent, scope: 'whole-file' },
     })).ok).toBe(false);
+    expect(validateWebviewRequest(envelope('GET_INSIGHTS', {
+      intent: { ...currentViewIntent, scope: 'whole-file' },
+    })).ok).toBe(true);
   });
 
   it('accepts bounded problem continuation and rejects an unsafe problem budget', () => {

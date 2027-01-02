@@ -58,11 +58,7 @@ export function createQueryAstV1(predicate?: Predicate): QueryAstV1 {
   };
 }
 
-/**
- * Runtime guard for untrusted parser/native input. It mirrors the current
- * message validator's predicate limits so a future consumer cannot bypass the
- * established bounded AST contract by selecting this versioned surface.
- */
+/** Validate the versioned envelope and its optional predicate. */
 export function isQueryAstV1(value: unknown): value is QueryAstV1 {
   if (!isRecord(value)
     || !hasOnlyKeys(value, ['schema', 'version', 'predicate'])
@@ -70,7 +66,7 @@ export function isQueryAstV1(value: unknown): value is QueryAstV1 {
     || value.version !== QUERY_AST_VERSION) {
     return false;
   }
-  return value.predicate === undefined || isPredicate(value.predicate, 0, { nodes: 0 });
+  return value.predicate === undefined || isValidQueryPredicate(value.predicate);
 }
 
 /** Lowering is intentionally identity-shaped: Predicate remains the oracle. */
@@ -131,7 +127,12 @@ function isPredicate(value: unknown, depth: number, budget: { nodes: number }): 
   }
 }
 
-function isFieldPath(value: unknown): value is FieldPath {
+/** Validate the bare predicate with the same bounds as the versioned AST. */
+export function isValidQueryPredicate(value: unknown): value is Predicate {
+  return isPredicate(value, 0, { nodes: 0 });
+}
+
+export function isFieldPath(value: unknown): value is FieldPath {
   return isRecord(value)
     && Array.isArray(value.tokens)
     && value.tokens.length <= QUERY_AST_LIMITS.maxPathTokens

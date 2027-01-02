@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Share query predicate and field path validation across Webview and MCP.
+  Reject non-string predicate operators and kinds at the Webview request boundary.
 - Isolate Insights request sequencing from the reader's view composition.
 - Isolate deferred profile detection from document session coordination.
 - Isolate physical-ordinal offset pagination in the read engine.

@@ -7,5 +7,3 @@ export type { ValidationResult } from '@shared/contracts/webview-request';
 export function validateWebviewRequest(rawValue: unknown) {
   return validateContractRequest(rawValue, { nowEpochMs: Date.now() });
 }
-
-export { isValidQueryPredicate } from '@shared/contracts/webview-request';

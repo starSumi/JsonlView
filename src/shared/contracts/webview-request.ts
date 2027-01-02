@@ -1,5 +1,6 @@
-import type { ColumnSpec, FieldPath, RecordRef } from './record';
-import { isRowProjectionPlan, type Predicate } from './query';
+import type { ColumnSpec, RecordRef } from './record';
+import { isRowProjectionPlan } from './query';
+import { isFieldPath, isValidQueryPredicate } from './query-ast';
 import { SCAN_LIMITS, validateScanBudget } from '../scan-budget';
 import type { WebviewRequest } from './envelope';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH, isMessageDirection, validateProtocolEnvelope } from './envelope';
@@ -15,10 +16,6 @@ import { isStudioMcpRequest } from './studio-mcp';
 import { opsKeys } from './mcp-ops';
 import { isOperationsConfigurationRequest } from './operations';
 import { isWaterfallViewPreference } from './waterfall-preference';
-
-const MAX_QUERY_DEPTH = 16;
-const MAX_QUERY_NODES = 256;
-const MAX_QUERY_STRING = 16 * 1024;
 
 export interface ValidationResult {
   ok: boolean;
@@ -148,11 +145,8 @@ export function validateWebviewRequest(
       if (value.payload.scanBudget !== undefined && !validateScanBudget(value.payload.scanBudget, 'wire', context.nowEpochMs).ok) {
         return failure('Invalid or over-budget row scan allowance.');
       }
-      if (value.payload.predicate !== undefined) {
-        const budget = { nodes: 0 };
-        if (!isPredicate(value.payload.predicate, 0, budget)) {
-          return failure('Invalid or over-budget query predicate.');
-        }
+      if (value.payload.predicate !== undefined && !isValidQueryPredicate(value.payload.predicate)) {
+        return failure('Invalid or over-budget query predicate.');
       }
       if (value.payload.columns !== undefined && !isRecordColumns(value.payload.columns)) {
         return failure('Invalid or over-budget table columns.');
@@ -285,8 +279,7 @@ function isAnalysisIntent(value: unknown): boolean {
     || !isObject(value.profile) || !isBoundedString(value.profile.id, 128)
     || !isBoundedString(value.profile.version, 128)) return false;
   if (value.scope === 'whole-file' && value.predicate !== undefined) return false;
-  if (value.predicate === undefined) return true;
-  return isPredicate(value.predicate, 0, { nodes: 0 });
+  return value.predicate === undefined || isValidQueryPredicate(value.predicate);
 }
 
 function isNonNegativeSafeInteger(value: unknown): value is number {
@@ -318,94 +311,6 @@ function isRecordColumns(value: unknown): value is ColumnSpec[] {
     ));
 }
 
-/** Shared Host validation for a captured query and its private recovery journal. */
-export function isValidQueryPredicate(value: unknown): value is Predicate {
-  return isPredicate(value, 0, { nodes: 0 });
-}
-
-function isPredicate(value: unknown, depth: number, budget: { nodes: number }): value is Predicate {
-  if (!isObject(value) || depth > MAX_QUERY_DEPTH || ++budget.nodes > MAX_QUERY_NODES) {
-    return false;
-  }
-  switch (value.op) {
-    case 'and':
-    case 'or':
-      return (
-        Array.isArray(value.args) &&
-        value.args.length > 0 &&
-        value.args.length <= 64 &&
-        value.args.every((arg) => isPredicate(arg, depth + 1, budget))
-      );
-    case 'not':
-      return isPredicate(value.arg, depth + 1, budget);
-    case 'compare':
-      return (
-        isFieldPath(value.path) &&
-        ['eq', 'ne', 'lt', 'lte', 'gt', 'gte'].includes(String(value.cmp)) &&
-        isScalar(value.value)
-      );
-    case 'contains':
-    case 'starts_with':
-    case 'ends_with':
-      return (
-        isFieldPath(value.path) &&
-        isBoundedString(value.value, MAX_QUERY_STRING) &&
-        typeof value.caseSensitive === 'boolean'
-      );
-    case 'exists':
-    case 'is_null':
-      return isFieldPath(value.path);
-    case 'kind_is':
-      return (
-        isFieldPath(value.path) &&
-        ['object', 'array', 'string', 'integer', 'number', 'boolean', 'null'].includes(
-          String(value.kind),
-        )
-      );
-    case 'text_search':
-      return (
-        isBoundedString(value.value, MAX_QUERY_STRING) &&
-        typeof value.caseSensitive === 'boolean' &&
-        (value.paths === undefined ||
-          (Array.isArray(value.paths) &&
-            value.paths.length <= 64 &&
-            value.paths.every(isFieldPath)))
-      );
-    case 'profile_field':
-      return (
-        isBoundedString(value.field, 128) &&
-        ['eq', 'ne', 'lt', 'lte', 'gt', 'gte'].includes(String(value.cmp)) &&
-        isScalar(value.value)
-      );
-    case 'profile_text':
-      return (
-        isBoundedString(value.field, 128)
-        && ['contains', 'starts_with', 'ends_with'].includes(String(value.cmp))
-        && isBoundedString(value.value, MAX_QUERY_STRING)
-        && typeof value.caseSensitive === 'boolean'
-      );
-    case 'profile_exists':
-    case 'profile_is_null':
-      return isBoundedString(value.field, 128);
-    default:
-      return false;
-  }
-}
-
-function isFieldPath(value: unknown): value is FieldPath {
-  return (
-    isObject(value) &&
-    Array.isArray(value.tokens) &&
-    value.tokens.length <= 32 &&
-    value.tokens.every(
-      (token) =>
-        isObject(token) &&
-        ((token.kind === 'key' && isBoundedString(token.value, 1024)) ||
-          (token.kind === 'index' && Number.isSafeInteger(token.value) && Number(token.value) >= 0)),
-    )
-  );
-}
-
 function isRecordRef(value: unknown): value is RecordRef {
   return (
     isObject(value) &&
@@ -425,15 +330,6 @@ function isRecordRef(value: unknown): value is RecordRef {
 
 function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
-}
-
-function isScalar(value: unknown): value is string | number | boolean | null {
-  return (
-    value === null ||
-    typeof value === 'boolean' ||
-    (typeof value === 'number' && Number.isFinite(value)) ||
-    isBoundedString(value, MAX_QUERY_STRING)
-  );
 }
 
 function isBoundedString(value: unknown, maxLength: number): value is string {
