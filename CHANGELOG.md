@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Isolate deferred profile detection from document session coordination.
 - Isolate physical-ordinal offset pagination in the read engine.
 - Isolate query logging from document request handling.
 - Share Sessions catalog refresh coordination across manual refresh and polling.

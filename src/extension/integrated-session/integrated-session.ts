@@ -41,6 +41,7 @@ import { evaluatePredicate } from '@engine/predicate';
 import { lookupLineageRecord } from '@application/use-cases/lookup-lineage-record';
 import type { LineageLookupRelation, LineageLookupReply } from '@shared/contracts/lineage';
 import { LINEAGE_LOOKUP_MAX_BYTES } from '@shared/contracts/lineage';
+import { DeferredProfileDetection } from './deferred-profile-detection';
 import { ProfileDetection, type DetectedProfileState, type ProfileDetectionOptions } from './profile-detection';
 import { linkAbort, throwIfAborted, waitForOperation } from './session-cancellation';
 
@@ -80,6 +81,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   private readonly options: IntegratedSessionOptions;
   private readonly registry: AgentProfileRegistry;
   private readonly profileDetection: ProfileDetection;
+  private readonly deferredProfileDetection: DeferredProfileDetection;
   private readonly listeners = new Set<SummaryListener>();
   private readonly followListeners = new Set<FollowModeListener>();
   private engine: JsonlFileEngine;
@@ -95,12 +97,6 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   private rebuildExpectedIdentityKey: string | undefined;
   private rebuildAuthorization: (() => boolean) | undefined;
   private firstPageHydrated = false;
-  private profileDetectionAbort: AbortController | undefined;
-  private profileDetectionInFlight: Promise<void> | undefined;
-  private profileDetectionScheduled = false;
-  private headDetectionGeneration: string | undefined;
-  private tailDetectionGeneration: string | undefined;
-  private tailDetectionRequested = false;
   private disposed = false;
   private followEnabled = false;
 
@@ -114,6 +110,17 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     this.engine = engine;
     this.registry = createProfileRegistry();
     this.profileDetection = new ProfileDetection(filePath, this.registry, options);
+    this.deferredProfileDetection = new DeferredProfileDetection(this.profileDetection, options, {
+      current: () => ({
+        engine: this.engine, profileId: this.profileId, profileEpoch: this.profileEpoch, disposed: this.disposed,
+      }),
+      profileVersion: (profileId) => this.registry.version(profileId),
+      publish: (detected) => this.publishProfileState({
+        ...detected, profileId: this.profileExplicitlySelected ? this.profileId : detected.profileId,
+      }),
+      notifyProgress: () => this.notifyProgress(),
+      startBackgroundIndexing: () => this.startBackgroundIndexing(),
+    });
   }
 
   public static async open(
@@ -146,7 +153,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       });
       throwIfAborted(signal);
       session.publishProfileState(detected);
-      session.headDetectionGeneration = engine.snapshot.generation;
+      session.deferredProfileDetection.recordHeadDetection(engine.snapshot.generation);
       session.startBackgroundIndexing();
       return session;
     } catch (error) {
@@ -215,7 +222,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
       signal,
     });
     if (this.engine === engine && !signal.aborted && page.rows.length > 0) this.firstPageHydrated = true;
-    this.scheduleDeferredProfileDetection();
+    this.deferredProfileDetection.schedule();
     return page;
   }
 
@@ -400,7 +407,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     if (this.disposed) return;
     this.disposed = true;
     this.rebuildAbort?.abort();
-    this.profileDetectionAbort?.abort();
+    this.deferredProfileDetection.cancel();
     this.background?.cancel();
     this.background = undefined;
     this.listeners.clear();
@@ -464,7 +471,7 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
   ): Promise<DocumentSummary> {
     throwIfAborted(signal);
     if (options.isAuthorized?.() === false) throw new JsonlEngineError('ABORTED', 'Snapshot rebuild is no longer authorized.');
-    if (options.initial !== true) this.profileDetectionAbort?.abort();
+    if (options.initial !== true) this.deferredProfileDetection.cancel();
     const previous = this.engine;
     if (options.expected !== undefined) {
       if (!sameExpectedSnapshot(previous.getSummary().snapshot, options.expected)
@@ -566,13 +573,13 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
         || (options.initial === true && !this.canRebaselineInitial(options.expected)))) {
         throw new FollowRecoveryTerminalError('replace');
       }
-      this.profileDetectionAbort?.abort();
+      this.deferredProfileDetection.cancel();
       this.background?.cancel();
       this.background = undefined;
       const nextProfileId = this.profileExplicitlySelected ? this.profileId : detected.profileId;
       this.engine = next;
       this.publishProfileState({ ...detected, profileId: nextProfileId }, true);
-      this.headDetectionGeneration = next.snapshot.generation;
+      this.deferredProfileDetection.recordHeadDetection(next.snapshot.generation);
       adopted = true;
       this.startBackgroundIndexing();
       void previous.dispose().catch(() => undefined);
@@ -593,96 +600,6 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     this.profileEpoch = newSnapshot && this.profileEpoch >= Number.MAX_SAFE_INTEGER
       ? 1 : nextProfileEpoch(this.profileEpoch);
     return true;
-  }
-
-  private scheduleDeferredProfileDetection(): void {
-    if (
-      this.options.deferProfileDetection !== true
-      || this.options.autoDetectProfiles === false
-      || this.profileDetectionScheduled
-      || this.profileDetectionInFlight !== undefined
-      || this.disposed
-    ) return;
-    this.profileDetectionScheduled = true;
-    setImmediate(() => {
-      this.profileDetectionScheduled = false;
-      this.startDeferredProfileDetection();
-      this.startBackgroundIndexing();
-    });
-  }
-
-  private startDeferredProfileDetection(forceRetry = false): void {
-    if (
-      this.options.autoDetectProfiles === false
-      || this.disposed
-      || this.profileEpoch >= Number.MAX_SAFE_INTEGER
-    ) return;
-    if (this.profileDetectionInFlight !== undefined) {
-      if (
-        this.engine.getSummary().indexingComplete
-        && this.tailDetectionGeneration !== this.engine.snapshot.generation
-      ) this.tailDetectionRequested = true;
-      return;
-    }
-    const engine = this.engine;
-    const capturedDocumentId = engine.snapshot.documentId;
-    const generation = engine.snapshot.generation;
-    const capturedSnapshotEpoch = engine.snapshot.epoch;
-    const capturedProfileId = this.profileId;
-    const capturedProfileVersion = this.registry.version(capturedProfileId);
-    const capturedProfileEpoch = this.profileEpoch;
-    const capturedFingerprint = engine.snapshot.prefixFingerprint;
-    const complete = engine.getSummary().indexingComplete;
-    const includeTail = complete && this.tailDetectionGeneration !== generation;
-    if (!forceRetry && !includeTail && this.headDetectionGeneration === generation && !this.tailDetectionRequested) return;
-    if (!includeTail && this.options.deferProfileDetection !== true) return;
-    if (includeTail) {
-      this.tailDetectionGeneration = generation;
-      this.tailDetectionRequested = false;
-    }
-    const controller = new AbortController();
-    this.profileDetectionAbort = controller;
-    const operation = this.profileDetection.detect(engine, this.profileEpoch, controller.signal, { includeTail })
-      .then((detected) => {
-        if (this.profileEpoch >= Number.MAX_SAFE_INTEGER) return;
-        if (
-          controller.signal.aborted
-          || this.disposed
-          || this.engine !== engine
-          || this.engine.snapshot.documentId !== capturedDocumentId
-          || this.engine.snapshot.generation !== generation
-          || this.engine.snapshot.epoch !== capturedSnapshotEpoch
-          || this.engine.snapshot.prefixFingerprint !== capturedFingerprint
-          || this.profileId !== capturedProfileId
-          || this.registry.version(this.profileId) !== capturedProfileVersion
-          || this.profileEpoch !== capturedProfileEpoch
-        ) {
-          this.tailDetectionRequested = true;
-          return;
-        }
-        const nextProfileId = this.profileExplicitlySelected ? this.profileId : detected.profileId;
-        if ('terminal' in detected.datasetProvenance) {
-          // A failed optional detector must not restart on every visible page.
-          this.tailDetectionGeneration = generation;
-          this.tailDetectionRequested = false;
-        }
-        if (!this.publishProfileState({ ...detected, profileId: nextProfileId })) return;
-        this.headDetectionGeneration = generation;
-        const summary = this.getSummary();
-        for (const listener of this.listeners) listener(summary);
-      })
-      .catch(() => undefined)
-      .finally(() => {
-        if (this.profileDetectionInFlight === operation) {
-          this.profileDetectionInFlight = undefined;
-          this.profileDetectionAbort = undefined;
-          if (this.tailDetectionRequested && !this.disposed) {
-            this.tailDetectionRequested = false;
-            setImmediate(() => this.startDeferredProfileDetection(true));
-          }
-        }
-      });
-    this.profileDetectionInFlight = operation;
   }
 
   /** Capture the same profile projection and predicate semantics used by GET_ROWS. */
@@ -711,9 +628,8 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
     const engine = this.engine;
     this.background = engine.startBackgroundIndexing((summary) => {
       if (this.engine !== engine || this.disposed) return;
-      const current = this.getSummary();
-      for (const listener of this.listeners) listener(current);
-      if (summary.indexingComplete) this.startDeferredProfileDetection();
+      this.notifyProgress();
+      if (summary.indexingComplete) this.deferredProfileDetection.start();
     }, { generation: engine.snapshot.generation });
     void this.background.done.catch((error: unknown) => {
       try {
@@ -722,6 +638,11 @@ export class IntegratedJsonlSession implements IJsonlSessionPort {
         // Diagnostic callbacks cannot make the indexing failure unhandled.
       }
     });
+  }
+
+  private notifyProgress(): void {
+    const summary = this.getSummary();
+    for (const listener of this.listeners) listener(summary);
   }
 }
 

@@ -53,6 +53,45 @@ function intent(session: IntegratedJsonlSession, predicate?: Predicate): Analysi
 }
 
 describe('session opportunistic scheduling', () => {
+  it('starts first-page detection before indexing and discards its result after disposal', async () => {
+    const started = deferred();
+    const release = deferred();
+    const receipt = vi.fn();
+    const session = await fixture(100, {
+      deferProfileDetection: true, backgroundIndexing: true, onDatasetDetection: receipt,
+    });
+    const starts: string[] = [];
+    const inspectRows = JsonlFileEngine.prototype.inspectBackgroundRows;
+    vi.spyOn(JsonlFileEngine.prototype, 'inspectBackgroundRows').mockImplementation(async function (this: JsonlFileEngine, request) {
+      starts.push('sampling');
+      const result = await inspectRows.call(this, request);
+      started.resolve();
+      await release.promise;
+      return result;
+    });
+    vi.spyOn(JsonlFileEngine.prototype, 'startBackgroundIndexing').mockImplementation(() => {
+      starts.push('indexing');
+      return { cancel: () => undefined, done: Promise.resolve() };
+    });
+    const notify = vi.fn();
+    session.onProgress(notify);
+    try {
+      await session.getRows({ limit: 1 }, new AbortController().signal);
+      expect(starts).toEqual([]);
+      await started.promise;
+      expect(starts).toEqual(['sampling', 'indexing']);
+      await session.dispose();
+    } finally {
+      release.resolve();
+    }
+    await new Promise<void>((resolve) => setImmediate(resolve));
+
+    expect(receipt).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: 'cancelled' }));
+    expect(starts).toEqual(['sampling', 'indexing']);
+    expect(notify).not.toHaveBeenCalled();
+    expect(session.getSummary().datasetProvenance).toMatchObject({ status: 'pending' });
+  });
+
   it('runs a deferred head once while indexing is incomplete, then retains tail and stratified sampling', async () => {
     const session = await fixture(100, { deferProfileDetection: true });
     const probes = vi.spyOn(JsonlFileEngine.prototype, 'inspectBackgroundRows');
