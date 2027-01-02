@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Isolate Insights request sequencing from the reader's view composition.
 - Isolate deferred profile detection from document session coordination.
 - Isolate physical-ordinal offset pagination in the read engine.
 - Isolate query logging from document request handling.

@@ -822,6 +822,9 @@ maintenance, and rollback trade-offs in docs/decisions/.
 - Insights results commit only against the current AnalysisIntent v1, including
   normalized query conditions, scope, monotonic intent revision, source identity,
   and the selected profile revision. Display columns remain independent.
+- The mounted reader's Insights request hook owns intent issuance, automatic
+  retry suppression, and cancellation on intent retirement or tab exit. Keep
+  automatic issuance after protocol subscription and the preceding read effects.
 - Insights first paint is independent of dataset row projection hydration: render
   the aggregate toolbar and its loading/empty/error state as soon as the current
   query is readable; dataset-specific cards may hydrate or fail in a separate

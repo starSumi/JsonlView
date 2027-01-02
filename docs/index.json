@@ -902,8 +902,8 @@
       "revisit": "when adapter revision or analysis source watermark contracts change",
       "rollback": "revert shared analysis protocol and host and webview together",
       "summary": "ADR-046: Insights Analysis Intent and Scope",
-      "bytes": 7906,
-      "sha256": "504785fc4995882deadb864fe77f07e823052f1327c8b1e562d097b7c78aed2a"
+      "bytes": 7945,
+      "sha256": "b8c7aabce3f6041757628cd3a79cc48c3fc02dc17efe75ede1cd1c6f08023ded"
     },
     {
       "id": "047-execution-identity-and-request-correlation",

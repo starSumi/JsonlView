@@ -5,12 +5,7 @@ import type { StudioInspectorPresentation, StudioReaderToolsPresentation } from 
 import { StudioReaderToolsSurface } from '@features/studio-reader/StudioReaderToolsSurface';
 import { currentQueryWorkbenchOwner, useQueryWorkbenchDraft, useReaderOperations } from '@features/app-shell';
 import { queryDraftOwnerProps, type QueryDraftOwner, type RecordQueryControlsProps } from '@features/record-query';
-import type {
-  InsightDimension,
-  InsightScope,
-  RecordRef,
-  TemporaryPreviewStatus,
-} from '@shared/types';
+import type { RecordRef, TemporaryPreviewStatus } from '@shared/types';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH } from '@shared/types';
 import { createProtocolEnvelope } from '@shared/transport';
 import { copyText, DETAIL_DRAWER_ID, type NavigatorBridgeState, useDetailHydration } from '@widgets/detail-drawer';
@@ -19,7 +14,6 @@ import { deferIdle } from './shared/utils/idle';
 import { initialSessionNavigation } from './features/app-shell/session-navigation-bootstrap';
 import { createReaderPageSupplement } from '@features/app-shell/reader-page-supplement';
 import { persistStudioWorkspaceTabs } from './features/app-shell/studio-workspace-state';
-import { shouldIssueInsightRequest } from './insight-request';
 import {
   workspaceDatasetProjectionAvailable,
   workspaceDatasetSummary,
@@ -35,8 +29,6 @@ import {
 import {
   canRequestSortedPage,
   rowTypeSources,
-  compileQueryCondition,
-  validateQueryDraft,
   SCHEMA_PAGE_SIZE,
   selectedRecordColumns,
   TopQueryStudio,
@@ -93,6 +85,7 @@ import { useLineageNavigation, type LineageNavigation } from '@features/record-l
 import { useWorkspaceProtocol } from '@features/app-shell/use-workspace-protocol';
 import { useDocumentNavigation } from '@features/app-shell/use-document-navigation';
 import { useDetailSelection } from '@features/app-shell/use-detail-selection';
+import { useInsightRequests } from '@features/app-shell/use-insight-requests';
 
 export interface AttachedQueryPresentation {
   readonly canvas: HTMLElement;
@@ -183,7 +176,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   const studioFocusGenerationRef = useRef<string | undefined>(undefined);
   const studioRestoreFocusRef = useRef(true);
   const priorStudioOpenRef = useRef(false);
-  const analysisIntentRevisionRef = useRef(state.analysisIntentRevision);
   const persistedStateRef = useRef<PersistedWorkspaceState>(toPersistedState(state));
   const clientRef = useRef(new VsCodeMessageClient(vscode, runtime.session));
   const datasetTableLensRef = useRef(false);
@@ -335,7 +327,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
   }, [navigatorBridgeState, vscode]);
   useEffect(() => {
     stateRef.current = state;
-    analysisIntentRevisionRef.current = Math.max(analysisIntentRevisionRef.current, state.analysisIntentRevision);
     persistedStateRef.current = toPersistedState(state);
     // State persistence is non-critical for first paint. Coalesce bursts of
     // indexing/progress updates and flush the latest snapshot during idle time.
@@ -451,54 +442,6 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     dispatch({ type: 'REQUEST_SENT', request });
   }, [finishCancelled]);
 
-
-  const requestInsights = useCallback((options?: {
-    dimension?: InsightDimension;
-    scope?: InsightScope;
-    minimumRevision?: number;
-    automatic?: boolean;
-  }): void => {
-    if (!canReadSnapshot(invalidationRef.current)) return;
-    const client = clientRef.current;
-    if (client.hasPending('profile')) return;
-    const workspace = stateRef.current;
-    const summary = workspace.summary;
-    if (summary?.profileVersion === undefined) return;
-    const dimension = options?.dimension ?? workspace.insightDimension;
-    const scope = options?.scope ?? workspace.insightScope;
-    if (scope === 'current-view' && !validateQueryDraft(queryController.query, queryController.queryMode).ok) return;
-    const predicate = scope === 'current-view' ? compileQueryCondition({
-      query: queryController.query,
-      queryMode: queryController.queryMode,
-      filters: queryController.filters,
-      ...(queryController.rowTypes === undefined ? {} : { rowTypes: queryController.rowTypes }),
-      filterColumns: workspace.columns.length > 0 ? workspace.columns : fallbackColumns(workspace.rows),
-    }) : undefined;
-    const intentRevision = Math.max(analysisIntentRevisionRef.current, workspace.analysisIntentRevision,
-      options?.minimumRevision ?? 0) + 1;
-    const intent = {
-      version: 1 as const,
-      intentRevision,
-      dimension,
-      scope,
-      document: {
-        documentId: summary.snapshot.documentId,
-        generation: summary.snapshot.generation,
-        ...(summary.snapshot.epoch === undefined ? {} : { sourceEpoch: summary.snapshot.epoch }),
-      },
-      profile: { id: summary.profileId, version: summary.profileVersion },
-      ...(predicate === undefined ? {} : { predicate }),
-    };
-    if (!shouldIssueInsightRequest(intent, workspace.failedAnalysisIntent, options?.automatic === true)) return;
-    finishCancelled('insights', client.cancel('insights'));
-    analysisIntentRevisionRef.current = intentRevision;
-    setInsightsRequestError(undefined);
-    dispatch({ type: 'SET_ANALYSIS_INTENT', intent });
-    const request = client.send('GET_INSIGHTS', {
-      intent,
-    });
-    dispatch({ type: 'REQUEST_SENT', request });
-  }, [finishCancelled, queryController]);
 
   const { requestDetail, closeDetail, detailRails } = useDetailSelection({
     state,
@@ -653,28 +596,17 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
     if (options !== undefined) requestRows(options, { preserveOnRebuild: true });
   }, [datasetTable.enabled, readerActive, requestRows, queuedReveal, revealController.pending, pageSupplement, queryController, rowsProjectionFailed, state]);
 
-  useEffect(() => {
-    if (!readerActive) return;
-    if (state.pending.insights && state.analysisIntent === undefined) {
-      finishCancelled('insights', clientRef.current.cancel('insights'));
-      return;
-    }
-    if (
-      canReadSnapshot(state.invalidationReason)
-      && state.activeTab === 'insights'
-      && state.summary
-      && !state.insights
-      && !state.pending.insights
-      && !state.pending.profile
-    ) {
-      requestInsights({ automatic: true, minimumRevision: state.analysisIntentRevision });
-    }
-    if (state.activeTab !== 'insights' && state.pending.insights) {
-      finishCancelled('insights', clientRef.current.cancel('insights'));
-    }
-  }, [readerActive, finishCancelled, requestInsights, state.activeTab, state.analysisIntent, state.invalidationReason,
-    state.analysisIntentRevision, state.insights, state.pending.insights, state.pending.profile,
-    state.summary]);
+  const insightRequests = useInsightRequests({
+    active: readerActive,
+    client: clientRef.current,
+    query: queryController,
+    state,
+    stateRef,
+    invalidation: invalidationRef,
+    dispatch,
+    setRequestError: setInsightsRequestError,
+    finishCancelled,
+  });
 
   useDetailEscape(stateRef, closeDetail, detailActive && studioWorkspace.documentVisible
     && studioInspector === undefined && attachedSession === undefined);
@@ -1118,15 +1050,9 @@ export function App({ studio, readerRuntime, readerActive: readerDataEnabled = t
         onRetryRows={retryRows}
         onRetryPage={showRowsProjectionFailure && canReadSnapshot(state.invalidationReason)
           ? pageSupplement.retryForCurrentFailure(retryRows) : undefined}
-        onInsightDimensionChange={(dimension) => {
-          dispatch({ type: 'SET_INSIGHT_DIMENSION', dimension });
-          requestInsights({ dimension, minimumRevision: state.analysisIntentRevision + 1 });
-        }}
-        onInsightScopeChange={(scope) => {
-          dispatch({ type: 'SET_INSIGHT_SCOPE', scope });
-          requestInsights({ scope, minimumRevision: state.analysisIntentRevision + 1 });
-        }}
-        onInsightRefresh={() => requestInsights()}
+        onInsightDimensionChange={insightRequests.changeDimension}
+        onInsightScopeChange={insightRequests.changeScope}
+        onInsightRefresh={insightRequests.refresh}
         onPreviousPage={previousPage}
         onNextPage={nextPage}
         onJumpToPage={jumpToPage}
