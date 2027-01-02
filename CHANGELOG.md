@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Isolate Sessions catalog Load More coordination from the Navigator service.
 - Share the v1 query execution port across the extension and standalone MCP server.
 - Isolate physical-cursor row paging in the read engine.
 - Share query predicate and field path validation across Webview and MCP.
