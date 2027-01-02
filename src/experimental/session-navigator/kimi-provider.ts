@@ -17,6 +17,8 @@ interface WireEntry { kind: 'wire'; sessionKey: string; agentId: string; relativ
 type SessionEntry = WireEntry | KimiServerJournalEntry;
 interface Inventory { entries: SessionEntry[]; fingerprint: string; partial: boolean }
 interface Discovery { entries: number; partial: boolean; budget: MetadataBudget }
+interface ProbeFlight { readonly signal: AbortSignal; readonly result: Promise<Inventory> }
+interface ProbedInventory { readonly signal: AbortSignal; readonly inventory: Inventory }
 
 /** Authorized homes read state metadata; explicit server roots sample journal metadata only. */
 export class KimiSessionNavigatorProvider implements SessionNavigatorProvider {
@@ -24,8 +26,8 @@ export class KimiSessionNavigatorProvider implements SessionNavigatorProvider {
   public readonly sourceId: string;
   public readonly rootUri: string;
   private readonly rootPath: string;
-  #probedInventory: Inventory | undefined;
-  #probeFlight: Promise<Inventory> | undefined;
+  #probedInventory: ProbedInventory | undefined;
+  #probeFlight: ProbeFlight | undefined;
 
   public constructor(setting: AuthorizedSourceSetting) {
     const root = new URL(setting.rootUri);
@@ -36,13 +38,25 @@ export class KimiSessionNavigatorProvider implements SessionNavigatorProvider {
   }
 
   public async probe(signal: AbortSignal): Promise<string> {
-    const flight = this.#probeFlight ?? this.inventory(new MetadataBudget(DEFAULT_SESSION_NAVIGATOR_BUDGET, signal));
-    this.#probeFlight = flight;
-    let inventory: Inventory;
-    try { inventory = await flight; }
-    finally { if (this.#probeFlight === flight) this.#probeFlight = undefined; }
-    this.#probedInventory = inventory;
-    return inventory.fingerprint;
+    const budget = new MetadataBudget(DEFAULT_SESSION_NAVIGATOR_BUDGET, signal);
+    budget.check();
+    let flight = this.#probeFlight;
+    if (flight === undefined || flight.signal.aborted) {
+      const result = this.inventory(budget).then(inventory => {
+        budget.check();
+        this.#probedInventory = { signal, inventory };
+        return inventory;
+      });
+      flight = { signal, result };
+      this.#probeFlight = flight;
+    }
+    try {
+      const inventory = await flight.result;
+      budget.check();
+      return inventory.fingerprint;
+    } finally {
+      if (this.#probeFlight === flight) this.#probeFlight = undefined;
+    }
   }
 
   public async scan(signal: AbortSignal, budget: SessionNavigatorBudget, expectedFingerprint?: string): Promise<SessionNavigatorScanResult> {
@@ -56,8 +70,10 @@ export class KimiSessionNavigatorProvider implements SessionNavigatorProvider {
   public async scanPage(signal: AbortSignal, limits: SessionNavigatorBudget, cursor?: string, expectedFingerprint?: string): Promise<SessionNavigatorScanResult> {
     const started = Date.now();
     const budget = new MetadataBudget(limits, signal);
-    const probedInventory = cursor === undefined && (expectedFingerprint === undefined || this.#probedInventory?.fingerprint === expectedFingerprint)
-      ? this.#probedInventory : undefined;
+    const cached = this.#probedInventory;
+    const probedInventory = cursor === undefined && cached !== undefined && !cached.signal.aborted
+      && (expectedFingerprint === undefined || cached.inventory.fingerprint === expectedFingerprint)
+      ? cached.inventory : undefined;
     if (cursor === undefined) this.#probedInventory = undefined;
     const inventory = probedInventory ?? await this.inventory(budget);
     const offset = decodeCursor(cursor, inventory.fingerprint);

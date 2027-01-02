@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Isolate Sessions catalog Load More coordination from the Navigator service.
+- Isolate Sessions background source probing. A cancelled Kimi probe can no
+  longer supply an outdated inventory to the next refresh.
 - Share the v1 query execution port across the extension and standalone MCP server.
 - Share ordinal sort aliases and field sort-window checks across query boundaries.
 - Isolate physical-cursor row paging in the read engine.

@@ -170,6 +170,15 @@ successful check and permit a later retry; they do not certify unchanged data.
 Catalog refresh status, changed inventories and initial scans emit
 `catalog-refresh`. The Host revalidates the actual attached document rather
 than treating metadata invalidation as source revocation.
+
+`CatalogSourceProbe` owns the shared background probe, last successful check
+times and one-use fingerprints that match the current catalog baseline.
+The Navigator service retains polling eligibility and refresh dispatch. If a
+change listener synchronously retires the probe, its notification does not
+start a refresh for the retired scope. Retirement clears pending fingerprint
+observations before cancellation listeners run. The most recent successful
+check time and the catalog's update-available status remain available.
+
 Claude probe and scan fingerprint the same complete bounded stat inventory,
 including sidecar size and modification time; probe reads no transcript or
 sidecar body. Entity pages and discovery budgets retain their existing bounds.
