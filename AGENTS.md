@@ -58,6 +58,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   SessionNavigatorService confirms grants and delegates publication to the
   authorization transactions. Initial refresh and Load More share the bounded
   catalog continuation in experimental/session-navigator/catalog-continuation.ts.
+  catalog-page-coordinator.ts owns shared manual page requests, their loading
+  status and commit receipts. Release the request and its loading status before
+  notifying catalog-page listeners. The service retains source authority and
+  invalidation.
   Recheck source authority and the exact catalog cursor before appending. A
   changed fingerprint retires the exact cursor and marks an update available in
   the same guarded catalog write, retaining committed rows. A

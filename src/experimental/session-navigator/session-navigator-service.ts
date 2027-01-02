@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import * as vscode from 'vscode';
 import { CatalogStore } from './catalog-store';
 import { loadCatalogContinuation } from './catalog-continuation';
+import { CatalogPageCoordinator, type CatalogSourceStatus } from './catalog-page-coordinator';
 import { CatalogRefreshCoordinator, type SourceRefreshOutcome } from './catalog-refresh-coordinator';
 import { catalogSourceKind, CollectionsError, type CatalogEntity, type CatalogSourceInput, type CollectionReferenceIdentity, type SessionCatalogPort } from '@application/index';
 import { CollectionsMetadataService } from './collections-metadata-service';
@@ -20,7 +21,7 @@ import { getSessionCatalogStrategy } from './session-catalog-strategy';
 import { isContainedFile, isRegularFile } from './session-location';
 import { rejectSourceAccess, SourcePreviewService, validateLocalSourceUri } from './source-intake';
 import { type SessionPreview, SessionPreviews } from './session-previews';
-import { DEFAULT_SESSION_NAVIGATOR_BUDGET, type AuthorizedSourceSetting, type CatalogPageCommit, type CatalogPageLoadResult, type OnCatalogPageCommitted, type NavigatorEntity, type NavigatorSourceSummary, type SessionNavigatorProvider, type SessionNavigatorSortKey } from './types';
+import { DEFAULT_SESSION_NAVIGATOR_BUDGET, type AuthorizedSourceSetting, type CatalogPageLoadResult, type OnCatalogPageCommitted, type NavigatorEntity, type NavigatorSourceSummary, type SessionNavigatorProvider, type SessionNavigatorSortKey } from './types';
 import type { NavigatorBridgeResultV1 } from '@shared/protocol/navigator-bridge';
 import { createIntakeStatusReply, hasJsonlExtension, type IntakeStatusReply, type SourceDropMessage } from '@shared/contracts/intake';
 import { checkStudioImportText } from '@shared/contracts/studio-import-text';
@@ -99,7 +100,6 @@ export interface NavigatorBridgeTarget {
 
 interface EntitySelection { readonly entity: NavigatorEntity }
 
-interface SourceStatus { phase: 'loading' | 'error'; detail?: string; readonly owner?: object }
 interface ObservedFingerprint { readonly baseline: string; readonly fingerprint: string }
 type SessionCatalogOpener = (path: string) => Promise<SessionCatalogPort>;
 const defaultCatalogOpener: SessionCatalogOpener = (path) => CatalogStore.open(path);
@@ -111,8 +111,14 @@ export class SessionNavigatorService implements vscode.Disposable {
   readonly #sessionReveal: SessionRevealService;
   readonly #changed = new vscode.EventEmitter<StudioSessionsChange | void>();
   readonly #providers = new Map<string, SessionNavigatorProvider>();
-  readonly #sourceStatus = new Map<string, SourceStatus>();
+  readonly #sourceStatus = new Map<string, CatalogSourceStatus>();
   readonly #sourceControllers = new SourceControllerRegistry();
+  readonly #catalogPages = new CatalogPageCoordinator({
+    sourceControllers: this.#sourceControllers,
+    sourceStatus: this.#sourceStatus,
+    isDisposed: () => this.#disposed,
+    onChange: reason => this.#changed.fire({ reason }),
+  });
   readonly #intake: SourcePreviewService;
   readonly #collections: CollectionsMetadataService;
   readonly #previewRegistration: vscode.Disposable;
@@ -131,8 +137,6 @@ export class SessionNavigatorService implements vscode.Disposable {
   readonly #pollingSources = new Set<string>();
   readonly #lastSourceChecks = new Map<string, string>();
   readonly #observedFingerprints = new Map<string, ObservedFingerprint>();
-  readonly #pageFlights = new Map<string, Promise<CatalogPageLoadResult>>();
-  readonly #pageControllers = new Map<string, AbortController>();
   readonly #sourceEpochs = new Map<string, number>();
   /**
    * A Claude directory can be visible before its first metadata records are
@@ -893,64 +897,17 @@ export class SessionNavigatorService implements vscode.Disposable {
     const sourceId = source.sourceId;
     const state = store.getSourcePageState(sourceId);
     if (state?.generation !== source.generation || state.nextCursor !== cursor || state.fingerprint === undefined) return { kind: 'stale' };
-    const fingerprint = state.fingerprint;
     const setting = this.settings().find((candidate) => sourceIdFor(candidate) === sourceId);
     if (setting === undefined) return { kind: 'unavailable' };
-    const key = pageFlightKey(sourceId, state.generation, cursor);
-    const existing = this.#pageFlights.get(key);
-    if (existing !== undefined) return existing;
-    const epoch = this.sourceEpoch(sourceId);
-    const owner = {};
-    const controller = new AbortController();
-    this.#pageControllers.set(key, controller);
-    this.#sourceControllers.add(sourceId, controller);
-    const flight = Promise.resolve().then(() => this.runLoadMorePage(store, setting, sourceId, state.generation, fingerprint, cursor, epoch, controller, owner))
-      .finally(() => {
-        if (this.#pageControllers.get(key) === controller) this.#pageControllers.delete(key);
-        this.#sourceControllers.delete(sourceId, controller);
-        if (this.#pageFlights.get(key) === flight) this.#pageFlights.delete(key);
-        const status = this.#sourceStatus.get(sourceId);
-        if (status?.owner === owner && status.phase === 'loading') this.#sourceStatus.delete(sourceId);
-      }).then(result => {
-        // Reentrant observers can start another page only after this flight relinquishes its owners.
-        if (result.kind === 'committed' && !this.#disposed) this.#changed.fire({ reason: 'catalog-page' });
-        return result;
-      });
-    this.#pageFlights.set(key, flight);
-    return flight;
-  }
-
-  private async runLoadMorePage(store: SessionCatalogPort, setting: AuthorizedSourceSetting, sourceId: string, generation: string, fingerprint: string, cursor: string, epoch: number, controller: AbortController, owner: object): Promise<CatalogPageLoadResult> {
-    const isSourceCurrent = () => this.isPageSourceCurrent(sourceId, epoch);
-    const result = await loadCatalogContinuation(store, {
-      sourceId, generation, fingerprint, cursor, signal: controller.signal, isSourceCurrent,
-    }, () => {
-      this.#sourceStatus.set(sourceId, { phase: 'loading', owner });
-      return this.providerFor(setting);
-    });
-    if (result.kind === 'source-changed') {
-      if (this.#sourceStatus.get(sourceId)?.owner === owner) this.#sourceStatus.delete(sourceId);
-      this.#changed.fire({ reason: 'catalog-refresh' });
-    } else if (result.kind === 'failed') {
-      if (this.#sourceStatus.get(sourceId)?.owner === owner) {
-        const error = result.error;
-        this.#sourceStatus.set(sourceId, { phase: 'error', detail: error instanceof Error ? error.message : String(error), owner });
-      }
-    }
-    if (result.kind !== 'committed') return { kind: result.kind };
-    const committed = result.snapshot;
-    const receipt: CatalogPageCommit = {
-      flightOwner: owner, sourceId, sourceEpoch: epoch, fromGeneration: generation, toGeneration: committed.sourceGeneration,
-      expectedCursor: cursor, nextCursor: committed.nextCursor ?? null, fingerprint,
-      isCurrent: () => {
-        if (controller.signal.aborted || !isSourceCurrent()) return false;
-        const current = store.getSourcePageState(sourceId);
-        return current?.generation === committed.sourceGeneration && current.fingerprint === fingerprint
-          && (current.nextCursor ?? null) === (committed.nextCursor ?? null)
-          && store.listSources().some(candidate => candidate.sourceId === sourceId && !candidate.updateAvailable);
-      },
-    };
-    return { kind: 'committed', receipt };
+    const sourceEpoch = this.sourceEpoch(sourceId);
+    return this.#catalogPages.load(store, {
+      sourceId,
+      generation: state.generation,
+      cursor,
+      fingerprint: state.fingerprint,
+      sourceEpoch,
+      isSourceCurrent: () => this.isPageSourceCurrent(sourceId, sourceEpoch),
+    }, () => this.providerFor(setting));
   }
 
   private sourceEpoch(sourceId: string): number {
@@ -1541,10 +1498,6 @@ function sameLocalPath(left: string, right: string): boolean {
   const a = resolve(left);
   const b = resolve(right);
   return process.platform === 'win32' ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
-function pageFlightKey(sourceId: string, generation: string, cursor: string): string {
-  return sourceId + '\u0000' + generation + '\u0000' + cursor;
 }
 
 async function forEachBounded<T>(values: readonly T[], concurrency: number, action: (value: T) => Promise<void>): Promise<void> {

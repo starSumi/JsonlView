@@ -97,6 +97,8 @@ import { createSessionNavigator } from '../../src/extension/extension';
 import { RevealIntentRegistry } from '../../src/experimental/session-navigator/reveal-intents';
 import { validatePastedJsonl } from '../../src/experimental/session-navigator/source-intake';
 import { CatalogStore } from '../../src/experimental/session-navigator/catalog-store';
+import { CatalogPageCoordinator, type CatalogSourceStatus } from '../../src/experimental/session-navigator/catalog-page-coordinator';
+import { SourceControllerRegistry } from '../../src/experimental/session-navigator/source-controller-registry';
 import { CollectionsStore } from '../../src/infrastructure/navigator/collections-store';
 import { COLLECTIONS_PENDING_PREFIX } from '../../src/experimental/session-navigator/collections-recovery';
 import { createRevealProtocolFixture } from '../fixtures/reveal-protocol';
@@ -3123,6 +3125,45 @@ describe('Session Navigator host lifecycle', () => {
       store.markUpdateAvailable(entity.sourceId, true);
       expect(a.receipt.isCurrent(), 'a live mismatch can invalidate a receipt without changing its stored fingerprint').toBe(false);
     } finally { registration.dispose(); }
+  });
+
+  it('releases the manual page registration before notifying a listener that starts the next page', async () => {
+    host.scan.mockResolvedValueOnce({ ...snapshot, nextCursor: 'page-2' });
+    const { entity } = await loadedEntity();
+    const sourceId = entity.sourceId;
+    const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
+    const sourceControllers = new SourceControllerRegistry();
+    const sourceStatus = new Map<string, CatalogSourceStatus>();
+    const scanPage = vi.fn(async () => ({ ...snapshot, snapshot: { ...snapshot.snapshot, entities: [], locations: [] } }))
+      .mockResolvedValueOnce({ ...snapshot, nextCursor: 'page-3', snapshot: { ...snapshot.snapshot, entities: [], locations: [] } });
+    const provider = {
+      provider: 'codex' as const,
+      sourceId,
+      rootUri: 'file:///synthetic',
+      scan: scanPage,
+      scanPage,
+      probe: async () => 'stable',
+      readSnapshot: async () => snapshot.snapshot,
+    };
+    let next: ReturnType<CatalogPageCoordinator['load']> | undefined;
+    const onChange = vi.fn((reason: string) => {
+      expect(reason).toBe('catalog-page');
+      expect(sourceControllers.sourceIds()).toEqual([]);
+      expect(sourceStatus.has(sourceId)).toBe(false);
+      if (next === undefined) next = loadPage();
+    });
+    const coordinator = new CatalogPageCoordinator({ sourceControllers, sourceStatus, isDisposed: () => false, onChange });
+    function loadPage() {
+      const state = store.getSourcePageState(sourceId)!;
+      return coordinator.load(store, {
+        sourceId, sourceEpoch: 0, generation: state.generation, fingerprint: state.fingerprint!, cursor: state.nextCursor!,
+        isSourceCurrent: () => true,
+      }, () => provider);
+    }
+
+    expect(await loadPage()).toMatchObject({ kind: 'committed', receipt: { expectedCursor: 'page-2', nextCursor: 'page-3' } });
+    expect(await next).toMatchObject({ kind: 'committed', receipt: { expectedCursor: 'page-3', nextCursor: null } });
+    expect(onChange).toHaveBeenCalledTimes(2);
   });
 
   it('keeps a newer refresh status when an aborted old page completes late', async () => {
