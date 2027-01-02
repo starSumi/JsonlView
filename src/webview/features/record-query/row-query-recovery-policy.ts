@@ -376,7 +376,7 @@ export function planEmptyRestore(input: {
   }
   // An incomplete physical scan is not evidence that the requested window is empty.
   if (input.scanTruncated && requested?.sort !== undefined
-    && (requested.sort.columnId === '__ordinal' || requested.sort.columnId === '$ordinal')
+    && isPhysicalOrdinalSort(requested.sort)
     && requested.sortOffset === undefined) return { kind: 'stop' };
   // Partial index progress is not a source-size or matched-count authority.
   if (!input.indexingComplete && input.totalRecords === undefined) {

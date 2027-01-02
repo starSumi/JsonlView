@@ -1,4 +1,5 @@
 import type { AgentRowProjection, ColumnSpec, PathToken, RowSort } from '@shared/types';
+import { isOrdinalColumnId } from '@shared/record-page-limits';
 import { JsonlEngineError } from './errors';
 import { jsonKindOf, resolveFieldPath } from './predicate';
 
@@ -21,7 +22,7 @@ export function normalizeRowSort(value: RowSort | undefined): RowSort | undefine
 }
 
 export function isOrdinalSort(sort: RowSort): boolean {
-  return sort.columnId === '__ordinal' || sort.columnId === '$ordinal';
+  return isOrdinalColumnId(sort.columnId);
 }
 
 export function sortValueForColumn(
@@ -29,7 +30,7 @@ export function sortValueForColumn(
   column: ColumnSpec,
   profile: AgentRowProjection | undefined,
 ): unknown {
-  if (column.source === 'system' || column.id === '__ordinal' || column.id === '$ordinal') {
+  if (column.source === 'system' || isOrdinalColumnId(column.id)) {
     return hydrated.internal.ordinal;
   }
   if (column.source === 'profile') {

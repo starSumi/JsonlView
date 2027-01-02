@@ -1,12 +1,9 @@
 import type { ColumnSpec, RowFilter, RowSort } from '@shared/types';
+import { isOrdinalColumnId } from '@shared/record-page-limits';
 
 export interface ReconciledProfileQueryState {
   sort?: RowSort;
   filter?: RowFilter;
-}
-
-function isOrdinalColumn(columnId: string): boolean {
-  return columnId === '__ordinal' || columnId === '$ordinal';
 }
 
 function isEncodedRecordColumnId(columnId: string): boolean {
@@ -40,7 +37,7 @@ export function reconcileProfileQueryState(
 
   let nextSort: RowSort | undefined;
   if (sort !== undefined) {
-    if (isOrdinalColumn(sort.columnId)) {
+    if (isOrdinalColumnId(sort.columnId)) {
       nextSort = sort;
     } else {
       const currentColumn = currentById.get(sort.columnId);

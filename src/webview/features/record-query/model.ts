@@ -17,6 +17,7 @@ import type { RowTypeSelection } from './query-selection';
 import { compileQueryCondition } from './query-condition';
 import type { QueryMode } from '@webview/state';
 import { defaultScanBudget, SCAN_LIMITS, type WireRowScanBudget } from '@shared/scan-budget';
+import { isOrdinalColumnId, isWithinFieldSortWindow } from '@shared/record-page-limits';
 
 export const SORT_WINDOW_LIMIT = SCAN_LIMITS.maxSortWindow;
 export const SCHEMA_PAGE_SIZE = 250;
@@ -86,7 +87,7 @@ export function recordColumnCandidates(columns: readonly ColumnSpec[], schema: r
 export function recordColumnOptions(columns: readonly ColumnSpec[], schema: readonly FieldStats[],
   visibility: Readonly<Record<string, boolean>> = {}): ColumnSpec[] {
   return [
-    ...columns.filter((column) => column.id !== '__ordinal' && column.id !== '$ordinal' && column.source !== 'record'),
+    ...columns.filter((column) => !isOrdinalColumnId(column.id) && column.source !== 'record'),
     ...recordColumnCandidates(columns, schema, visibility),
   ];
 }
@@ -166,7 +167,7 @@ export function createFilterScanBudget(now = Date.now()): Required<WireRowScanBu
 }
 
 export function isPhysicalOrdinalSort(sort: RowSort | undefined): boolean {
-  return sort?.columnId === '__ordinal' || sort?.columnId === '$ordinal';
+  return isOrdinalColumnId(sort?.columnId);
 }
 
 export function canRequestSortedPage(
@@ -174,7 +175,7 @@ export function canRequestSortedPage(
   offset: bigint,
   pageSize: number,
 ): boolean {
-  return isPhysicalOrdinalSort(sort) || offset + BigInt(pageSize) <= SORT_WINDOW_LIMIT;
+  return isPhysicalOrdinalSort(sort) || isWithinFieldSortWindow(offset + BigInt(pageSize));
 }
 
 export function buildRecordQueryRequest(options: RecordQueryRequestOptions): RowsRequestPayload {

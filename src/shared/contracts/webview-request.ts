@@ -1,12 +1,12 @@
 import type { ColumnSpec, RecordRef } from './record';
 import { isRowProjectionPlan } from './query';
 import { isFieldPath, isValidQueryPredicate } from './query-ast';
-import { SCAN_LIMITS, validateScanBudget } from '../scan-budget';
+import { validateScanBudget } from '../scan-budget';
 import type { WebviewRequest } from './envelope';
 import { MAX_DIAGNOSTIC_CODE_LENGTH, MAX_DIAGNOSTIC_MESSAGE_LENGTH, isMessageDirection, validateProtocolEnvelope } from './envelope';
 import { MAX_TABLE_COLUMNS } from './record';
 import { MAX_PROTOCOL_REQUEST_ID_LENGTH } from './identity';
-import { RECORD_PAGE_LIMITS } from '../record-page-limits';
+import { isOrdinalColumnId, isWithinFieldSortWindow, RECORD_PAGE_LIMITS } from '../record-page-limits';
 import { isRevealAckPayload } from './reveal';
 import { copyGraphRecordRef } from '@shared/graph-record-ref';
 import { isSourceDropMessage } from './intake';
@@ -120,8 +120,7 @@ export function validateWebviewRequest(
       if (
         value.payload.sort !== undefined
         && (value.payload.anchorOrdinal !== undefined || value.payload.direction !== undefined)
-        && ((value.payload.sort.columnId !== '__ordinal' && value.payload.sort.columnId !== '$ordinal')
-          || value.payload.sortOffset !== undefined)
+        && (!isOrdinalColumnId(value.payload.sort.columnId) || value.payload.sortOffset !== undefined)
       ) {
         return failure('Physical cursors require ordinal order and cannot include a sorted offset.');
       }
@@ -135,10 +134,8 @@ export function validateWebviewRequest(
       if (
         sortOffset !== undefined
         && isRowSort(value.payload.sort)
-        && value.payload.sort.columnId !== '__ordinal'
-        && value.payload.sort.columnId !== '$ordinal'
-        && typeof sortOffset === 'string'
-        && BigInt(sortOffset) + BigInt(Number(limit)) > SCAN_LIMITS.maxSortWindow
+        && !isOrdinalColumnId(value.payload.sort.columnId)
+        && !isWithinFieldSortWindow(BigInt(sortOffset) + BigInt(Number(limit)))
       ) {
         return failure('Sorted row offset plus limit is outside the bounded result window.');
       }

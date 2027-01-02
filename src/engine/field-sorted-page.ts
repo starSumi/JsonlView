@@ -1,4 +1,5 @@
 import { defaultScanBudget, SCAN_LIMITS, type NormalizedScanBudget } from '@shared/scan-budget';
+import { isWithinFieldSortWindow } from '@shared/record-page-limits';
 import {
   MAX_TABLE_COLUMNS,
   type AgentRowProjection,
@@ -60,7 +61,7 @@ export async function scanFieldSortedPage(
   const { index, hydrator, schema, defaultColumnLimit, rowPreviewCharacters,
     matches, assertSnapshot } = dependencies;
   const windowEnd = offset + BigInt(limit);
-  if (windowEnd > SCAN_LIMITS.maxSortWindow) {
+  if (!isWithinFieldSortWindow(windowEnd)) {
     throw new JsonlEngineError(
       'INVALID_ARGUMENT',
       `sortOffset plus limit must not exceed ${String(SCAN_LIMITS.maxSortWindow)}.`,
