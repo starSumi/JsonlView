@@ -64,8 +64,8 @@ export interface RecordPageRequest {
 }
 
 /** Read-only port implemented by the current session adapter. */
-export interface RecordPageReader {
-  getRows(request: RecordPageRequest, signal: AbortSignal): Promise<RowPage>;
+export interface RecordPageReader<Page extends RowPage = RowPage> {
+  getRows(request: RecordPageRequest, signal: AbortSignal): Promise<Page>;
 }
 
 /**
