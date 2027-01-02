@@ -481,6 +481,54 @@ describe('Kimi metadata-only Navigator provider', () => {
     expect(page.snapshot.entities.map((entity) => entity.label)).toEqual(expect.arrayContaining(['After change']));
   });
 
+  it('reads fresh inventory on a first scan after the probe owner is cancelled', async () => {
+    const old = await session('retired-probe', { title: 'Retired inventory' });
+    const owner = new AbortController();
+    await provider.probe(owner.signal);
+    owner.abort();
+    await rm(old, { recursive: true });
+    await session('fresh-scan', { title: 'Fresh inventory' });
+
+    const page = await provider.scan(signal(), defaults);
+
+    expect(page.snapshot.entities.map((entity) => entity.label)).toEqual(['Fresh inventory']);
+  });
+
+  it('starts a new inventory while a cancelled owner is still settling', async () => {
+    await session('replacement-probe', { title: 'Replacement inventory' });
+    const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises');
+    let release!: () => void;
+    const blocked = new Promise<void>(resolve => { release = resolve; });
+    vi.mocked(opendir).mockClear().mockImplementationOnce(async (path, options) => {
+      await blocked;
+      return actual.opendir(path, options);
+    });
+    const owner = new AbortController();
+    const retired = provider.probe(owner.signal);
+    const result = retired.catch((error: unknown) => error);
+    try {
+      await vi.waitFor(() => expect(vi.mocked(opendir)).toHaveBeenCalledOnce());
+      owner.abort();
+      const replacement = provider.probe(signal());
+      try {
+        await vi.waitFor(() => expect(vi.mocked(opendir).mock.calls.length).toBeGreaterThan(1), { timeout: 300 });
+        const fingerprint = await replacement;
+        release();
+        expect(await result).toMatchObject({ message: expect.stringMatching(/cancelled/) });
+        const directoryReads = vi.mocked(opendir).mock.calls.length;
+        const page = await provider.scan(signal(), defaults, fingerprint);
+        expect(page.snapshot.entities.map(entity => entity.label)).toEqual(['Replacement inventory']);
+        expect(vi.mocked(opendir)).toHaveBeenCalledTimes(directoryReads);
+      } finally {
+        release();
+        await replacement.catch(() => {});
+      }
+    } finally {
+      release();
+      await result;
+    }
+  });
+
   it('places recently active Kimi sessions on the first bounded page', async () => {
     const oldActivity = new Date('2020-01-01T00:00:00.000Z');
     await Promise.all(Array.from({ length: 64 }, async (_, index) => {
