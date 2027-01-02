@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { PROBLEM_PAGE_MAX_LIMIT } from '@shared/problem-page-limits';
 import type { RecordRef, SortDirection } from '@shared/types';
 import type { VsCodeMessageClient } from '@webview/protocol-client';
 import type { RowQueryController } from '@webview/features/record-query/row-query-controller';
@@ -28,7 +29,7 @@ export function useDocumentNavigation(options: DocumentNavigationOptions) {
   }): void => {
     if (invalidation.current !== undefined) return;
     const request = client.send('GET_PROBLEMS', {
-      limit: pageSize,
+      limit: Math.min(pageSize, PROBLEM_PAGE_MAX_LIMIT),
       ...(requestOptions?.anchorOrdinal === undefined ? {} : { anchorOrdinal: requestOptions.anchorOrdinal }),
       ...(requestOptions?.direction === undefined ? {} : { direction: requestOptions.direction }),
     });
