@@ -100,6 +100,11 @@ summaries, timelines, and session catalog rows are disposable projections.
   predicate validation. Keep each caller's envelope and size checks local.
   Product consumers import through the corresponding src/shared/contracts
   facades.
+  contracts/query-execution-port.ts owns v1 query admission, target dispatch
+  and settlement. The application facade and standalone MCP bridge use the
+  same port. Forward the deadline to the page reader even when the request
+  omits examined-record and examined-byte limits. Source adapters retain
+  their authorization checks.
   Stdio servers expose a bundled query guide through resources/list and
   resources/read. Guide reads never consult registered source paths or grants;
   advertised tool schemas own the accepted tool arguments.

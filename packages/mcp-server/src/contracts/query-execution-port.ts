@@ -1,7 +1,6 @@
 import {
   createQueryAstV1,
   lowerQueryAstV1,
-  type QueryAstV1,
 } from './query-ast.js';
 import {
   isQueryRequestDtoV1,
@@ -23,9 +22,9 @@ import {
 /** Explicit result targets prevent a raw MCP page from being confused with a projected Webview page. */
 export type QueryExecutionTargetV1 = 'record-page' | 'raw-records';
 
-export interface QueryExecutionSourceV1 {
+export interface QueryExecutionSourceV1<Page extends RowPage = RowPage> {
   readonly identity: QuerySourceIdentityV1;
-  readonly recordPage: RecordPageReader;
+  readonly recordPage: RecordPageReader<Page>;
   /** Host-owned raw adapters may opt in without changing projected page semantics. */
   readonly rawRecords?: RawRecordReaderV1;
 }
@@ -39,9 +38,9 @@ export interface RawRecordExecutionV1 {
   readonly truncation?: QueryTruncationV1;
 }
 
-export type QueryExecutionSourceResolverV1 = (
+export type QueryExecutionSourceResolverV1<Page extends RowPage = RowPage> = (
   identity: QuerySourceIdentityV1,
-) => QueryExecutionSourceV1 | undefined;
+) => QueryExecutionSourceV1<Page> | undefined;
 
 export interface QueryExecutionRequestV1 {
   readonly target: QueryExecutionTargetV1;
@@ -50,10 +49,10 @@ export interface QueryExecutionRequestV1 {
   readonly page: Pick<RecordPageRequest, 'columns' | 'projection'>;
 }
 
-export type QueryExecutionResultV1 =
+export type QueryExecutionResultV1<Page extends RowPage = RowPage> =
   | {
     readonly target: 'record-page';
-    readonly page: RowPage;
+    readonly page: Page;
     readonly settlement: QuerySettlementDtoV1;
   }
   | {
@@ -79,10 +78,10 @@ export class QueryExecutionCancelledError extends Error {
  * versioned AST into the existing RecordPageRequest and delegates all scan,
  * predicate, projection, and lifecycle behavior to the current reader.
  */
-export class QueryExecutionPort {
-  private readonly resolveSource: QueryExecutionSourceResolverV1;
+export class QueryExecutionPort<Page extends RowPage = RowPage> {
+  private readonly resolveSource: QueryExecutionSourceResolverV1<Page>;
 
-  public constructor(resolveSource: QueryExecutionSourceResolverV1) {
+  public constructor(resolveSource: QueryExecutionSourceResolverV1<Page>) {
     this.resolveSource = resolveSource;
   }
 
@@ -90,7 +89,7 @@ export class QueryExecutionPort {
     request: QueryExecutionRequestV1,
     signal: AbortSignal,
     onTiming?: RecordPageTimingObserver,
-  ): Promise<QueryExecutionResultV1> {
+  ): Promise<QueryExecutionResultV1<Page>> {
     if (!isQueryRequestDtoV1(request.dto)) {
       throw new TypeError('Invalid query request DTO v1.');
     }
@@ -129,15 +128,11 @@ export class QueryExecutionPort {
       ...(request.dto.cursor.sortOffset === undefined ? {} : { sortOffset: request.dto.cursor.sortOffset }),
       maxReturnedBytes: request.dto.budget.maxBytes,
       ...(onTiming === undefined ? {} : { onTiming }),
-      ...(request.dto.budget.maxExaminedRecords === undefined && request.dto.budget.maxExaminedBytes === undefined
-        ? {}
-        : {
-          scanBudget: {
-            ...(request.dto.budget.maxExaminedRecords === undefined ? {} : { maxExaminedRecords: request.dto.budget.maxExaminedRecords }),
-            ...(request.dto.budget.maxExaminedBytes === undefined ? {} : { maxExaminedBytes: request.dto.budget.maxExaminedBytes }),
-            deadlineEpochMs: request.dto.budget.deadlineEpochMs,
-          },
-        }),
+      scanBudget: {
+        ...(request.dto.budget.maxExaminedRecords === undefined ? {} : { maxExaminedRecords: request.dto.budget.maxExaminedRecords }),
+        ...(request.dto.budget.maxExaminedBytes === undefined ? {} : { maxExaminedBytes: request.dto.budget.maxExaminedBytes }),
+        deadlineEpochMs: request.dto.budget.deadlineEpochMs,
+      },
       ...(predicate === undefined ? {} : { predicate }),
     };
     assertRecordPageRequest(pageRequest);

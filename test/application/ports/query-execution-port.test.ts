@@ -1,12 +1,15 @@
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, expectTypeOf, it, vi } from 'vitest';
+import * as portableQueryExecution from '../../../packages/mcp-server/src/contracts/query-execution-port.js';
 import {
   createQueryExecutionRequestV1,
   QueryExecutionPort,
   QueryExecutionCancelledError,
   QueryExecutionDeadlineError,
+  type QueryExecutionResultV1,
+  type QueryExecutionSourceResolverV1,
   QueryExecutionSourceError,
   QueryExecutionUnsupportedError,
   type QueryExecutionSourceV1,
@@ -45,6 +48,24 @@ function sourceWith(reader: QueryExecutionSourceV1['recordPage']): QueryExecutio
 }
 
 describe('QueryExecutionPort', () => {
+  it('shares the execution port and error classes with the standalone runtime', () => {
+    expect(QueryExecutionPort).toBe(portableQueryExecution.QueryExecutionPort);
+    expect(createQueryExecutionRequestV1).toBe(portableQueryExecution.createQueryExecutionRequestV1);
+    expect(QueryExecutionCancelledError).toBe(portableQueryExecution.QueryExecutionCancelledError);
+    expect(QueryExecutionDeadlineError).toBe(portableQueryExecution.QueryExecutionDeadlineError);
+    expect(QueryExecutionSourceError).toBe(portableQueryExecution.QueryExecutionSourceError);
+    expect(QueryExecutionUnsupportedError).toBe(portableQueryExecution.QueryExecutionUnsupportedError);
+  });
+
+  it('preserves product row metadata in the application contract', () => {
+    type ResolvedSource = NonNullable<ReturnType<QueryExecutionSourceResolverV1>>;
+    type Executed = Awaited<ReturnType<QueryExecutionPort['execute']>>;
+    expectTypeOf<ResolvedSource>().toEqualTypeOf<QueryExecutionSourceV1>();
+    expectTypeOf<QueryExecutionSourceV1['recordPage']['getRows']>().returns.toEqualTypeOf<Promise<RowPage>>();
+    expectTypeOf<Executed>().toEqualTypeOf<QueryExecutionResultV1>();
+    expectTypeOf<Extract<Executed, { target: 'record-page' }>['page']>().toEqualTypeOf<RowPage>();
+  });
+
   it('lowers the versioned AST through the existing record-page reader', async () => {
     const getRows = vi.fn().mockResolvedValue(page);
     const port = new QueryExecutionPort(() => sourceWith({ getRows }));
