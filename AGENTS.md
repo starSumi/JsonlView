@@ -45,8 +45,12 @@ summaries, timelines, and session catalog rows are disposable projections.
   experimental/session-navigator/source-authorization-transactions.ts owns
   source authorization and removal publication, compensation, and metadata-only
   admission. Its mutation methods queue the complete operation in call order,
-  including any compensation. SessionNavigatorService retains discovery and
-  refresh orchestration. studio-source-grants.ts issues pending Studio source
+  including any compensation. SessionNavigatorService retains discovery, scan
+  admission and catalog writes. catalog-refresh-coordinator.ts owns the shared
+  refresh promise, queued scope and scan pass cancellation. Publish the flight
+  and first pass's cancellation before invoking synchronous invalidation or
+  refresh listeners.
+  studio-source-grants.ts issues pending Studio source
   grants and linked intake intents with shared expiry and capacity rules.
   SessionNavigatorService confirms grants and delegates publication to the
   authorization transactions. Initial refresh and Load More share the bounded
