@@ -2,8 +2,8 @@ import { mkdtemp, readFile, writeFile, readdir, link, lstat, copyFile, unlink, r
 import { tmpdir } from 'node:os';
 import { join, dirname, basename, resolve } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
-import type { DocumentSummary, RecordRef } from '../../../src/shared/types';
-import { captureRawExportIntent } from '../../../src/extension/raw-export/intent';
+import type { DocumentSummary, Predicate, RecordRef } from '../../../src/shared/types';
+import { captureRawExportIntent, isRawExportIntent } from '../../../src/extension/raw-export/intent';
 import { createScopedRawSpool } from '../../../src/extension/raw-export/scoped-spool';
 import { RawExportOperations } from '../../../src/extension/raw-export/operations';
 import { exportScopedRawJsonl } from '../../../src/extension/raw-export/scoped-jsonl';
@@ -84,6 +84,24 @@ describe('scoped raw export', () => {
     const spoolPath = join(f.root, 'spool');
     await createScopedRawSpool({ ...f, spoolPath, intent, matches: (value) => (value as { n: number }).n >= 1198 });
     expect(await readFile(spoolPath, 'utf8')).toBe('{"n":1198}\n{"n":1199}\n');
+  });
+
+  it('caps the encoded matching predicate and allows recovery at the limit', async () => {
+    const f = await fixture('1\n');
+    const buildPredicate = (length: number): Predicate => ({
+      op: 'and',
+      args: [
+        { op: 'text_search', value: 'x'.repeat(16 * 1024), caseSensitive: true },
+        { op: 'text_search', value: 'x'.repeat(length), caseSensitive: true },
+      ],
+    });
+    const remaining = 32768 - JSON.stringify(buildPredicate(0)).length;
+    const predicate = buildPredicate(remaining);
+    const intent = captureRawExportIntent(f.summary, { kind: 'matching', predicate });
+    expect(isRawExportIntent(intent)).toBe(true);
+
+    const oversized = { kind: 'matching' as const, predicate: buildPredicate(remaining + 1) };
+    expect(() => captureRawExportIntent(f.summary, oversized)).toThrow('Invalid export predicate.');
   });
 
   it('matches GET_ROWS predicate semantics through the captured real profile, with physical order and raw bytes', async () => {
