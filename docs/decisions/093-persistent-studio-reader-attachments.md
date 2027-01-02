@@ -175,7 +175,9 @@ than treating metadata invalidation as source revocation.
 times and one-use fingerprints that match the current catalog baseline.
 The Navigator service retains polling eligibility and refresh dispatch. If a
 change listener synchronously retires the probe, its notification does not
-start a refresh for the retired scope.
+start a refresh for the retired scope. Retirement clears pending fingerprint
+observations before cancellation listeners run. The most recent successful
+check time and the catalog's update-available status remain available.
 
 Claude probe and scan fingerprint the same complete bounded stat inventory,
 including sidecar size and modification time; probe reads no transcript or

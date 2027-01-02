@@ -69,6 +69,8 @@ export class CatalogSourceProbe {
   }
 
   abort(): void {
+    // Abort listeners can synchronously request a refresh or start a new probe.
+    this.#observed.clear();
     this.#flight?.controller.abort();
   }
 

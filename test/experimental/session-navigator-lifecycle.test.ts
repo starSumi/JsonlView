@@ -77,7 +77,7 @@ vi.mock('../../src/experimental/session-navigator/source-config', async (origina
 });
 vi.mock('../../src/experimental/session-navigator/provider-factory', () => ({ createSessionNavigatorProvider: (setting: AuthorizedSourceSetting) => ({
   provider: setting.provider, sourceId: setting.provider, rootUri: setting.rootUri,
-  scan: (signal: AbortSignal, budget: unknown) => host.scan(signal, budget, setting.provider),
+  scan: (signal: AbortSignal, budget: unknown, expectedFingerprint?: string) => host.scan(signal, budget, setting.provider, expectedFingerprint),
   scanPage: (signal: AbortSignal, budget: unknown, cursor?: string) => host.scanPage(signal, budget, cursor, setting.provider),
   probe: (signal: AbortSignal) => host.probe(signal, setting.provider),
 }) }));
@@ -668,7 +668,7 @@ it.each(['failure', 'cancellation'] as const)('keeps an in-flight probe %s unver
   } finally { registration.dispose(); vi.useRealTimers(); }
 });
 
-it('does not refresh a scope retired during a probe change notification', async () => {
+it('does not refresh a retired probe scope or reuse its fingerprint on manual refresh', async () => {
   const { entity } = await loadedEntity();
   await probeVisibleSources();
   const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
@@ -686,6 +686,22 @@ it('does not refresh a scope retired during a probe change notification', async 
     expect(host.scan).not.toHaveBeenCalled();
     expect(store.getSourcePageState(entity.sourceId)?.generation).toBe(generation);
   } finally { registration.dispose(); }
+
+  let finishReplacement!: (fingerprint: string) => void;
+  const replacement = new Promise<string>(resolve => { finishReplacement = resolve; });
+  host.probe.mockClear().mockResolvedValue('fresh').mockReturnValueOnce(replacement);
+  host.focus?.({ focused: true });
+  const pending = probeVisibleSources();
+  try {
+    await vi.waitFor(() => expect(host.probe).toHaveBeenCalledOnce());
+    await tree.refresh();
+    expect(host.probe).toHaveBeenCalledTimes(2);
+    expect(host.scan).toHaveBeenCalledExactlyOnceWith(expect.any(AbortSignal), expect.any(Object), 'codex', 'fresh');
+  } finally {
+    host.focus?.({ focused: false });
+    finishReplacement('fresh');
+    await pending;
+  }
 });
 
 const snapshot: SessionNavigatorScanResult = {

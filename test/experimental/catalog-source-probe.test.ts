@@ -77,4 +77,28 @@ describe('CatalogSourceProbe', () => {
     expect(sourceProbe.takeObservedFingerprint('source', 'cached')).toBeUndefined();
     expect(port.refresh).toHaveBeenCalledOnce();
   });
+
+  it('drops the retired observation before abort listeners run without dropping its replacement', async () => {
+    const { port, probe, store } = createPort();
+    const sourceProbe = new CatalogSourceProbe(port);
+    let replacement: Promise<void> | undefined;
+    let observationDuringAbort: string | undefined;
+    port.refresh.mockImplementationOnce(async (_scope, signal) => {
+      signal.addEventListener('abort', () => {
+        observationDuringAbort = sourceProbe.takeObservedFingerprint('source', 'cached');
+        replacement = sourceProbe.start();
+      }, { once: true });
+      probe.mockResolvedValueOnce('replacement');
+      sourceProbe.abort();
+    });
+
+    await sourceProbe.start();
+    expect(replacement).toBeDefined();
+    await replacement;
+
+    expect(observationDuringAbort).toBeUndefined();
+    expect(sourceProbe.checkedAt('source')).toEqual(expect.any(String));
+    expect(store.markUpdateAvailable).toHaveBeenCalledTimes(2);
+    expect(sourceProbe.takeObservedFingerprint('source', 'cached')).toBe('replacement');
+  });
 });
