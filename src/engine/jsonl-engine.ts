@@ -14,11 +14,9 @@ import type {
   RecordRef,
   RowPage,
   RowScanBudget,
-  ScanTruncationReason,
   SnapshotIdentity,
 } from '@shared/types';
 import { resolveRowProjectionPlan } from '@shared/row-projection';
-import { MAX_TABLE_COLUMNS } from '@shared/types';
 import { MAX_SOURCE_FILE_BYTES } from '@shared/source-limits';
 import { RECORD_PAGE_LIMITS } from '@shared/record-page-limits';
 import {
@@ -33,15 +31,14 @@ import { assertSourceObservation, observedReadAllowance, observedRowQueryGuard }
 import { ForwardPageReadWindow } from './forward-page-read-window';
 import { createNewlineScanner } from './newline-scanner';
 import { scanOrdinalSortedPage } from './ordinal-sorted-page';
+import { scanPhysicalRowPage } from './physical-row-page';
 import { evaluatePredicate } from './predicate';
 import { RecordHydrator, type HydratedRecord } from './record-hydrator';
 import { scanProblemPage } from './problem-page-scanner';
-import { defaultColumns, projectRow } from './row-projector';
 import { isOrdinalSort, normalizeRowSort } from './row-sort';
-import { isScanDeadlineReached, scanLimitBeforeHydration } from './scan-admission';
 import { ProgressiveSchemaTracker } from './schema';
 import { SerialExecutor, type QueuePriority } from './serial-executor';
-import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace, withTrace } from './query-timing';
+import { QueryTimingAccumulator, createReadWaitObserver, withAsyncTrace } from './query-timing';
 import {
   AdaptiveSegmentIndex,
   type InternalRecordRef,
@@ -461,143 +458,29 @@ export class JsonlFileEngine {
       const anchor = options.anchorOrdinal === undefined
         ? undefined
         : parseNonNegativeBigInt(options.anchorOrdinal, 'anchorOrdinal');
-      const collected: Array<{ hydrated: HydratedRecord; profile?: AgentRowProjection }> = [];
-      let retainedBytes = 0n;
-      let stoppedByBudget = false;
-      let examinedRecords = 0n;
-      let examinedBytes = 0n;
-      let scanCursor: bigint | undefined;
-      let scanTruncatedReason: ScanTruncationReason | undefined;
-      let sawUninspectableRecord = false;
-
-      const ordinalStep = direction === 'forward' ? 1n : -1n;
-      let ordinal: bigint;
-      if (direction === 'forward') {
-        ordinal = anchor === undefined ? 0n : anchor + 1n;
-      } else if (anchor === undefined) {
-        await withAsyncTrace(timing, 'indexWorkMs', () => this.index.finish(guard, onReadWait));
-        ordinal = this.index.indexedRecords - 1n;
-      } else if (await withAsyncTrace(timing, 'indexWorkMs', () => this.index.ensureOrdinal(anchor, guard, onReadWait))) {
-        ordinal = anchor - 1n;
-      } else {
-        ordinal = this.index.indexedRecords - 1n;
-      }
-
-      // Probe for one extra match to distinguish a complete page from one
-      // with more matches or a truncated scan.
-      for (; ordinal >= 0n && collected.length <= limit; ordinal += ordinalStep) {
-        guard();
-        // Check the deadline before touching the index. Probe the next ref
-        // before record/byte limits so an exact budget at EOF stays complete.
-        if (isScanDeadlineReached(scanBudget)) {
-          scanTruncatedReason = 'time_limit';
-          break;
-        }
-        const internal = await withAsyncTrace(timing, 'indexWorkMs', () =>
-          this.index.getRecord(ordinal, guard, onReadWait));
-        if (internal === undefined) break;
-        scanTruncatedReason = scanLimitBeforeHydration(
-          scanBudget,
-          examinedRecords,
-          examinedBytes,
-          internal.contentByteLength,
-        );
-        if (scanTruncatedReason !== undefined) break;
-        if (
-          collected.length > 0
-          && retainedBytes + internal.contentByteLength > returnedByteLimit
-        ) {
-          // Leave this record unconsumed for the next page.
-          stoppedByBudget = true;
-          scanTruncatedReason = 'hydration_limit';
-          break;
-        }
-        const candidate = await this.hydrator.hydrate(internal, guard, false, readWindow, timing, onReadWait);
-        options.onHydrated?.({ value: candidate.value, ref: candidate.ref, parseState: candidate.state });
-        guard();
-        if (options.predicate !== undefined && candidate.value === undefined) {
-          sawUninspectableRecord = true;
-        }
-        const profile = candidate.value === undefined
-          ? undefined
-          : withTrace(timing, 'projectionMs', () => options.enricher?.project(candidate.value, candidate.ref));
-        if (withTrace(timing, 'projectionMs', () =>
-          this.matches(candidate, options.predicate, options.enricher, profile))) {
-          collected.push(profile === undefined ? { hydrated: candidate } : { hydrated: candidate, profile });
-          retainedBytes += candidate.internal.contentByteLength;
-        }
-        examinedRecords += 1n;
-        examinedBytes += internal.contentByteLength;
-        scanCursor = ordinal;
-      }
-
-      const hasExtra = collected.length > limit
-        || stoppedByBudget
-        || scanTruncatedReason !== undefined
-        || sawUninspectableRecord;
-      if (scanTruncatedReason === undefined && sawUninspectableRecord) {
-        scanTruncatedReason = 'uninspectable_record';
-      }
-      let selected = collected.slice(0, limit);
-      if (direction === 'backward') selected = selected.reverse();
-      const columns = materializeRows
-        ? options.columns === undefined
-          ? defaultColumns(options.enricher?.columns, this.options.defaultColumnLimit, this.schema)
-          : options.columns.slice(0, MAX_TABLE_COLUMNS)
-        : [];
-      const rows = materializeRows
-        ? withTrace(timing, 'projectionMs', () => selected.map(({ hydrated, profile }) =>
-          projectRow(hydrated, columns, this.options.rowPreviewCharacters, profile, options.enricher?.profileId, projection)))
-        : [];
-      const firstOrdinal = selected[0]?.hydrated.internal.ordinal;
-      const lastOrdinal = selected[selected.length - 1]?.hydrated.internal.ordinal;
-      // When the bounded probe collected one extra matching row, keep the
-      // continuation cursor at the visible page boundary. Returning the
-      // last examined ordinal would skip that extra row on the next page.
-      const continuationCursor = collected.length > limit && selected.length > 0
-        ? (direction === 'forward' ? lastOrdinal : firstOrdinal)
-        : scanCursor;
-      const total = this.index.totalRecords;
-      const cursorAdvanced = continuationCursor !== undefined && (anchor === undefined
-        || (direction === 'forward' ? continuationCursor > anchor : continuationCursor < anchor));
-      const hasPhysicalRemainder = continuationCursor !== undefined && (direction === 'forward'
-        ? total === undefined || continuationCursor + 1n < total
-        : continuationCursor > 0n);
-      const canContinue = hasExtra && cursorAdvanced && hasPhysicalRemainder;
-      const hasBefore = direction === 'backward'
-        ? canContinue
-        : firstOrdinal !== undefined ? firstOrdinal > 0n : anchor !== undefined && anchor > 0n;
-      const hasAfter = direction === 'forward'
-        ? canContinue
-        : lastOrdinal !== undefined ? (total === undefined || lastOrdinal + 1n < total)
-          : anchor !== undefined && (total === undefined || anchor + 1n < total);
-      // The scan selects an adjacent physical window; the ordinal sort controls presentation.
-      if (sort?.direction === 'desc') rows.reverse();
-
-      await withAsyncTrace(timing, 'snapshotCheckMs', checkSnapshot);
-
-      return {
-        rows,
-        columns,
-        ...(options.projection === undefined ? {} : { projection }),
-        anchorOrdinal: direction === 'forward'
-          ? (lastOrdinal ?? anchor ?? 0n).toString()
-          : (firstOrdinal ?? anchor ?? 0n).toString(),
-        hasBefore: sort?.direction === 'desc' ? hasAfter : hasBefore,
-        hasAfter: sort?.direction === 'desc' ? hasBefore : hasAfter,
-        ...(sort === undefined ? {} : { sort }),
-        indexedRecords: this.index.indexedRecords.toString(),
-        ...(total === undefined ? {} : { totalRecords: total.toString() }),
-        ...(sort === undefined && scanBudget === undefined && !stoppedByBudget && scanTruncatedReason === undefined ? {} : {
-          scan: {
-            examinedRecords: examinedRecords.toString(),
-            examinedBytes: examinedBytes.toString(),
-            ...(continuationCursor === undefined ? {} : { cursorOrdinal: continuationCursor.toString() }),
-            ...(sort === undefined && scanTruncatedReason === undefined ? {} : { direction }),
-            ...(scanTruncatedReason === undefined ? {} : { truncatedReason: scanTruncatedReason }),
-          },
-        }),
-      };
+      return scanPhysicalRowPage({
+        options,
+        anchor,
+        direction,
+        limit,
+        returnedByteLimit,
+        sort,
+        materializeRows,
+        projection,
+        scanBudget,
+        readWindow,
+        guard,
+        timing,
+        onReadWait,
+      }, {
+        index: this.index,
+        hydrator: this.hydrator,
+        schema: this.schema,
+        defaultColumnLimit: this.options.defaultColumnLimit,
+        rowPreviewCharacters: this.options.rowPreviewCharacters,
+        matches: (hydrated, profile) => this.matches(hydrated, options.predicate, options.enricher, profile),
+        assertSnapshot: checkSnapshot,
+      });
     }, timing === undefined ? undefined : (queueWaitMs, engineExecMs, blockedBy) => {
       try {
         options.onTiming?.(timing.toTiming(queueWaitMs, engineExecMs, blockedBy));

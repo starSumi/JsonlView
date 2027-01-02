@@ -1265,6 +1265,27 @@ describe('JsonlFileEngine querying and pagination', () => {
     expect(second.hasAfter).toBe(false);
   });
 
+  it.each([
+    { direction: 'forward', boundary: '0', lookahead: '2' },
+    { direction: 'backward', boundary: '6', lookahead: '4' },
+  ] as const)('keeps the $direction lookahead match available to the next bounded page', async ({
+    direction, boundary, lookahead,
+  }) => {
+    const source = Array.from({ length: 7 }, (_, id) => JSON.stringify({ matches: id % 2 === 0 })).join('\n');
+    const { engine } = await fixture(source);
+    const predicate: Predicate = { op: 'compare', path: keyPath('matches'), cmp: 'eq', value: true };
+    const options = { direction, limit: 1, predicate, scanBudget: { maxExaminedRecords: 3 } };
+
+    const first = await engine.getRows(options);
+    expect(first.rows.map((row) => row.ref.ordinal)).toEqual([boundary]);
+    expect(first.scan).toMatchObject({ examinedRecords: '3', cursorOrdinal: boundary });
+    expect(first.scan?.truncatedReason).toBeUndefined();
+    expect(direction === 'forward' ? first.hasAfter : first.hasBefore).toBe(true);
+
+    const next = await engine.getRows({ ...options, anchorOrdinal: first.scan!.cursorOrdinal! });
+    expect(next.rows.map((row) => row.ref.ordinal)).toEqual([lookahead]);
+  });
+
   it('marks predicate results partial when a record cannot be inspected', async () => {
     const source = `${JSON.stringify({ id: 0, text: 'x'.repeat(100) })}\n${JSON.stringify({ id: 1 })}`;
     const { engine } = await fixture(source, { maxRecordBytes: 32 });

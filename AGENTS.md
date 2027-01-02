@@ -117,6 +117,10 @@ summaries, timelines, and session catalog rows are disposable projections.
   queue scheduling and closes its source handle after queued work settles.
   `scan-admission.ts` owns scan deadline and next-record budget checks.
   Page scanners keep their own ordering of index reads and admission checks.
+  `physical-row-page.ts` owns exclusive-cursor row selection, bounded
+  lookahead, and continuation metadata. The engine owns snapshot policy and
+  forward read-window eligibility. The scanner uses the selected snapshot
+  check before returning the page.
   `field-sorted-page.ts` owns bounded field-sort candidate selection and page
   materialization. It applies the engine's scan admission and checks the source
   snapshot before returning a page.
