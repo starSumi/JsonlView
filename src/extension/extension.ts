@@ -59,6 +59,12 @@ export { JsonlViewDocument };
 
 const STARTUP_STALL_MS = 10_000;
 
+function jsonlViewEditorUri(tab: vscode.Tab | undefined): vscode.Uri | undefined {
+  const input = tab?.input;
+  return input !== undefined && typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
+    && input.viewType === 'jsonlView.editor' ? input.uri : undefined;
+}
+
 export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<JsonlViewDocument> {
   private readonly context: vscode.ExtensionContext;
   private readonly revealRegistry: RevealIntentRegistry;
@@ -71,16 +77,20 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   private observeNativeEditor(): void {
     const group = vscode.window?.tabGroups?.activeTabGroup;
     const tab = group?.activeTab;
-    const input = tab?.input;
-    this.nativeDocumentNavigation.observe(tab, typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
-      && input.viewType === 'jsonlView.editor' ? input.uri.toString() : undefined, group);
+    this.nativeDocumentNavigation.observe(tab, jsonlViewEditorUri(tab)?.toString(), group);
   }
   private isSelectedNativeEditor(panel: vscode.WebviewPanel, uri: string): boolean {
     const group = vscode.window?.tabGroups?.activeTabGroup;
-    const input = group?.activeTab?.input;
     return panel.active && panel.visible && panel.viewColumn === group?.viewColumn
-      && typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
-      && input.viewType === 'jsonlView.editor' && input.uri.toString() === uri;
+      && jsonlViewEditorUri(group?.activeTab)?.toString() === uri;
+  }
+  private selectedNativeEditor(uri: string): { document: JsonlViewDocument; panel: vscode.WebviewPanel; controller: DocumentController } | undefined {
+    const document = [...this.resolvedDocuments].find(candidate => candidate.uri.toString() === uri);
+    if (document === undefined) return undefined;
+    for (const [panel, controller] of this.controllersByDocument.get(document) ?? []) {
+      if (this.isSelectedNativeEditor(panel, uri)) return { document, panel, controller };
+    }
+    return undefined;
   }
   private readonly traceIds = new WeakMap<JsonlViewDocument, string>();
   private nextTraceId = 0;
@@ -116,10 +126,8 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
   }
 
   private hasActiveStudioReaderSurface(): boolean {
-    if (this.studioReaderOwner()) return true;
-    const input = vscode.window?.tabGroups?.activeTabGroup?.activeTab?.input;
-    return typeof vscode.TabInputCustom === 'function' && input instanceof vscode.TabInputCustom
-      && input.viewType === 'jsonlView.editor';
+    return this.studioReaderOwner()
+      || jsonlViewEditorUri(vscode.window?.tabGroups?.activeTabGroup?.activeTab) !== undefined;
   }
 
   private rawExportTarget(uri?: vscode.Uri, editorTitle = false): (StudioActionDocument<Pick<NativeRawExportSource, 'uri' | 'session'>> & { readonly reader?: object }) | undefined {
@@ -135,21 +143,17 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
     const groups = vscode.window?.tabGroups;
     const active = groups?.activeTabGroup;
     const tab = active?.activeTab;
-    const input = tab?.input;
-    if ((uri === undefined || editorTitle) && input !== undefined && typeof vscode.TabInputCustom === 'function'
-      && input instanceof vscode.TabInputCustom && input.viewType === 'jsonlView.editor') {
-      const nativeUri = input.uri.toString();
+    const nativeUri = uri === undefined || editorTitle ? jsonlViewEditorUri(tab)?.toString() : undefined;
+    if (nativeUri !== undefined) {
       if (editorTitle && uri?.toString() !== nativeUri) return undefined;
       // The title menu's groupId has no public mapping to TabGroup.viewColumn.
-      if (editorTitle && groups.all.some(group => group !== active && group.activeTab?.input instanceof vscode.TabInputCustom
-          && group.activeTab.input.viewType === 'jsonlView.editor' && group.activeTab.input.uri.toString() === nativeUri)) {
+      if (editorTitle && groups?.all.some(group => group !== active
+        && jsonlViewEditorUri(group.activeTab)?.toString() === nativeUri)) {
         return undefined;
       }
-      const document = [...this.resolvedDocuments].find(candidate => candidate.uri.toString() === nativeUri);
-      const view = document && [...(this.controllersByDocument.get(document) ?? [])]
-        .find(([panel]) => this.isSelectedNativeEditor(panel, nativeUri));
-      if (document === undefined || view === undefined) return undefined;
-      const [panel, controller] = view;
+      const view = this.selectedNativeEditor(nativeUri);
+      if (view === undefined) return undefined;
+      const { document, panel, controller } = view;
       const reader = this.readerAttachments.get(panel);
       const shown = reader?.captureActionDocument();
       if (shown === false) return undefined;
@@ -224,17 +228,11 @@ export class JsonlViewProvider implements vscode.CustomReadonlyEditorProvider<Js
 
   public async openStudioDrawer(drawer: 'sessions' | 'mcp', isCurrent: () => boolean = () => true): Promise<'opened' | 'no-active-editor' | 'delivery-failed'> {
     if (!isCurrent()) return 'no-active-editor';
-    const activeInput = vscode.window?.tabGroups?.activeTabGroup?.activeTab?.input;
-    const activeUri = typeof vscode.TabInputCustom === 'function'
-      && activeInput instanceof vscode.TabInputCustom && activeInput.viewType === 'jsonlView.editor'
-      ? activeInput.uri.toString()
-      : undefined;
+    const activeUri = jsonlViewEditorUri(vscode.window?.tabGroups?.activeTabGroup?.activeTab)?.toString();
     if (activeUri === undefined) return 'no-active-editor';
-    const document = [...this.resolvedDocuments].find((candidate) => candidate.uri.toString() === activeUri);
-    const target = document === undefined ? undefined : [...(this.controllersByDocument.get(document) ?? [])]
-      .find(([panel]) => this.isSelectedNativeEditor(panel, activeUri));
+    const target = this.selectedNativeEditor(activeUri);
     if (target === undefined || !isCurrent()) return 'no-active-editor';
-    const [panel, controller] = target;
+    const { panel, controller } = target;
     return await controller.publishStudioDrawer(drawer,
       () => isCurrent() && this.isSelectedNativeEditor(panel, activeUri)) ? 'opened' : 'delivery-failed';
   }

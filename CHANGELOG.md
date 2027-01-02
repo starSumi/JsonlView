@@ -3,6 +3,8 @@
 ## Unreleased
 
 - Keep Problems pagination available when the table page size exceeds 200 rows.
+- Share native editor selection checks across reader commands, Studio drawers
+  and navigation.
 - Isolate Sessions catalog Load More coordination from the Navigator service.
 - Isolate Sessions background source probing. A cancelled Kimi probe can no
   longer supply an outdated inventory to the next refresh.
