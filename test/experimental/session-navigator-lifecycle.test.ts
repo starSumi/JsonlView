@@ -631,22 +631,25 @@ it.each(['failure', 'cancellation'] as const)('keeps an in-flight probe %s unver
     return page.sources.find(source => source.sourceId === sourceId)!;
   };
   const changed = vi.fn(); const registration = tree.onDidChange(changed);
-  const controller = new AbortController();
+  let probeSignal!: AbortSignal;
   let complete!: (fingerprint: string) => void;
   let fail!: (error: Error) => void;
   host.scan.mockClear();
   host.probe.mockReset().mockImplementationOnce((signal: AbortSignal) => {
-    expect(signal).toBe(controller.signal);
+    probeSignal = signal;
     return new Promise<string>((resolve, reject) => { complete = resolve; fail = reject; });
   }).mockResolvedValue('stable');
   vi.useFakeTimers({ toFake: ['Date'] });
   vi.setSystemTime(new Date('2030-01-01T00:00:00Z'));
   try {
-    const pending = (tree as unknown as { runVisibleSourceProbe(signal: AbortSignal): Promise<void> }).runVisibleSourceProbe(controller.signal);
+    const pending = probeVisibleSources();
     await vi.waitFor(() => expect(host.probe).toHaveBeenCalledOnce());
     expect(changed).not.toHaveBeenCalled();
-    if (outcome === 'cancellation') { controller.abort(); complete('late-changed-fingerprint'); }
-    else fail(new Error('Synthetic in-flight metadata failure'));
+    if (outcome === 'cancellation') {
+      host.focus?.({ focused: false });
+      expect(probeSignal.aborted).toBe(true);
+      complete('late-changed-fingerprint');
+    } else fail(new Error('Synthetic in-flight metadata failure'));
     await pending;
     expect(changed).not.toHaveBeenCalled();
     expect(host.scan).not.toHaveBeenCalled();
@@ -654,6 +657,7 @@ it.each(['failure', 'cancellation'] as const)('keeps an in-flight probe %s unver
     expect(unsettled.checkedAt).toBe(before.checkedAt);
     expect(unsettled.generation).toBe(before.generation);
     const retryAt = new Date().toISOString();
+    if (outcome === 'cancellation') host.focus?.({ focused: true });
     await probeVisibleSources();
     expect(host.probe).toHaveBeenCalledTimes(2);
     expect(changed).not.toHaveBeenCalled();
@@ -662,6 +666,26 @@ it.each(['failure', 'cancellation'] as const)('keeps an in-flight probe %s unver
     expect(retried.checkedAt).toBe(retryAt);
     expect(retried.generation).toBe(before.generation);
   } finally { registration.dispose(); vi.useRealTimers(); }
+});
+
+it('does not refresh a scope retired during a probe change notification', async () => {
+  const { entity } = await loadedEntity();
+  await probeVisibleSources();
+  const store = await (tree as unknown as { ensureStore(): Promise<CatalogStore> }).ensureStore();
+  const generation = store.getSourcePageState(entity.sourceId)?.generation;
+  host.scan.mockClear();
+  host.probe.mockResolvedValue('changed');
+  const listener = vi.fn(change => {
+    if (change?.reason === 'catalog-refresh') host.focus?.({ focused: false });
+  });
+  const registration = tree.onDidChange(listener);
+  try {
+    await probeVisibleSources();
+
+    expect(listener.mock.calls).toEqual([[{ reason: 'catalog-refresh' }]]);
+    expect(host.scan).not.toHaveBeenCalled();
+    expect(store.getSourcePageState(entity.sourceId)?.generation).toBe(generation);
+  } finally { registration.dispose(); }
 });
 
 const snapshot: SessionNavigatorScanResult = {

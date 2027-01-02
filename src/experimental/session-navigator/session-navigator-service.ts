@@ -6,6 +6,7 @@ import { CatalogStore } from './catalog-store';
 import { loadCatalogContinuation } from './catalog-continuation';
 import { CatalogPageCoordinator, type CatalogSourceStatus } from './catalog-page-coordinator';
 import { CatalogRefreshCoordinator, type SourceRefreshOutcome } from './catalog-refresh-coordinator';
+import { CatalogSourceProbe } from './catalog-source-probe';
 import { catalogSourceKind, CollectionsError, type CatalogEntity, type CatalogSourceInput, type CollectionReferenceIdentity, type SessionCatalogPort } from '@application/index';
 import { CollectionsMetadataService } from './collections-metadata-service';
 import { createSessionNavigatorProvider } from './provider-factory';
@@ -100,7 +101,6 @@ export interface NavigatorBridgeTarget {
 
 interface EntitySelection { readonly entity: NavigatorEntity }
 
-interface ObservedFingerprint { readonly baseline: string; readonly fingerprint: string }
 type SessionCatalogOpener = (path: string) => Promise<SessionCatalogPort>;
 const defaultCatalogOpener: SessionCatalogOpener = (path) => CatalogStore.open(path);
 export type ConfirmSplitRoot = (roots: { readonly rootUri: string; readonly stateRootUri: string; readonly replacesLegacy?: true }) => Promise<boolean>;
@@ -130,13 +130,21 @@ export class SessionNavigatorService implements vscode.Disposable {
     canRepeat: () => this.isSessionPollingEligible(),
     onSettled: () => this.#changed.fire({ reason: 'catalog-refresh' }),
   });
-  #probeController: AbortController | undefined;
-  #probeFlight: Promise<void> | undefined;
+  readonly #catalogProbe = new CatalogSourceProbe({
+    isEligible: () => this.isSessionPollingEligible(),
+    openStore: () => this.ensureStore(),
+    scope: () => this.visiblePollingSourceIds(),
+    targets: scope => this.visibleProbeTargets(scope),
+    refresh: async (scope, signal) => {
+      this.#changed.fire({ reason: 'catalog-refresh' });
+      if (signal.aborted) return;
+      if (this.#catalogRefresh.active !== undefined) this.#catalogRefresh.requestAnotherPass();
+      else await this.#catalogRefresh.start(scope);
+    },
+  });
   #pollingScope = '';
   /** Only an explicit refresh admits a source to background probing. */
   readonly #pollingSources = new Set<string>();
-  readonly #lastSourceChecks = new Map<string, string>();
-  readonly #observedFingerprints = new Map<string, ObservedFingerprint>();
   readonly #sourceEpochs = new Map<string, number>();
   /**
    * A Claude directory can be visible before its first metadata records are
@@ -763,7 +771,7 @@ export class SessionNavigatorService implements vscode.Disposable {
       registeredSettings: () => this.registeredSettings(),
       store: () => this.ensureStore(),
       status: (sourceId) => this.#sourceStatus.get(sourceId)?.phase,
-      checkedAt: (sourceId) => this.#lastSourceChecks.get(sourceId),
+      checkedAt: (sourceId) => this.#catalogProbe.checkedAt(sourceId),
       visibleEntities: (entities) => this.hideArchivedCollectionSessions() ? this.visibleSessionEntities(entities) : Promise.resolve(entities),
       refresh: async (viewId, sourceId) => {
         const flow = this.#embeddedBrowseFlows.get(viewId);
@@ -955,7 +963,7 @@ export class SessionNavigatorService implements vscode.Disposable {
       for (const id of this.#sourceStatus.keys()) if (!activeSourceIds.has(id)) this.#sourceStatus.delete(id);
       for (const id of this.#providers.keys()) if (!activeSourceIds.has(id)) this.#providers.delete(id);
       for (const id of this.#transientEmptyScans.keys()) if (!activeSourceIds.has(id)) this.#transientEmptyScans.delete(id);
-      for (const id of this.#observedFingerprints.keys()) if (!activeSourceIds.has(id)) this.#observedFingerprints.delete(id);
+      this.#catalogProbe.retainObservedSources(activeSourceIds);
       const scanSettings = settings.filter((setting) => !this.#sourceAuthorization.isMetadataOnly(sourceIdFor(setting))
         && (onlySourceIds === null || onlySourceIds.has(sourceIdFor(setting))));
       for (const setting of scanSettings) this.#sourceStatus.set(sourceIdFor(setting), { phase: 'loading' });
@@ -978,11 +986,8 @@ export class SessionNavigatorService implements vscode.Disposable {
           // succeeds; the loading status communicates that refresh is pending.
           const cachedFingerprint = store.getFingerprint(sourceId);
           if (cachedFingerprint !== undefined) {
-            const observed = this.#observedFingerprints.get(sourceId);
-            this.#observedFingerprints.delete(sourceId);
-            const currentFingerprint = observed !== undefined && observed.baseline === cachedFingerprint
-              ? observed.fingerprint
-              : await provider.probe(signal);
+            const currentFingerprint = this.#catalogProbe.takeObservedFingerprint(sourceId, cachedFingerprint)
+              ?? await provider.probe(signal);
             expectedFingerprint = currentFingerprint;
             if (signal.aborted || this.#disposed || !this.isEnabled()) {
               outcomes.set(sourceId, 'cancelled');
@@ -1103,7 +1108,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     this.#pendingStudioIntakes.clear();
     this.#studioIntakeOwners.clear();
     this.#catalogRefresh.abortScan();
-    this.#probeController?.abort();
+    this.#catalogProbe.abort();
     this.invalidateAllSources();
     if (this.#probeTimer !== undefined) clearInterval(this.#probeTimer);
     this.#probeTimer = undefined;
@@ -1262,7 +1267,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     if (scopeChanged) {
       this.#pollingScope = scope;
       this.#catalogRefresh.abortScan();
-      this.#probeController?.abort();
+      this.#catalogProbe.abort();
       this.invalidateAllSources();
       if (eligible && this.#catalogRefresh.active !== undefined) {
         this.#catalogRefresh.requestAnotherPass(new Set(sourceIds));
@@ -1283,7 +1288,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     } else {
       if (this.#catalogRefresh.scanSignal !== undefined || [...this.#sourceStatus.values()].some((status) => status.phase === 'error')) this.#initialized = false;
       this.#catalogRefresh.abortScan();
-      this.#probeController?.abort();
+      this.#catalogProbe.abort();
       this.invalidateAllSources();
       if (this.#probeTimer !== undefined) clearInterval(this.#probeTimer);
       this.#probeTimer = undefined;
@@ -1319,7 +1324,7 @@ export class SessionNavigatorService implements vscode.Disposable {
     this.invalidateAllSources();
     if (sourceSettingsChanged || enabledChanged) {
       this.#catalogRefresh.abortScan();
-      this.#probeController?.abort();
+      this.#catalogProbe.abort();
       this.#catalogRefresh.requestAnotherPass();
       this.#initialized = false;
       for (const sourceId of this.#pollingSources) {
@@ -1432,55 +1437,18 @@ export class SessionNavigatorService implements vscode.Disposable {
 
   private probeVisibleSources(): Promise<void> {
     if (this.#embeddedBrowseFlows.size > 0 || !this.isSessionPollingEligible()) return Promise.resolve();
-    if (this.#probeFlight !== undefined && !this.#probeController?.signal.aborted) return this.#probeFlight;
-    const controller = new AbortController();
-    this.#probeController = controller;
-    const flight = this.runVisibleSourceProbe(controller.signal).finally(() => {
-      if (this.#probeController === controller) this.#probeController = undefined;
-      if (this.#probeFlight === flight) this.#probeFlight = undefined;
-    });
-    this.#probeFlight = flight;
-    return flight;
+    return this.#catalogProbe.start();
   }
 
-  private async runVisibleSourceProbe(signal: AbortSignal): Promise<void> {
-    if (signal.aborted || !this.isSessionPollingEligible()) return;
-    try {
-      const store = await this.ensureStore();
-      let detectedChange = false;
-      const embeddedSourceIds = this.embeddedSessions.sourceIds();
-      const pollingSourceIds = new Set([...embeddedSourceIds].filter(sourceId => this.#pollingSources.has(sourceId)));
-      let needsInitialScan = false;
-      for (const setting of this.settings()) {
-        if (signal.aborted || !this.isSessionPollingEligible()) return;
-        const sourceId = sourceIdFor(setting);
-        if (!pollingSourceIds.has(sourceId)) continue;
-        if (this.#sourceAuthorization.isMetadataOnly(sourceId)) continue;
-        const provider = this.providerFor(setting);
-        try {
-          const fingerprint = await provider.probe(signal);
-          if (signal.aborted || !this.isSessionPollingEligible()) return;
-          this.#lastSourceChecks.set(sourceId, new Date().toISOString());
-          const previous = store.getFingerprint(sourceId);
-          if (previous !== undefined) {
-            const changed = fingerprint !== previous;
-            store.markUpdateAvailable(sourceId, changed);
-            detectedChange ||= changed;
-            if (changed) this.#observedFingerprints.set(sourceId, { baseline: previous, fingerprint });
-            else this.#observedFingerprints.delete(sourceId);
-          } else needsInitialScan = true;
-        } catch {
-          // Keep the current catalog on probe failure; a later probe or manual refresh can retry.
-        }
-      }
-      if (signal.aborted || !this.isSessionPollingEligible()) return;
-      if ((detectedChange || needsInitialScan) && !signal.aborted && this.isSessionPollingEligible()) {
-        this.#changed.fire({ reason: 'catalog-refresh' });
-        if (this.#catalogRefresh.active !== undefined) this.#catalogRefresh.requestAnotherPass();
-        else await this.#catalogRefresh.start(pollingSourceIds);
-      }
-    } catch {
-      // A background hint must never surface an unhandled timer rejection.
+  private visiblePollingSourceIds(): ReadonlySet<string> {
+    return new Set([...this.embeddedSessions.sourceIds()].filter(sourceId => this.#pollingSources.has(sourceId)));
+  }
+
+  private *visibleProbeTargets(scope: ReadonlySet<string>) {
+    for (const setting of this.settings()) {
+      const sourceId = sourceIdFor(setting);
+      if (!scope.has(sourceId) || this.#sourceAuthorization.isMetadataOnly(sourceId)) continue;
+      yield { sourceId, getProvider: () => this.providerFor(setting) };
     }
   }
 }

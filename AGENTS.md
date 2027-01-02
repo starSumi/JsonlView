@@ -53,6 +53,9 @@ summaries, timelines, and session catalog rows are disposable projections.
   refresh promise, queued scope and scan pass cancellation. Publish the flight
   and first pass's cancellation before invoking synchronous invalidation or
   refresh listeners.
+  catalog-source-probe.ts owns the shared background probe, last successful
+  check times and one-use fingerprint observations. SessionNavigatorService
+  retains polling eligibility, source admission, timer and refresh dispatch.
   studio-source-grants.ts issues pending Studio source
   grants and linked intake intents with shared expiry and capacity rules.
   SessionNavigatorService confirms grants and delegates publication to the
